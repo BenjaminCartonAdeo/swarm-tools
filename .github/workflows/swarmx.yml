@@ -28,6 +28,10 @@ jobs:
         working-directory: .
         run: bunx turbo build --filter=opencode-swarm-plugin
 
+      - name: Build package and its dependencies
+        working-directory: .
+        run: bunx turbo build --filter=@benjamin/swarmx
+
       - name: Test
         run: bun test
 
@@ -52,4 +56,8 @@ jobs:
           test -f "$target/skills/swarm-coordination/SKILL.md"
           test -f "$target/skills/swarm-worker-protocol/SKILL.md"
           test -f "$target/skills/swarm-jira-import/SKILL.md"
+          # The plugin bundle keeps @libsql/client external; a real .opencode has it.
+          mkdir -p "$target/node_modules/@libsql/client"
+          printf '{"name":"@libsql/client","version":"0.0.0","main":"index.js"}' > "$target/node_modules/@libsql/client/package.json"
+          printf 'module.exports = {};\n' > "$target/node_modules/@libsql/client/index.js"
           node dist/bin/swarmx.js doctor --target "$target"
