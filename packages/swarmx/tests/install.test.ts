@@ -21,6 +21,16 @@ function tempTarget(): string {
   return join(root, ".opencode");
 }
 
+function stubRuntimeDependency(target: string): void {
+  const dir = join(target, "node_modules/@libsql/client");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({ name: "@libsql/client", version: "0.0.0", main: "index.js" }),
+  );
+  writeFileSync(join(dir, "index.js"), "module.exports = {};\n");
+}
+
 afterEach(() => {
   for (const dir of dirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
@@ -53,6 +63,7 @@ describe("swarmx install", () => {
     const target = tempTarget();
     await install({ target, assetsDir: resolveAssetsDir() });
     await install({ target, assetsDir: resolveAssetsDir() });
+    stubRuntimeDependency(target);
     const doctorResult = await doctor({ target, assetsDir: resolveAssetsDir() });
     expect(doctorResult.ok).toBe(true);
   });
@@ -72,6 +83,7 @@ describe("swarmx upgrade", () => {
     expect(result.updated).toContain("agents/swarm/swarm-worker.md");
     expect(readFileSync(file, "utf8")).not.toBe("tampered content");
 
+    stubRuntimeDependency(target);
     const doctorResult = await doctor({ target, assetsDir: resolveAssetsDir() });
     expect(doctorResult.ok).toBe(true);
   });
@@ -94,6 +106,14 @@ describe("swarmx doctor", () => {
     const result = await doctor({ target, assetsDir: resolveAssetsDir() });
     expect(result.ok).toBe(false);
     expect(result.issues?.some((i) => i.includes("modified") || i.includes("outdated"))).toBe(true);
+  });
+
+  test("reports a missing runtime dependency when the plugin cannot resolve @libsql/client", async () => {
+    const target = tempTarget();
+    await install({ target, assetsDir: resolveAssetsDir() });
+    const result = await doctor({ target, assetsDir: resolveAssetsDir() });
+    expect(result.ok).toBe(false);
+    expect(result.issues?.some((i) => i.includes("missing runtime dependency"))).toBe(true);
   });
 });
 

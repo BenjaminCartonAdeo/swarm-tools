@@ -25,6 +25,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -381,6 +382,15 @@ export interface DoctorIssue {
   message: string;
 }
 
+function resolvesRuntimeDependency(target: string, specifier: string): boolean {
+  try {
+    createRequire(join(target, "plugins", "swarmx.js")).resolve(specifier);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function doctor(opts: InstallOptions = {}): Promise<CommandResult & { issues: string[] }> {
   const target = resolveTargetDir(opts);
   const assetsDir = opts.assetsDir ?? resolveAssetsDir();
@@ -420,6 +430,17 @@ export async function doctor(opts: InstallOptions = {}): Promise<CommandResult &
     if (srcHash !== undefined && srcHash !== destHash) {
       issues.push(`outdated asset: ${rel}`);
     }
+  }
+
+  // The plugin bundle keeps @libsql/client external: without it the plugin
+  // fails to load at startup, so this must be a hard doctor failure.
+  if (
+    existsSync(join(target, "plugins", "swarmx.js")) &&
+    !resolvesRuntimeDependency(target, "@libsql/client")
+  ) {
+    issues.push(
+      "missing runtime dependency: @libsql/client cannot be resolved from plugins/swarmx.js; the plugin will not load (install it in <target>/node_modules)",
+    );
   }
 
   // Check manifest entries not in source
