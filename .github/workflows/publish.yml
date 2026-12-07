@@ -1,9 +1,9 @@
 name: Release
 
+# Manual only: publishing is opt-in. Run from the Actions tab once an
+# NPM_TOKEN or npm Trusted Publishing is configured.
 on:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
 
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 
