@@ -42,6 +42,8 @@ import {
   injectHistoryContext,
   queryDecompositionHistory,
 } from "./history";
+import { runLocalVerification } from "./local-verification";
+import { safeResolveWithinProject } from "./verify-path";
 import {
   isConsolidationCellFinished,
   DEFAULT_WORKER_SHARE,
@@ -2605,6 +2607,14 @@ type ScopedReviewDiffCheck =
  */
 function generateNewFileDiff(file: string, projectRoot?: string): string {
   const cwd = projectRoot ?? process.cwd();
+  // Defense in depth: never read or `git diff` a path outside the project.
+  // An unsafe entry yields no diff, which the caller already treats as missing.
+  if (
+    projectRoot !== undefined &&
+    safeResolveWithinProject(projectRoot, file, { allowAbsolute: true }) === null
+  ) {
+    return "";
+  }
   if (!existsSync(resolve(cwd, file))) return "";
   try {
     // Run with a project-relative path so git emits `a/<file> b/<file>` headers
@@ -2660,6 +2670,7 @@ function enrichReviewOutputWithNewFiles(
 }
 
 function checkScopedReviewDiff(
+  tool: string,
   output: unknown,
   filesTouched: readonly string[],
   projectRoot?: string,
@@ -2667,6 +2678,22 @@ function checkScopedReviewDiff(
   // No-file tasks: nothing to diff or verify; the review is vacuously complete.
   if (filesTouched.length === 0) {
     return { ok: true, diff: "" };
+  }
+  // Containment: every declared path must resolve inside the active project
+  // before anything is read from disk or passed to `git diff`. Absolute paths
+  // are accepted only when they canonicalise inside the root; the invariant is
+  // containment, not the lexical form. Throws the usual `LocalToolError` so the
+  // caller keeps a single error channel.
+  if (projectRoot !== undefined) {
+    for (const file of filesTouched) {
+      if (safeResolveWithinProject(projectRoot, file, { allowAbsolute: true }) === null) {
+        throw new LocalToolError(
+          tool,
+          "invalid_input",
+          `files_touched must stay inside the active project: ${file}`,
+        );
+      }
+    }
   }
   const record = parseBackendObject(output);
   // If the backend could not produce a review_prompt (e.g. untracked files
@@ -2821,50 +2848,6 @@ async function executeReviewFeedback(
   const native = await requireOpenNativeMission(runtime, context, "swarm_review_feedback");
   const nativeKey = [native.projectID, native.sessionID].map(encodeURIComponent).join(":");
   return withReviewDecisionLock(nativeKey, () => executeNativeReviewFeedback(runtime, context, args));
-}
-
-function runLocalVerification(
-  projectPath: string,
-  filesTouched: readonly string[],
-): { passed: boolean; summary: string; steps: Array<Record<string, unknown>> } {
-  const steps: Array<Record<string, unknown>> = [];
-
-  const tsconfig = `${projectPath}/tsconfig.json`;
-  if (existsSync(tsconfig)) {
-    const result = Bun.spawnSync(["bunx", "tsc", "--noEmit"], {
-      cwd: projectPath,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    steps.push({ name: "typecheck", passed: result.exitCode === 0, exitCode: result.exitCode });
-  } else {
-    steps.push({ name: "typecheck", passed: true, skipped: true, skipReason: "No tsconfig.json" });
-  }
-
-  const testFiles = filesTouched.filter(
-    (file) => file.includes(".test.") || file.includes(".spec."),
-  );
-  if (testFiles.length > 0) {
-    const result = Bun.spawnSync(
-      ["bun", "test", ...testFiles.map((file) => `${projectPath}/${file}`)],
-      { cwd: projectPath, stdout: "pipe", stderr: "pipe" },
-    );
-    steps.push({ name: "tests", passed: result.exitCode === 0, exitCode: result.exitCode });
-  } else {
-    steps.push({ name: "tests", passed: true, skipped: true, skipReason: "No test files" });
-  }
-
-  const hasExecutedCheck = steps.some((step) => step.skipped !== true);
-  const passed = hasExecutedCheck && steps.every((step) => step.passed === true);
-  return {
-    passed,
-    summary: passed
-      ? "Local verification passed"
-      : hasExecutedCheck
-        ? "Local verification failed"
-        : "No local verification checks were executed",
-    steps,
-  };
 }
 
 /** Deduplicated, non-empty file list; `renderSubtaskPrompt` refuses empties. */
@@ -3273,7 +3256,7 @@ async function recordNativeScopedReview(
   const taskID = requireStringInput("swarm_review", args, "task_id");
   const epicID = requireStringInput("swarm_review", args, "epic_id");
   const filesTouched = args.files_touched as string[];
-  const check = checkScopedReviewDiff(output, filesTouched, projectRoot);
+  const check = checkScopedReviewDiff("swarm_review", output, filesTouched, projectRoot);
   if (!check.ok) {
     throw new LocalToolError("swarm_review", "conflict", `${scopedDiffFailureMessage(check.missing)} (${check.missing})`);
   }
@@ -3397,7 +3380,7 @@ async function executeNativeReviewFeedback(
       scope.sessionID,
       120_000,
     );
-    const check = checkScopedReviewDiff(currentDiff, files);
+    const check = checkScopedReviewDiff(tool, currentDiff, files, evidence.projectPath);
     if (!check.ok) throw new LocalToolError(tool, "conflict", scopedDiffFailureMessage(check.missing));
     diff = check.diff;
   }
