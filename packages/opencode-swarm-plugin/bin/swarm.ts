@@ -3003,7 +3003,7 @@ async function version() {
   console.log(dim("  " + TAGLINE));
   console.log();
   console.log("  Version: " + VERSION);
-  console.log("  Docs:    https://github.com/joelhooks/swarm-tools");
+  console.log("  Docs:    https://github.com/BenjaminCartonAdeo/swarm-tools");
   console.log();
   console.log(cyan("  Get started:"));
   console.log("    swarm setup    " + dim("Configure OpenCode integration"));
@@ -3693,7 +3693,7 @@ ${cyan("Customization:")}
   ${dim("~/.config/opencode/agent/swarm-researcher.md")}  - @swarm-researcher (read-only research)
   ${dim("~/.config/opencode/plugin/swarm.ts")}           - Plugin loader
 
-${dim("Docs: https://github.com/joelhooks/opencode-swarm-plugin")}
+${dim("Docs: https://github.com/BenjaminCartonAdeo/opencode-swarm-plugin")}
 `);
 
   // Check for updates (non-blocking)
