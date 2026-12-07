@@ -1,0 +1,175 @@
+/**
+ * Path containment tests for the verification gate.
+ *
+ * The standalone verification path (`swarm_verify` tool, `runTestVerification`,
+ * `runVerificationGate`) must never check or execute a test file that lives
+ * outside the declared project root. Absolute paths, `..` traversal, symlink
+ * escapes and non-directory roots must all fail closed.
+ */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import {
+	runTestVerification,
+	runVerificationGate,
+	safeResolveWithinProject,
+	swarm_verify,
+} from "./swarm-verify";
+
+let work: string;
+let projectRoot: string;
+let outsideDir: string;
+
+beforeAll(() => {
+	work = mkdtempSync(join(tmpdir(), "swarm-verify-contain-"));
+	projectRoot = join(work, "project");
+	outsideDir = join(work, "outside");
+	mkdirSync(join(projectRoot, "src"), { recursive: true });
+	mkdirSync(outsideDir, { recursive: true });
+	writeFileSync(join(projectRoot, "package.json"), "{}");
+	// An out-of-project test file that must never be picked up or executed.
+	writeFileSync(
+		join(outsideDir, "payload.test.ts"),
+		'import { test } from "bun:test";\ntest("outside", () => {});\n',
+	);
+	// Symlink inside the project pointing at the outside directory.
+	symlinkSync(outsideDir, join(projectRoot, "escape-link"));
+	// A genuine in-project test file, used to prove we do not over-block.
+	writeFileSync(
+		join(projectRoot, "src", "good.test.ts"),
+		'import { test } from "bun:test";\ntest("inside", () => {});\n',
+	);
+});
+
+afterAll(() => {
+	rmSync(work, { recursive: true, force: true });
+});
+
+describe("safeResolveWithinProject", () => {
+	test("rejects absolute paths", () => {
+		expect(safeResolveWithinProject(projectRoot, "/tmp/payload.test.ts")).toBeNull();
+	});
+
+	test("rejects traversal escapes", () => {
+		expect(safeResolveWithinProject(projectRoot, "../outside/payload.test.ts")).toBeNull();
+		expect(safeResolveWithinProject(projectRoot, "src/../../outside/payload.test.ts")).toBeNull();
+	});
+
+	test("rejects symlink escapes", () => {
+		expect(safeResolveWithinProject(projectRoot, "escape-link/payload.test.ts")).toBeNull();
+	});
+
+	test("accepts paths inside the project", () => {
+		expect(safeResolveWithinProject(projectRoot, "src/good.test.ts")).not.toBeNull();
+	});
+
+	test("rejects a project root that is not an existing directory", () => {
+		expect(safeResolveWithinProject(join(work, "nope"), "a.ts")).toBeNull();
+		expect(safeResolveWithinProject(join(projectRoot, "package.json"), "a.ts")).toBeNull();
+	});
+
+	test("rejects empty paths", () => {
+		expect(safeResolveWithinProject(projectRoot, "")).toBeNull();
+		expect(safeResolveWithinProject(projectRoot, "   ")).toBeNull();
+	});
+});
+
+describe("runTestVerification containment", () => {
+	test("rejects an absolute test path", async () => {
+		const step = await runTestVerification(["/tmp/payload.test.ts"], projectRoot);
+		expect(step.passed).toBe(false);
+		expect(step.error).toContain("Unsafe path");
+	});
+
+	test("rejects a traversal test path", async () => {
+		const step = await runTestVerification(["../outside/payload.test.ts"], projectRoot);
+		expect(step.passed).toBe(false);
+		expect(step.error).toContain("Unsafe path");
+	});
+
+	test("rejects a symlinked escape", async () => {
+		const step = await runTestVerification(["escape-link/payload.test.ts"], projectRoot);
+		expect(step.passed).toBe(false);
+		expect(step.error).toContain("Unsafe path");
+	});
+
+	test("fails closed without a project root", async () => {
+		const step = await runTestVerification(["src/good.test.ts"], undefined);
+		expect(step.passed).toBe(false);
+		expect(step.error).toContain("Project root is required");
+	});
+
+	test("fails closed when the project root is not a directory", async () => {
+		const step = await runTestVerification(
+			["src/good.test.ts"],
+			join(projectRoot, "package.json"),
+		);
+		expect(step.passed).toBe(false);
+		expect(step.error).toBeDefined();
+	});
+
+	test("still runs genuine in-project tests", async () => {
+		const step = await runTestVerification(["src/good.ts"], projectRoot);
+		expect(step.passed).toBe(true);
+		expect(step.command).toContain("good.test.ts");
+	});
+});
+
+describe("runVerificationGate containment", () => {
+	test("fails closed for an absolute path", async () => {
+		const result = await runVerificationGate(["/tmp/payload.test.ts"], false, projectRoot);
+		expect(result.passed).toBe(false);
+		expect(result.blockers.join("\n")).toContain("Unsafe path");
+	});
+
+	test("fails closed for a traversal path", async () => {
+		const result = await runVerificationGate(["../outside/payload.test.ts"], false, projectRoot);
+		expect(result.passed).toBe(false);
+		expect(result.blockers.join("\n")).toContain("Unsafe path");
+	});
+
+	test("fails closed without a project root", async () => {
+		const result = await runVerificationGate(["src/good.test.ts"], false, undefined);
+		expect(result.passed).toBe(false);
+	});
+
+	test("fails closed when the project root does not exist", async () => {
+		const result = await runVerificationGate(
+			["src/good.test.ts"],
+			false,
+			join(work, "does-not-exist"),
+		);
+		expect(result.passed).toBe(false);
+	});
+});
+
+describe("swarm_verify tool containment", () => {
+	test("does not execute absolute test paths", async () => {
+		const raw = await swarm_verify.execute(
+			{ files_touched: ["/tmp/payload.test.ts"], project_path: process.cwd() },
+			{} as never,
+		);
+		const data = JSON.parse(String(raw)).data;
+		expect(data.passed).toBe(false);
+		expect(JSON.stringify(data)).toContain("Unsafe path");
+	});
+
+	test("does not execute traversal test paths", async () => {
+		const raw = await swarm_verify.execute(
+			{ files_touched: ["../outside/payload.test.ts"], project_path: process.cwd() },
+			{} as never,
+		);
+		const data = JSON.parse(String(raw)).data;
+		expect(data.passed).toBe(false);
+	});
+
+	test("rejects a non-directory project_path", async () => {
+		const raw = await swarm_verify.execute(
+			{ files_touched: ["src/good.test.ts"], project_path: join(projectRoot, "package.json") },
+			{} as never,
+		);
+		const parsed = JSON.parse(String(raw));
+		expect(parsed.data?.passed ?? false).toBe(false);
+	});
+});
