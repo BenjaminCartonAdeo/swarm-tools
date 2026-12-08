@@ -569,7 +569,11 @@ const SWARM_SPECS: readonly ToolSpec[] = [
       bead_id: str("Cell ID"),
       epic_id: str("Epic ID"),
       original_prompt: str("Original task prompt given to the worker"),
-      attempt: num("Retry attempt number (max 3)", { integer: true, minimum: 1 }),
+      attempt: num("Retry attempt number", { integer: true, minimum: 1 }),
+      max_attempts: num("Iteration budget for this cell (default: 3)", {
+        integer: true,
+        minimum: 1,
+      }),
       issues: str("Issues found during review that must be fixed"),
       diff: str("Current git diff of changes"),
       files: arr(str(), "Files to work on"),

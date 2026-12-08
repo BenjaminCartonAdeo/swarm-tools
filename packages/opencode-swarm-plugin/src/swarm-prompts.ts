@@ -2109,6 +2109,12 @@ export const swarm_spawn_retry = tool({
     epic_id: tool.schema.string().describe("Parent epic bead ID"),
     original_prompt: tool.schema.string().describe("The prompt given to failed worker"),
     attempt: tool.schema.number().int().min(1).max(3).describe("Current attempt number (1, 2, or 3)"),
+    max_attempts: tool.schema
+      .number()
+      .int()
+      .min(1)
+      .optional()
+      .describe("Iteration budget for this cell (default: 3) — the retry ceiling comes from the mission budget, never a literal"),
     issues: tool.schema.string().describe("JSON array of ReviewIssue objects from swarm_review_feedback"),
     diff: tool.schema
       .string()
@@ -2175,8 +2181,9 @@ ${args.diff}
 Review this carefully - some changes may be correct and should be preserved.`
       : "";
 
-    // Build the retry prompt
-    const retryPrompt = `⚠️ **RETRY ATTEMPT ${args.attempt}/3**
+    // Build the retry prompt — the ceiling comes from the mission budget.
+    const maxAttempts = args.max_attempts ?? 3;
+    const retryPrompt = `⚠️ **RETRY ATTEMPT ${args.attempt}/${maxAttempts}**
 
 This is a retry of a previously attempted subtask. The coordinator reviewed the previous attempt and found issues that need to be fixed.
 
@@ -2199,7 +2206,7 @@ ${args.original_prompt}
 
 ### Step 1: Initialize (REQUIRED FIRST)
 \`\`\`
-swarmmail_init(project_path="${args.project_path || "$PWD"}", task_description="${args.bead_id}: Retry ${args.attempt}/3")
+swarmmail_init(project_path="${args.project_path || "$PWD"}", task_description="${args.bead_id}: Retry ${args.attempt}/${maxAttempts}")
 \`\`\`
 
 ### Step 2: Reserve Files
@@ -2227,7 +2234,7 @@ swarm_complete(
 )
 \`\`\`
 
-**Remember**: This is attempt ${args.attempt} of 3. If this fails review again, there may be an architectural problem that needs human intervention.
+**Remember**: This is attempt ${args.attempt} of ${maxAttempts}. If this fails review again, there may be an architectural problem that needs human intervention.
 
 Begin work now.`;
 
@@ -2236,7 +2243,7 @@ Begin work now.`;
         prompt: retryPrompt,
         bead_id: args.bead_id,
         attempt: args.attempt,
-        max_attempts: 3,
+        max_attempts: maxAttempts,
         files: args.files,
         issues_count: issuesArray.length,
       },
