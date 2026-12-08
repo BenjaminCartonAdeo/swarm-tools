@@ -5,11 +5,11 @@
  * (name, description, args) and `swarm tool --list` 0.63.2 (117 names).
  * Only metadata is carried over — V1 `execute` bodies are deliberately dropped.
  *
- * Distribution (82 specs):
- *   - 70 backend active (all V1 names present in the 0.63.2 CLI);
- *   - 7 local active (6 V1 dispatch tools + the new `swarm_finish`);
- *   - 4 deprecated (absent from the CLI, no compatible replacement contract);
- *   - 1 proven alias: `beads_link_thread` → `hive_link_thread`.
+ * Distribution is not restated here: `PROXIED_SPECS`, `LOCAL_SPECS` and
+ * `ALL_SPECS` are the data, and `tests/catalog.test.ts` derives every count
+ * from them (backend active, local active, deprecated with no compatible
+ * replacement contract, and the proven alias `beads_link_thread` →
+ * `hive_link_thread`).
  *
  * Router: active/alias backend → `runtime.runTool(backendName, args)`;
  * deprecated → `UnsupportedToolError` (`unsupported_tool:<name>`); local →
@@ -871,7 +871,7 @@ const HIVEMIND_SPECS: readonly ToolSpec[] = [
  * 0.63.2 also exposes a backend by that name: the worker marker and protocol
  * deduplication must hold whatever the CLI does, so swarmx owns the rendering.
  */
-const LOCAL_SPECS: readonly ToolSpec[] = [
+export const LOCAL_SPECS: readonly ToolSpec[] = [
   local(
     "swarm_roster",
     "List dispatchable agents (mode all/subagent) with descriptions. Source of truth for agent selection — replaces the prose roster in swarmx.md.",
@@ -987,8 +987,12 @@ const LOCAL_SPECS: readonly ToolSpec[] = [
   ),
 ];
 
-/** All exposed tool specs (82). */
-export const SWARMX_TOOL_SPECS: readonly ToolSpec[] = Object.freeze([
+/**
+ * Proxied specs: every tool served by the backend CLI, in registration order.
+ *
+ * This is the data other modules and tests count from — never a literal.
+ */
+export const PROXIED_SPECS: readonly ToolSpec[] = Object.freeze([
   ...HIVE_SPECS,
   ...SWARM_MAIL_SPECS,
   ...STRUCTURED_SPECS,
@@ -998,8 +1002,19 @@ export const SWARMX_TOOL_SPECS: readonly ToolSpec[] = Object.freeze([
   ...INSIGHTS_DEPRECATED_SPECS,
   ...CASS_SPECS,
   ...HIVEMIND_SPECS,
+]);
+
+/**
+ * All exposed tool specs: proxied first, then local, in registration order.
+ * Length is derived, never advertised as a literal.
+ */
+export const ALL_SPECS: readonly ToolSpec[] = Object.freeze([
+  ...PROXIED_SPECS,
   ...LOCAL_SPECS,
 ]);
+
+/** Backwards-compatible alias of {@link ALL_SPECS}. */
+export const SWARMX_TOOL_SPECS: readonly ToolSpec[] = ALL_SPECS;
 
 const SPEC_BY_NAME: ReadonlyMap<string, ToolSpec> = new Map(
   SWARMX_TOOL_SPECS.map((spec) => [spec.name, spec]),
@@ -1015,9 +1030,18 @@ export function findToolSpec(name: string): ToolSpec | undefined {
   return SPEC_BY_NAME.get(name);
 }
 
+/**
+ * Every registered tool name, in registration order (not sorted).
+ *
+ * @returns The registered names, one per spec in {@link ALL_SPECS}.
+ */
+export function catalogToolNames(): readonly string[] {
+  return ALL_SPECS.map((spec) => spec.name);
+}
+
 /** @returns Exposed tool names, sorted for stable output. */
 export function listToolNames(): string[] {
-  return SWARMX_TOOL_SPECS.map((spec) => spec.name).sort();
+  return [...catalogToolNames()].sort();
 }
 
 /** One row of the V1 → V2 compatibility matrix. */
@@ -4315,7 +4339,7 @@ async function executeSpec(
  * declared no output schema: `Tool result declared output without an output
  * schema`. Every swarmx handler returns `{ output }` — a CLI string, a local
  * object, or `undefined` for void operations — so a single permissive standard
- * schema is declared once here instead of 82 near-identical JSON Schemas.
+ * schema is declared once here instead of once per tool.
  *
  * A Standard Schema is used rather than an empty JSON Schema because the host
  * validates against `fi` (JSON values only) for plain schemas, which would
@@ -4331,7 +4355,7 @@ const SWARMX_OUTPUT_SCHEMA = {
 } as const;
 
 /**
- * Registers all 82 tools through one synchronous, replayable transform.
+ * Registers every catalogue tool through one synchronous, replayable transform.
  *
  * The callback performs no I/O and rebuilds the same definitions on every
  * replay, so registering twice is idempotent.

@@ -6,7 +6,7 @@
  *   - default export is a `Plugin.define` object whose `id` is "swarmx";
  *   - `setup(fakeCtx)` resolves without throwing and registers a tool transform
  *     plus a compaction hook;
- *   - the transform exposes exactly the 83 catalogued tools and is replayable;
+ *   - the transform exposes exactly the catalogued tools and is replayable;
  *   - backend/deprecated/local execution paths behave as declared;
  *   - `swarm_set_budget` → `execute.before` (gate) → `execute.after` (settle)
  *     keeps exact counters and is idempotent per `Tool.CallID`;
@@ -25,7 +25,7 @@ import type { Plugin } from "@opencode/plugin";
 import { createLibSQLAdapter, type DatabaseAdapter } from "swarm-mail";
 
 import swarmx, { createSwarmxPlugin, setupWorkUnitRuntime, type WorkUnitRuntime } from "../src/index";
-import { findToolSpec, listToolNames } from "../src/catalog";
+import { catalogToolNames, findToolSpec, listToolNames } from "../src/catalog";
 
 /** Raw pre-WorkUnit pending-completion key; native lifecycle must never write it. */
 function rawPendingCompletionKey(projectID: string, taskID: string): string {
@@ -499,10 +499,11 @@ describe("swarmx plugin registration", () => {
     const [transform] = ctx.captures.toolTransforms;
     const editor = ctx.createEditor();
     const expected = listToolNames();
+    const expectedCount = catalogToolNames().length;
 
-    expect(expected).toHaveLength(89);
+    expect(expected).toHaveLength(expectedCount);
     expect(() => transform(editor)).not.toThrow();
-    expect(editor.list()).toHaveLength(89);
+    expect(editor.list()).toHaveLength(expectedCount);
     expect(editor.list().map((tool) => tool.name).sort()).toEqual(expected);
     // The editor derives ids from the effective name (the real SDK never
     // receives an id); a single `undefined` key would collapse the registry.
@@ -510,7 +511,7 @@ describe("swarmx plugin registration", () => {
 
     // Replaying the exact same transform on the same editor must not duplicate.
     expect(() => transform(editor)).not.toThrow();
-    expect(editor.list()).toHaveLength(89);
+    expect(editor.list()).toHaveLength(expectedCount);
     expect(editor.list().map((tool) => tool.name).sort()).toEqual(expected);
   });
 

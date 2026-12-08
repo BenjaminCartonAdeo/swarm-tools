@@ -1,15 +1,20 @@
 /**
  * Contract tests for the swarmx V2 tool catalogue (Task 3).
  *
- * The catalogue is the single source of truth for the 83 exposed tools: the 81
- * V1 names (each covered exactly once) plus the new `swarm_finish`. These tests
- * pin the V1 → V2 compatibility matrix, the JSON Schema encoding and the
- * registration/router behaviour — no CLI, no host.
+ * The catalogue is the single source of truth for the exposed tools: the frozen
+ * V1 names (each covered exactly once) plus the local tools swarmx owns. Every
+ * count is derived from the exported spec lists, never restated as a literal.
+ * These tests pin the V1 → V2 compatibility matrix, the JSON Schema encoding and
+ * the registration/router behaviour — no CLI, no host.
  */
 import { describe, expect, mock, test } from "bun:test";
 
 import {
+  ALL_SPECS,
+  LOCAL_SPECS,
+  PROXIED_SPECS,
   SWARMX_TOOL_SPECS,
+  catalogToolNames,
   findToolSpec,
   getCompatibilityMatrix,
   listToolNames,
@@ -257,7 +262,12 @@ const LOCAL_TOOL_NAMES = [
 ] as const;
 
 const CLI_NAME_SET = new Set<string>(CLI_TOOL_NAMES);
-const EXPECTED_COUNT = V1_TOOL_NAMES.length + 8; // 81 + swarm_finish + swarm_reset + swarm_preflight + swarm_probe + swarm_cancel_completion + swarm_amend_completion + swarm_mission_status
+const V1_NAME_SET = new Set<string>(V1_TOOL_NAMES);
+/** Local tools with no V1 counterpart: the only names the catalogue adds. */
+const LOCAL_ONLY_NAMES = LOCAL_SPECS.map((spec) => spec.name).filter(
+  (name) => !V1_NAME_SET.has(name),
+);
+const EXPECTED_COUNT = V1_TOOL_NAMES.length + LOCAL_ONLY_NAMES.length;
 const CALL_CONTEXT = {
   sessionID: "ses-catalog",
   agent: "build",
@@ -282,12 +292,14 @@ function schemaProperties(spec: ToolSpec): Record<string, unknown> {
 }
 
 describe("catalogue coverage", () => {
-  test("89 distinct tool names, all non-empty", () => {
+  test("every catalogued tool name is distinct and non-empty", () => {
     expect(SWARMX_TOOL_SPECS).toHaveLength(EXPECTED_COUNT);
+    expect(ALL_SPECS).toHaveLength(EXPECTED_COUNT);
     expect(findToolSpec("swarm_finish")).toBeDefined();
 
     const counts = countBySpecs();
     expect(counts.size).toBe(EXPECTED_COUNT);
+    expect(counts.size).toBe(catalogToolNames().length);
     for (const [name, count] of counts) {
       expect(count).toBe(1);
     }
@@ -304,7 +316,7 @@ describe("catalogue coverage", () => {
     expect([...listToolNames()]).toEqual([...listToolNames()].sort());
   });
 
-  test("the 81 V1 names are covered exactly once plus swarm_finish + swarm_reset", () => {
+  test("the frozen V1 names are covered exactly once plus the local-only additions", () => {
     const counts = countBySpecs();
     const missing = V1_TOOL_NAMES.filter((name) => !counts.has(name));
     expect(missing).toEqual([]);
@@ -314,7 +326,7 @@ describe("catalogue coverage", () => {
     }
 
     expect(SWARMX_TOOL_SPECS.filter((spec) => spec.name === "swarm_finish")).toHaveLength(1);
-    expect(SWARMX_TOOL_SPECS).toHaveLength(V1_TOOL_NAMES.length + 8);
+    expect(SWARMX_TOOL_SPECS).toHaveLength(V1_TOOL_NAMES.length + LOCAL_ONLY_NAMES.length);
   });
 });
 
@@ -428,7 +440,7 @@ describe("compatibility matrix", () => {
     expect(link?.backendName).toBe("hive_link_thread");
   });
 
-  test("the fourteen local tools are local, active and carry no backendName", () => {
+  test("every local tool is local, active and carries no backendName", () => {
     for (const name of LOCAL_TOOL_NAMES) {
       const spec = findToolSpec(name);
       expect(spec).toBeDefined();
@@ -438,7 +450,13 @@ describe("compatibility matrix", () => {
     }
 
     const locals = SWARMX_TOOL_SPECS.filter((spec) => spec.kind === "local");
-    expect(locals).toHaveLength(LOCAL_TOOL_NAMES.length);
+    expect(new Set<string>(LOCAL_TOOL_NAMES)).toEqual(
+      new Set<string>(LOCAL_SPECS.map((spec) => spec.name)),
+    );
+    expect(locals.map((spec) => spec.name).sort()).toEqual(
+      LOCAL_SPECS.map((spec) => spec.name).sort(),
+    );
+    expect(locals).toHaveLength(LOCAL_SPECS.length);
   });
 
   test("matrix exposes kind, backendName and reason for every spec", () => {
@@ -463,7 +481,7 @@ describe("compatibility matrix", () => {
     });
   });
 
-  test("distribution is exactly 70 backend active, 1 alias, 4 deprecated, 14 local (89)", () => {
+  test("distribution partitions the spec lists into backend active, alias, deprecated and local", () => {
     const activeBackend = SWARMX_TOOL_SPECS.filter(
       (spec) => spec.kind === "backend" && spec.status === "active",
     );
@@ -471,12 +489,25 @@ describe("compatibility matrix", () => {
     const aliases = SWARMX_TOOL_SPECS.filter((spec) => spec.status === "alias");
     const locals = SWARMX_TOOL_SPECS.filter((spec) => spec.kind === "local");
 
-    expect(activeBackend).toHaveLength(70);
-    expect(aliases).toHaveLength(1);
-    expect(deprecated).toHaveLength(4);
-    expect(locals).toHaveLength(14);
-    expect(activeBackend.length + aliases.length + deprecated.length + locals.length).toBe(89);
-    expect(SWARMX_TOOL_SPECS).toHaveLength(89);
+    const names = (specs: readonly ToolSpec[]): string[] => specs.map((spec) => spec.name).sort();
+
+    expect(names(activeBackend)).toEqual(
+      names(PROXIED_SPECS.filter((spec) => spec.kind === "backend" && spec.status === "active")),
+    );
+    expect(names(aliases)).toEqual(names(PROXIED_SPECS.filter((spec) => spec.status === "alias")));
+    expect(names(deprecated)).toEqual(
+      names(PROXIED_SPECS.filter((spec) => spec.status === "deprecated")),
+    );
+    expect(names(locals)).toEqual(names(LOCAL_SPECS));
+
+    // The four categories partition the catalogue: no spec is uncounted or
+    // counted twice, and the total tracks the exported list, not a literal.
+    expect(
+      activeBackend.length + aliases.length + deprecated.length + locals.length,
+    ).toBe(ALL_SPECS.length);
+    expect(ALL_SPECS).toHaveLength(PROXIED_SPECS.length + LOCAL_SPECS.length);
+    expect(SWARMX_TOOL_SPECS).toHaveLength(ALL_SPECS.length);
+    expect(catalogToolNames()).toHaveLength(ALL_SPECS.length);
   });
 });
 
@@ -542,7 +573,16 @@ describe("registerTools", () => {
     }
   });
 
-  test("registers all 89 tools synchronously and replay stays idempotent", async () => {
+  test("catalogToolNames lists every registered tool exactly once", async () => {
+    const { editor } = await registerWithFakeRuntime();
+    const registered = editor.list().map((tool) => tool.name);
+    const names = catalogToolNames();
+
+    expect(new Set(names).size).toBe(names.length);
+    expect(registered.sort()).toEqual([...names].sort());
+  });
+
+  test("registers every catalogued tool synchronously and replay stays idempotent", async () => {
     const { editor, ctx } = await registerWithFakeRuntime();
     expect(editor.list()).toHaveLength(EXPECTED_COUNT);
 

@@ -1,7 +1,7 @@
 /**
  * swarmx — OpenCode V2 plugin entry point.
  *
- * Registers the 82-spec tool catalogue (Task 3) and wires the mission runtime:
+ * Registers the full tool catalogue (Task 3) and wires the mission runtime:
  *
  *   - `execute.before` → dispatch gate (throws to refuse a `subagent` call);
  *   - `execute.after`  → idempotent ledger settlement (never throws);
