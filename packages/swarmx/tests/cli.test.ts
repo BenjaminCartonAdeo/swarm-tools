@@ -130,6 +130,46 @@ describe("runTool", () => {
     expect(error.message).not.toContain("super-secret-value");
   });
 
+  const TOOL_ERROR = {
+    code: "HIVE_CELL_NOT_FOUND",
+    message: "Cell not found: c-1",
+    details: { id: "c-1" },
+  };
+
+  test("CliNonZero carries the JSON error printed on stdout", async () => {
+    const binary = fakeBinary(
+      `printf '%s' '${JSON.stringify({ success: false, error: TOOL_ERROR })}'\nexit 1`,
+    );
+    const error = (await runTool("hive_cells", { id: "c-1" }, { binary }).catch((e: unknown) => e)) as CliError;
+    expect(error).toBeInstanceOf(CliError);
+    expect(error.code).toBe("CliNonZero");
+    expect(error.exitCode).toBe(1);
+    expect(error.toolError).toEqual(TOOL_ERROR);
+    expect(error.message).toContain("Cell not found: c-1");
+    expect(error.message).toContain("exited with code 1");
+  });
+
+  test("non-JSON stdout keeps the stderr tail and carries no JSON error", async () => {
+    const binary = fakeBinary(
+      [`printf '%s\\n' 'not json at all'`, `printf '%s\\n' 'backend exploded' >&2`, `exit 1`].join("\n"),
+    );
+    const error = await expectCliError(runTool("hive_cells", {}, { binary }), "CliNonZero");
+    expect(error.toolError).toBeUndefined();
+    expect(error.message.endsWith("backend exploded")).toBe(true);
+  });
+
+  test("ignores a success payload on a non-zero exit (no JSON error)", async () => {
+    const binary = fakeBinary(`printf '%s' '{"ok":true}'\nexit 1`);
+    const error = await expectCliError(runTool("hive_cells", {}, { binary }), "CliNonZero");
+    expect(error.toolError).toBeUndefined();
+  });
+
+  test("defaults the JSON error code to UNKNOWN when absent", async () => {
+    const binary = fakeBinary(`printf '%s' '{"success":false,"error":{"message":"boom"}}'\nexit 1`);
+    const error = await expectCliError(runTool("hive_ready", {}, { binary }), "CliNonZero");
+    expect(error.toolError).toEqual({ code: "UNKNOWN", message: "boom" });
+  });
+
   test("rejects with CliNotFound and an actionable message for a missing binary", async () => {
     const binary = join(tmpdir(), "swarmx-definitely-missing-binary");
 

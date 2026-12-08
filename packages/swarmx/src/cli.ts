@@ -16,9 +16,9 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { type CliErrorCode, type RunToolOptions, type SwarmCliRunner } from "./types";
+import { type CliErrorCode, type CliToolError, type RunToolOptions, type SwarmCliRunner } from "./types";
 
-export type { CliErrorCode, RunToolOptions, SwarmCliRunner } from "./types";
+export type { CliErrorCode, CliToolError, RunToolOptions, SwarmCliRunner } from "./types";
 
 /** Binary used when neither `binary` nor `$SWARMX_SWARM_BIN` is set. */
 export const DEFAULT_SWARM_BINARY = (() => {
@@ -48,20 +48,32 @@ export class CliError extends Error {
   readonly code: CliErrorCode;
   readonly tool: string;
   readonly exitCode?: number;
+  /** Backend tool error parsed from stdout, when the CLI printed one. */
+  readonly toolError?: CliToolError;
 
   /**
    * @param code - machine-readable failure category.
    * @param tool - tool or sub-command that failed.
    * @param message - already-redacted, actionable human message.
    * @param exitCode - child exit status when available.
+   * @param toolError - backend tool error carried on stdout, when present.
    */
-  constructor(code: CliErrorCode, tool: string, message: string, exitCode?: number) {
+  constructor(
+    code: CliErrorCode,
+    tool: string,
+    message: string,
+    exitCode?: number,
+    toolError?: CliToolError,
+  ) {
     super(message);
     this.name = "CliError";
     this.code = code;
     this.tool = tool;
     if (exitCode !== undefined) {
       this.exitCode = exitCode;
+    }
+    if (toolError !== undefined) {
+      this.toolError = toolError;
     }
   }
 }
@@ -195,6 +207,39 @@ export function parseLeadingJson(text: string, tool = DEFAULT_SWARM_BINARY): unk
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Extracts the backend tool error that `swarm tool <name>` prints on stdout
+ * alongside a non-zero exit: `{success:false, error:{code, message, details?}}`.
+ *
+ * Returns `undefined` for any other stdout (banner noise, success payloads,
+ * non-object payloads, an error without a string `message`).
+ *
+ * @param stdout - raw CLI stdout captured on the failing invocation.
+ */
+export function parseCliToolError(stdout: string): CliToolError | undefined {
+  if (stdout.trim().length === 0) return undefined;
+
+  let parsed: unknown;
+  try {
+    parsed = parseLeadingJson(stdout);
+  } catch {
+    return undefined;
+  }
+
+  if (!isPlainObject(parsed) || parsed.success !== false) return undefined;
+  const error = parsed.error;
+  if (!isPlainObject(error) || typeof error.message !== "string") return undefined;
+
+  const toolError: { code: string; message: string; details?: unknown } = {
+    code: typeof error.code === "string" && error.code.length > 0 ? error.code : "UNKNOWN",
+    message: error.message,
+  };
+  if ("details" in error) {
+    toolError.details = error.details;
+  }
+  return toolError;
 }
 
 /**
@@ -402,13 +447,17 @@ function execSwarm(
           return;
         }
 
-        const detail = stderr.trim().length > 0 ? `: ${stderr.trim()}` : "";
+        const toolError = parseCliToolError(stdout);
+        const detail = toolError !== undefined
+          ? `: ${toolError.message} (${toolError.code})`
+          : stderr.trim().length > 0 ? `: ${stderr.trim()}` : "";
         reject(
           new CliError(
             "CliNonZero",
             target.tool,
             redact(`swarm ${target.command} exited with code ${code ?? "unknown"}${detail}`),
             code ?? undefined,
+            toolError,
           ),
         );
       });

@@ -44,6 +44,16 @@ export type CliErrorCode =
   | "CliAborted";
 
 /**
+ * Machine-readable error payload printed by `swarm tool <name>` on stdout when
+ * the backend tool itself rejects (exit code 1).
+ */
+export interface CliToolError {
+  readonly code: string;
+  readonly message: string;
+  readonly details?: unknown;
+}
+
+/**
  * Per-invocation CLI options.
  *
  * `binary` overrides the executable (falling back to `$SWARMX_SWARM_BIN`, then
