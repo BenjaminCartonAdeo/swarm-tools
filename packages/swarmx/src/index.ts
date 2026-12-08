@@ -14,6 +14,8 @@ import { Plugin } from "@opencode/plugin";
 
 import { registerTools } from "./catalog";
 import { createSwarmCliRunner } from "./cli";
+import { drainOpenMissionEffects } from "./workunit/startup-drain";
+import type { SetupWorkUnitRuntimeOptions } from "./workunit/ports";
 
 export {
   consumePendingDowngrade,
@@ -277,6 +279,8 @@ export interface SwarmxPluginOverrides {
   readonly workUnitDatabase?: () => Promise<DatabaseAdapter>;
   /** Test seam: observes WorkUnit setup steps in order. */
   readonly workUnitTrace?: (step: string) => void;
+  /** Test seam: overrides the effect ports used by the startup drain. */
+  readonly workUnitEffectPorts?: NonNullable<SetupWorkUnitRuntimeOptions["effectPorts"]>;
 }
 
 /** True when the caller explicitly chose the lifecycle backend (legacy tests pass `workUnit: undefined`). */
@@ -315,6 +319,7 @@ export function createSwarmxPlugin(overrides: SwarmxPluginOverrides = {}) {
           migrate: { project: projectID, legacyStore: legacyLifecycle },
           legacyReader: legacyLifecycle,
           ...(overrides.workUnitTrace === undefined ? {} : { trace: overrides.workUnitTrace }),
+          ...(overrides.workUnitEffectPorts === undefined ? {} : { effectPorts: overrides.workUnitEffectPorts }),
         });
         overrides.workUnitTrace?.("runtime");
         // Pending operator downgrade for this project only, before hooks/tools.
@@ -362,6 +367,10 @@ export function createSwarmxPlugin(overrides: SwarmxPluginOverrides = {}) {
         sessionEvents: createSessionEventWriter(),
         ...overrides.runtime,
       };
+
+      // Pending effects of OPEN missions drain in the background: init must never wait
+      // on (or fail from) a backend call.
+      void drainOpenMissionEffects(runtime);
 
       await ctx.permission.hook("evaluate", async (event) => {
         if (
