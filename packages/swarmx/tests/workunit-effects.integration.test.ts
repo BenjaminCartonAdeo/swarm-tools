@@ -22,6 +22,7 @@ import { applyExternal, CRASH_EXIT_CODE, readLedger, type CrashBoundary } from "
 import { forceMissionClose, ForcedCloseNotAllowedError } from "../src/workunit/effects.js";
 import { createWorkUnitEffectPorts } from "../src/workunit/ports.js";
 import { LocalToolError } from "../src/types.js";
+import { asProjectPath } from "../src/project-path.js";
 
 const databases: DatabaseAdapter[] = [];
 
@@ -272,7 +273,7 @@ interface EffectSeed {
 
 async function seedUnit(
   effects: EffectSeed[],
-  { unitState = "PUBLISHING", fence = 4 }: { unitState?: "PUBLISHING" | "RETURNING"; fence?: number } = {},
+  { unitState = "PUBLISHING", fence = 4, project = "proj" }: { unitState?: "PUBLISHING" | "RETURNING"; fence?: number; project?: string } = {},
 ): Promise<DatabaseAdapter> {
   const db = await createLibSQLAdapter({ url: ":memory:" });
   databases.push(db);
@@ -281,8 +282,8 @@ async function seedUnit(
     "INSERT INTO swarmx_missions (id, project, session_id, mission_id, epic_id, state, fence, created_at, updated_at) VALUES ('mission-1', 'proj', 'session', 'mission', 'epic-9', 'OPEN', 1, 0, 0)",
   );
   await db.query(
-    "INSERT INTO swarmx_work_units (id, project, mission_pk, call_id, cell_id, idem_key, attempt_no, state, fence, verification_receipt_json, created_at, updated_at) VALUES ('unit-1', 'proj', 'mission-1', 'call-1', 'cell-1', 'idem-1', 1, ?, ?, ?, 0, 0)",
-    [unitState, fence, RECEIPT_JSON],
+    "INSERT INTO swarmx_work_units (id, project, mission_pk, call_id, cell_id, idem_key, attempt_no, state, fence, verification_receipt_json, created_at, updated_at) VALUES ('unit-1', ?, 'mission-1', 'call-1', 'cell-1', 'idem-1', 1, ?, ?, ?, 0, 0)",
+    [project, unitState, fence, RECEIPT_JSON],
   );
   for (const effect of effects) {
     await db.query(
@@ -331,6 +332,88 @@ function fakePorts({
 }
 
 const COMPLETE_ARGS = { project_key: "proj", bead_id: "cell-1", summary: "done", files_touched: ["a.ts"] };
+
+declare const portsForBrandCheck: WorkUnitEffectPorts;
+declare const unitWithPlainProject: { project: string };
+
+// @ts-expect-error a project id is not a ProjectPath
+const readWithProjectId = () => portsForBrandCheck.readHiveCell(unitWithPlainProject.project, "cell-1");
+
+const OPENCODE_PROJECT_ID = "125bb202237968bbd1fa930e97596a523e0f45da";
+const REPO = "/work/spom";
+
+describe("backend_complete project key", () => {
+  test("reads the Hive cell under the stored project_key, never the OpenCode project id", async () => {
+    const operationId = "op:unit-1:backend_complete";
+    const db = await seedUnit(
+      [{ effectId: "eff-pk", operationId, kind: "backend_complete", mandatory: true, request: { project_key: REPO, bead_id: "cell-1", agent_name: "w", summary: "s" } }],
+      { project: OPENCODE_PROJECT_ID },
+    );
+    const readKeys: string[] = [];
+    let cell: HiveCellSnapshot = { status: "in_progress" };
+    const ports: WorkUnitEffectPorts = {
+      async readHiveCell(projectPath) {
+        readKeys.push(projectPath);
+        if (projectPath !== REPO) throw new Error("hive_cells exited with code 1");
+        return cell;
+      },
+      async runBackendTool() {
+        cell = { status: "closed", completionOperationId: operationId };
+        return { ok: true };
+      },
+      async prepareConsolidation() {
+        throw new Error("not used");
+      },
+    };
+
+    const result = await drainWorkUnitEffects(db, { unitId: "unit-1", host: HOST, ports });
+    const effect = result.effects.find((candidate) => candidate.effect_id === "eff-pk");
+    expect(effect?.state).toBe("succeeded");
+    expect(readKeys).toEqual([REPO, REPO]);
+  });
+
+  test("fails definitively without calling the backend when the request has no project_key", async () => {
+    const db = await seedUnit(
+      [{ effectId: "eff-nokey", kind: "backend_complete", mandatory: true, request: { bead_id: "cell-1", summary: "s" } }],
+      { project: OPENCODE_PROJECT_ID },
+    );
+    const ports = fakePorts();
+    const effect = await runWorkUnitEffect(db, { effectId: "eff-nokey", host: HOST, ports });
+
+    expect(effect.state).toBe("failed_mandatory");
+    expect(JSON.parse(effect.error_json!).message).toContain("project_key");
+    expect(ports.calls).toHaveLength(0);
+    expect(ports.order).toEqual([]);
+  });
+
+  test("fails definitively when the cell is not found under the key", async () => {
+    const db = await seedUnit(
+      [{ effectId: "eff-nf", kind: "backend_complete", mandatory: true, request: { project_key: "/work/spom/", bead_id: "cell-1", summary: "s" } }],
+      { project: OPENCODE_PROJECT_ID },
+    );
+    let backendCalls = 0;
+    const ports: WorkUnitEffectPorts = {
+      async readHiveCell() {
+        return null;
+      },
+      async runBackendTool() {
+        backendCalls += 1;
+        return { ok: true };
+      },
+      async prepareConsolidation() {
+        throw new Error("not used");
+      },
+    };
+
+    const effect = await runWorkUnitEffect(db, { effectId: "eff-nf", host: HOST, ports });
+    const error = JSON.parse(effect.error_json!);
+
+    expect(effect.state).toBe("failed_mandatory");
+    expect(error.project_key).toBe("/work/spom/");
+    expect(error.cell_id).toBe("cell-1");
+    expect(backendCalls).toBe(0);
+  });
+});
 
 describe("work unit effect runner", () => {
   test("effectSchemaStoresRequestJsonIdempotently", async () => {
@@ -445,9 +528,15 @@ describe("work unit effect runner", () => {
     expect(ports.calls).toEqual([{ name: "swarm_complete", args: { ...COMPLETE_ARGS, operation_id: "eff-c" } }]);
   });
 
-  test("null cell retries complete and ambiguous tool error stays unknown", async () => {
+  test("null cell fails definitively without a backend call, ambiguous tool error stays unknown", async () => {
+    const missing = await seedUnit([{ effectId: "eff-c", kind: "backend_complete", mandatory: true, request: COMPLETE_ARGS }]);
+    const missingPorts = fakePorts({ cells: [null], tool: async () => { throw new Error("socket hang up"); } });
+    const missingEffect = await runWorkUnitEffect(missing, { effectId: "eff-c", host: HOST, ports: missingPorts });
+    expect(missingPorts.calls).toHaveLength(0);
+    expect(missingEffect.state).toBe("failed_mandatory");
+
     const db = await seedUnit([{ effectId: "eff-c", kind: "backend_complete", mandatory: true, request: COMPLETE_ARGS }]);
-    const ports = fakePorts({ cells: [null], tool: async () => { throw new Error("socket hang up"); } });
+    const ports = fakePorts({ cells: [{ status: "open" }], tool: async () => { throw new Error("socket hang up"); } });
     const effect = await runWorkUnitEffect(db, { effectId: "eff-c", host: HOST, ports });
     expect(ports.calls).toHaveLength(1);
     expect(effect.state).toBe("unknown");
@@ -604,7 +693,7 @@ describe("work unit effect port error classification", () => {
   test("hiveReadLocalErrorIsDefinite", async () => {
     const readHiveCell = (error: unknown) => createWorkUnitEffectPorts({
       runTool: async () => { throw error; },
-    }).readHiveCell("/project", "cell-1");
+    }).readHiveCell(asProjectPath("/project")!, "cell-1");
     const localError = new LocalToolError("hive_cells", "not_found", "cell-1");
 
     await expect(readHiveCell(localError)).rejects.toMatchObject({

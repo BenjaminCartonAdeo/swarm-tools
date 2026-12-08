@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseAdapter } from "swarm-mail";
+import { asProjectPath, type ProjectPath } from "../project-path.js";
 import type { EffectState, Mission, WorkUnit, WorkUnitEffect } from "./schema.js";
 import {
   finishMissionClose,
@@ -291,10 +292,10 @@ export interface HiveCellSnapshot {
 
 /** External ports used by the effect runner. See `DefiniteEffectError` for the error contract. */
 export interface WorkUnitEffectPorts {
-  /** Returns null when the cell does not exist. */
-  readHiveCell(projectKey: string, cellId: string): Promise<HiveCellSnapshot | null>;
+  /** Returns null when the cell does not exist under the project path. */
+  readHiveCell(projectPath: ProjectPath, cellId: string): Promise<HiveCellSnapshot | null>;
   runBackendTool(name: string, args: Record<string, unknown>): Promise<unknown>;
-  prepareConsolidation(input: { projectKey: string; epicId: string; unitId: string }): Promise<unknown>;
+  prepareConsolidation(input: { projectKey: ProjectPath; epicId: string; unitId: string }): Promise<unknown>;
 }
 
 type Outcome = { state: RecordEffectResultInput["state"]; result?: unknown; error?: unknown };
@@ -363,14 +364,28 @@ async function runBackendComplete(
   if (typeof unit.cell_id !== "string" || unit.cell_id.length === 0) {
     return { state: "failed_mandatory", error: { message: "WorkUnit has no cell_id to complete" } };
   }
-  const before = await ports.readHiveCell(unit.project, unit.cell_id);
+  const projectPath = asProjectPath(request.project_key);
+  if (projectPath === undefined) {
+    return { state: "failed_mandatory", error: { message: "backend_complete request has no project_key" } };
+  }
+  const before = await ports.readHiveCell(projectPath, unit.cell_id);
+  if (before === null) {
+    return {
+      state: "failed_mandatory",
+      error: {
+        message: "Hive cell not found under project_key",
+        project_key: projectPath,
+        cell_id: unit.cell_id,
+      },
+    };
+  }
   if (isClosed(before)) return reconcileClosedCell(before, operationId);
   try {
     await ports.runBackendTool(SWARM_COMPLETE_TOOL, { ...request, operation_id: operationId });
   } catch (error) {
     return ambiguousOrDefinite(error);
   }
-  const after = await ports.readHiveCell(unit.project, unit.cell_id);
+  const after = await ports.readHiveCell(projectPath, unit.cell_id);
   if (isClosed(after)) return reconcileClosedCell(after, operationId);
   return { state: "unknown", error: { message: "Hive cell not closed after completion" } };
 }
@@ -395,12 +410,16 @@ async function runOptional(
   try {
     if (effect.kind === "consolidate") {
       const stored = request ?? {};
+      const projectKey = asProjectPath(stored.projectKey);
+      if (projectKey === undefined) {
+        return { state: "failed_optional", error: { message: "Consolidate request has no projectKey" } };
+      }
       const epicId = typeof stored.epicId === "string" && stored.epicId.length > 0 ? stored.epicId : mission.epic_id;
       if (typeof epicId !== "string" || epicId.length === 0) {
         return { state: "failed_optional", error: { message: "No mission epic_id to consolidate" } };
       }
       const result = await ports.prepareConsolidation({
-        projectKey: typeof stored.projectKey === "string" ? stored.projectKey : unit.project,
+        projectKey,
         epicId,
         unitId: typeof stored.unitId === "string" ? stored.unitId : unit.id,
       });

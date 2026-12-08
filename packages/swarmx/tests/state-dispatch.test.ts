@@ -30,6 +30,7 @@ import { DispatchGateError, type GateReason, type MissionState } from "../src/ty
 import { createFakeContext, type FakeAgentInfo, type FakeContext } from "./helpers";
 import { createLibSQLAdapter, type DatabaseAdapter } from "swarm-mail";
 import { ensureWorkUnitSchema, type WorkUnit } from "../src/workunit/schema";
+import { asProjectPath } from "../src/project-path";
 import { assignCell, createMission, listUnits } from "../src/workunit/mission";
 import {
   getWorkUnit,
@@ -531,7 +532,7 @@ describe("WorkUnit effect ports", () => {
         return { success: true };
       },
     });
-    expect(await ports.readHiveCell("/proj", "c1")).toEqual({ status: "closed", completionOperationId: "op-1" });
+    expect(await ports.readHiveCell(asProjectPath("/proj")!, "c1")).toEqual({ status: "closed", completionOperationId: "op-1" });
     const args = { project_key: "/proj", bead_id: "c1", operation_id: "op-1" };
     await ports.runBackendTool("swarm_complete", args);
     expect(calls[1]).toEqual({ name: "swarm_complete", args });
@@ -540,7 +541,7 @@ describe("WorkUnit effect ports", () => {
 
   test("effectPortsMapCompletionOperationId returns null for a missing cell", async () => {
     const ports = createWorkUnitEffectPorts({ runTool: async () => [] });
-    expect(await ports.readHiveCell("/proj", "c1")).toBeNull();
+    expect(await ports.readHiveCell(asProjectPath("/proj")!, "c1")).toBeNull();
   });
 
   test("effectPortsClassifyDefiniteRejection only treats explicit rejections as definite", async () => {
