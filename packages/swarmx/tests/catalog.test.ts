@@ -260,6 +260,7 @@ const LOCAL_TOOL_NAMES = [
   "swarm_cancel_completion",
   "swarm_amend_completion",
   "swarm_mission_status",
+  "swarm_start_mission",
 ] as const;
 
 const CLI_NAME_SET = new Set<string>(CLI_TOOL_NAMES);

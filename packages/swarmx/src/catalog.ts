@@ -66,6 +66,7 @@ import { derivedCellStatus } from "./workunit/derived-status";
 import { listEffects } from "./workunit/effects";
 import { hiveFor } from "./hive-access";
 import { asProjectPath } from "./project-path";
+import { handleStartMission, type StartMissionInput } from "./start/mission-tool";
 import {
   LocalToolError,
   UnsupportedToolError,
@@ -998,6 +999,48 @@ export const LOCAL_SPECS: readonly ToolSpec[] = [
       allow_dirty: bool("Accept a dirty working tree after an explicit audit"),
       dirty_reason: str("Why existing changes were audited and accepted", { minLength: 1 }),
     },
+  ),
+  local(
+    "swarm_start_mission",
+    "Coordinator-only: validate, draft, confirm and create a whole mission in one call. Validates cells/budget/preflight, resolves agents, freezes worker prompts and returns one subagent action per ready cell. Confirm with the returned hash; --auto creates at the first call only when the draft is valid, decision-free and risk-free.",
+    {
+      raw_args: str(
+        "The /swarmx argument string (--fast, --auto, --confirm-only, --grill, --jira KEY, --max-spawns N, --max-iterations N, --accept-risk)",
+      ),
+      task: str("Mission task; falls back to raw_args free text or the plan's task"),
+      cells: arr(
+        obj(
+          {
+            key: str("Stable cell key, lowercase kebab-case"),
+            title: str(),
+            description: str(),
+            files: arr(str(), "Files the cell owns (exclusive locks); empty only for research, audit, publish"),
+            depends_on: arr(str(), "Earlier cell keys this cell waits for"),
+            agent: str("Canonical agent id; resolved from the roster when omitted"),
+            tier: enumOf(["fast", "medium", "heavy"]),
+            kind: enumOf(["work", "research", "audit", "publish"]),
+            verification: enumOf(["trust-receipt", "rerun"]),
+          },
+          ["key", "title", "description", "kind"],
+        ),
+        "Cells; omit when plan_path imports them",
+      ),
+      plan_path: str("Markdown plan containing one fenced swarmx-mission JSON block"),
+      jira_key: str("Jira key the coordinator already enriched (for example SPOM-5988)"),
+      allow_dirty: bool("Accept a dirty working tree after an explicit audit"),
+      dirty_reason: str("Why existing changes were audited and accepted"),
+      mode: enumOf(["audit", "dev"], "Mission mode (default: audit when no cell is work)"),
+      confirm: str("Draft hash returned by the previous call; creates the mission"),
+      accept_risk: bool("Consent to cells × per-cell iterations > max_spawns (only when given)"),
+      decisions: obj(
+        {
+          agent: str("Chosen agent id"),
+          reason: str("Why this agent (non-blank)"),
+        },
+        ["agent", "reason"],
+      ),
+    },
+    [],
   ),
 ];
 
@@ -2306,6 +2349,14 @@ async function executeLocal(
       return runRepoInventory(runtime, context);
     case "swarm_preflight":
       return runPreflight(runtime, args);
+    case "swarm_start_mission": {
+      const started = await handleStartMission(
+        runtime,
+        context,
+        args as unknown as StartMissionInput,
+      );
+      return { output: started, content: started.summary };
+    }
     case "swarm_probe":
       return runProbe(runtime, args);
     case "swarm_agent_audit":
@@ -4218,6 +4269,7 @@ const COORDINATOR_ONLY_TOOL_NAMES = new Set([
   "swarm_review_feedback",
   "swarm_set_agent",
   "swarm_set_budget",
+  "swarm_start_mission",
 ]);
 const SUBAGENT_FORBIDDEN_TOOL_NAMES = new Set([
   "hivemind_remove",

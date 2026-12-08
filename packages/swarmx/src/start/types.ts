@@ -32,6 +32,7 @@ export interface CellSpec {
 }
 
 export type ViolationCode =
+  | "invalid_input"
   | "no_cells"
   | "duplicate_key"
   | "bad_key"
