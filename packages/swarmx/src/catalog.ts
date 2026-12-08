@@ -956,6 +956,11 @@ export const LOCAL_SPECS: readonly ToolSpec[] = [
     ["bead_id", "reason"],
   ),
   local(
+    "swarm_reconcile",
+    "Coordinator-only: finish units stuck in PUBLISHING or RETURNING. Drains their effects, finalizes when every mandatory effect succeeded, and reports the next action. Returns {units: []} when nothing is stuck.",
+    { cell_id: str("Cell ID to reconcile (defaults to every stuck unit of the mission)") },
+  ),
+  local(
     "swarm_amend_completion",
     "Worker-only: amend files_touched on your own pending completion. Excludes untracked files and files without a diff; returns the effective list.",
     {
@@ -2170,6 +2175,8 @@ async function executeLocal(
       return runMissionStatus(runtime, context);
     case "swarm_cancel_completion":
       return runCancelCompletion(runtime, context, args);
+    case "swarm_reconcile":
+      return runReconcile(runtime, context, args);
     case "swarm_amend_completion":
       return runAmendCompletion(runtime, context, args);
     case "swarm_reset":
@@ -3239,6 +3246,43 @@ async function runNativeAmendCompletion(
   };
 }
 
+async function runReconcile(
+  runtime: SwarmxRuntime,
+  context: ToolExecuteContextLike,
+  args: Record<string, unknown>,
+): Promise<ToolExecuteResult> {
+  const scope = await requireWorkUnitMissionScope("swarm_reconcile", runtime, context);
+  const rawCell = args.cell_id;
+  const cellId = typeof rawCell === "string" && rawCell.length > 0 ? rawCell : undefined;
+  scope.runtime.createEffectPorts({
+    runTool: (name, toolArgs) => runToolForSession(runtime, name, toolArgs, scope.sessionID, 120_000),
+  } as Pick<SwarmxRuntime, "runTool">);
+  let reports;
+  try {
+    reports = await scope.runtime.commands.reconcile(
+      { kind: "coordinator", sessionId: scope.sessionID },
+      { missionPk: scope.mission.id, ...(cellId === undefined ? {} : { cellId }) },
+    );
+  } catch (error) {
+    throw nativeConflict("swarm_reconcile", error);
+  }
+  const units = reports.map((report) => ({
+    unit_id: report.unitId,
+    cell_id: report.cellId,
+    state_before: report.stateBefore,
+    state_after: report.stateAfter,
+    effects: report.effects,
+    outcome: report.outcome,
+    next_actions: report.nextActions,
+  }));
+  return {
+    output: { units },
+    content: units.length === 0
+      ? "No unit stuck in PUBLISHING or RETURNING."
+      : units.map((unit) => `${unit.unit_id} (${unit.cell_id ?? "no cell"}): ${unit.state_before} -> ${unit.state_after} [${unit.outcome}]`).join("\n"),
+  };
+}
+
 async function runNativeCancelCompletion(
   runtime: SwarmxRuntime,
   context: ToolExecuteContextLike,
@@ -4005,6 +4049,7 @@ const COORDINATOR_ONLY_TOOL_NAMES = new Set([
   "swarm_finish",
   "swarm_mission_status",
   "swarm_cancel_completion",
+  "swarm_reconcile",
   "swarmmail_release_agent",
   "swarmmail_release_all",
   "swarm_resolve_agent",

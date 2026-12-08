@@ -24,39 +24,17 @@ import { createWorkUnitEffectPorts } from "../src/workunit/ports.js";
 import { LocalToolError } from "../src/types.js";
 import { asProjectPath } from "../src/project-path.js";
 
-const databases: DatabaseAdapter[] = [];
-
-async function seedEffect({
-  effectId = "effect-1",
-  unitId = "unit-1",
-  unitState = "PUBLISHING",
-  unitFence = 7,
-  effectFence = unitFence,
-  effectState = "pending",
-}: {
-  effectId?: string;
-  unitId?: string;
-  unitState?: "PUBLISHING" | "RETURNING";
-  unitFence?: number;
-  effectFence?: number;
-  effectState?: "pending" | "unknown" | "in_flight";
-} = {}): Promise<DatabaseAdapter> {
-  const db = await createLibSQLAdapter({ url: ":memory:" });
-  databases.push(db);
-  await ensureWorkUnitSchema(db);
-  await db.query(
-    "INSERT INTO swarmx_missions (id, project, session_id, mission_id, state, fence, created_at, updated_at) VALUES ('mission-1', 'project', 'session', 'mission', 'OPEN', 1, 0, 0)",
-  );
-  await db.query(
-    "INSERT INTO swarmx_work_units (id, project, mission_pk, call_id, idem_key, attempt_no, state, fence, created_at, updated_at) VALUES (?, 'project', 'mission-1', ?, ?, 1, ?, ?, 0, 0)",
-    [unitId, `call-${unitId}`, `idem-${unitId}`, unitState, unitFence],
-  );
-  await db.query(
-    "INSERT INTO swarmx_effects (effect_id, unit_id, kind, mandatory, unit_fence, state, attempt, updated_at) VALUES (?, ?, 'backend_complete', 1, ?, ?, 0, 0)",
-    [effectId, unitId, effectFence, effectState],
-  );
-  return db;
-}
+import {
+  closeSeededDatabases,
+  fakePorts,
+  HOST,
+  RECEIPT_JSON,
+  seedEffect,
+  seedUnit,
+  seededDatabases as databases,
+  type EffectSeed,
+  type FakePorts,
+} from "./workunit-fixtures.js";
 
 async function readEffect(db: DatabaseAdapter, effectId = "effect-1"): Promise<Record<string, unknown>> {
   const result = await db.query("SELECT * FROM swarmx_effects WHERE effect_id = ?", [effectId]);
@@ -64,7 +42,7 @@ async function readEffect(db: DatabaseAdapter, effectId = "effect-1"): Promise<R
 }
 
 afterEach(async () => {
-  await Promise.all(databases.splice(0).map((db) => db.close?.()));
+  await closeSeededDatabases();
 });
 
 describe("work unit effect journal claims", () => {
@@ -258,78 +236,6 @@ describe("work unit effect journal claims", () => {
     expect((await readEffect(db)).state).toBe("in_flight");
   });
 });
-
-const HOST = { hostInstanceId: "host-1", hostname: "worker-a", pid: 321 };
-const RECEIPT_JSON = '{"tests":"passed"}';
-
-interface EffectSeed {
-  effectId: string;
-  kind: string;
-  mandatory: boolean;
-  request: unknown;
-  operationId?: string;
-  state?: string;
-}
-
-async function seedUnit(
-  effects: EffectSeed[],
-  { unitState = "PUBLISHING", fence = 4, project = "proj" }: { unitState?: "PUBLISHING" | "RETURNING"; fence?: number; project?: string } = {},
-): Promise<DatabaseAdapter> {
-  const db = await createLibSQLAdapter({ url: ":memory:" });
-  databases.push(db);
-  await ensureWorkUnitSchema(db);
-  await db.query(
-    "INSERT INTO swarmx_missions (id, project, session_id, mission_id, epic_id, state, fence, created_at, updated_at) VALUES ('mission-1', 'proj', 'session', 'mission', 'epic-9', 'OPEN', 1, 0, 0)",
-  );
-  await db.query(
-    "INSERT INTO swarmx_work_units (id, project, mission_pk, call_id, cell_id, idem_key, attempt_no, state, fence, verification_receipt_json, created_at, updated_at) VALUES ('unit-1', ?, 'mission-1', 'call-1', 'cell-1', 'idem-1', 1, ?, ?, ?, 0, 0)",
-    [project, unitState, fence, RECEIPT_JSON],
-  );
-  for (const effect of effects) {
-    await db.query(
-      "INSERT INTO swarmx_effects (effect_id, unit_id, kind, mandatory, operation_id, unit_fence, state, attempt, request_json, updated_at) VALUES (?, 'unit-1', ?, ?, ?, ?, ?, 0, ?, 0)",
-      [effect.effectId, effect.kind, effect.mandatory ? 1 : 0, effect.operationId ?? effect.effectId, fence, effect.state ?? "pending", JSON.stringify(effect.request)],
-    );
-  }
-  return db;
-}
-
-interface FakePorts extends WorkUnitEffectPorts {
-  calls: Array<{ name: string; args: Record<string, unknown> }>;
-  consolidations: unknown[];
-  order: string[];
-}
-
-function fakePorts({
-  cells = [],
-  tool = async () => ({ ok: true }),
-  consolidate = async () => ({ ok: true }),
-}: {
-  cells?: Array<HiveCellSnapshot | null>;
-  tool?: (name: string, args: Record<string, unknown>) => Promise<unknown>;
-  consolidate?: () => Promise<unknown>;
-} = {}): FakePorts {
-  const ports: FakePorts = {
-    calls: [],
-    consolidations: [],
-    order: [],
-    async readHiveCell(projectKey, cellId) {
-      ports.order.push(`read:${projectKey}:${cellId}`);
-      return cells.length > 1 ? cells.shift()! : (cells[0] ?? null);
-    },
-    async runBackendTool(name, args) {
-      ports.calls.push({ name, args });
-      ports.order.push(`tool:${name}`);
-      return tool(name, args);
-    },
-    async prepareConsolidation(input) {
-      ports.consolidations.push(input);
-      ports.order.push("consolidate");
-      return consolidate();
-    },
-  };
-  return ports;
-}
 
 const COMPLETE_ARGS = { project_key: "proj", bead_id: "cell-1", summary: "done", files_touched: ["a.ts"] };
 

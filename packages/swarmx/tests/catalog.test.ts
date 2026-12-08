@@ -247,6 +247,7 @@ const GAP_TOOL_NAMES = [
 const LOCAL_TOOL_NAMES = [
   "swarm_agent_audit",
   "swarm_finish",
+  "swarm_reconcile",
   "swarm_reset",
   "swarm_repo_inventory",
   "swarm_resolve_agent",

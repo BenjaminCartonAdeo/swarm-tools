@@ -40,17 +40,10 @@ function unitAt(state: WorkUnitState) {
   return { id: `unit-${state}`, state, cell_id: CELL };
 }
 
-/**
- * `swarm_reconcile` is registered by Task 9. Until then it is the single
- * exempted tool name; the Task 9 change removes the exemption.
- */
-const TASK_9_EXEMPT_TOOLS = new Set(["swarm_reconcile"]);
-
 function isRealTool(action: NextAction): boolean {
   return (
     catalogToolNames().includes(action.tool) ||
-    HOST_TOOLS.includes(action.tool) ||
-    TASK_9_EXEMPT_TOOLS.has(action.tool)
+    HOST_TOOLS.includes(action.tool)
   );
 }
 
