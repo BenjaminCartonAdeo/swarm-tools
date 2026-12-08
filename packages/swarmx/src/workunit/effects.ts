@@ -517,7 +517,7 @@ function optionalRank(kind: string): [number, number] {
   return [3, 0];
 }
 
-async function listEffects(db: DatabaseAdapter, unitId: string): Promise<WorkUnitEffect[]> {
+export async function listEffects(db: DatabaseAdapter, unitId: string): Promise<WorkUnitEffect[]> {
   const result = await db.query("SELECT * FROM swarmx_effects WHERE unit_id = ? ORDER BY effect_id", [unitId]);
   return result.rows.map(effectFromRow).filter((effect): effect is WorkUnitEffect => effect !== null);
 }

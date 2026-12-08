@@ -2029,8 +2029,8 @@ async function nativeSubmit(
   return result?.output;
 }
 
-async function nativeReview(n: NativeRig, cellID: string, files: readonly string[]): Promise<void> {
-  await n.rig.tools.get("swarm_review")?.execute(
+async function nativeReview(n: NativeRig, cellID: string, files: readonly string[]) {
+  return n.rig.tools.get("swarm_review")?.execute(
     { project_key: n.project.path, epic_id: "epic-1", task_id: cellID, files_touched: [...files] },
     toolContext("swarm/swarm-coordinator", `call-review-${cellID}`),
   );
@@ -2088,8 +2088,10 @@ describe("WorkUnit completion lifecycle", () => {
       diff_hash: submitted.diff_hash,
     });
 
-    // The review must name the effective (amended) files, not the submitted ones.
-    await expect(nativeReview(n, "cell-a", ["src/a.ts", "docs/guide.md"])).rejects.toThrow(/matching completion/);
+    // An explicit list that differs from the amended evidence is honoured with a
+    // warning; the native review stays unrecorded until the evidence list is used.
+    const diverging = await nativeReview(n, "cell-a", ["src/a.ts", "docs/guide.md"]);
+    expect((diverging?.output as { warnings?: string[] }).warnings?.[0]).toContain("files_touched differs from the worker evidence");
     await nativeReview(n, "cell-a", ["docs/guide.md"]);
     expect((await nativeUnit(n, "cell-a")).state).toBe("IN_REVIEW");
 

@@ -61,7 +61,11 @@ import {
   releaseWorkUnitLock,
 } from "./workunit/locks";
 import { emitDecision, emitViolation } from "./session-events";
-import { conflictAdvice } from "./workunit/next-actions";
+import { conflictAdvice, nextActionsForUnit, type NextAction } from "./workunit/next-actions";
+import { derivedCellStatus } from "./workunit/derived-status";
+import { listEffects } from "./workunit/effects";
+import { hiveFor } from "./hive-access";
+import { asProjectPath } from "./project-path";
 import {
   LocalToolError,
   UnsupportedToolError,
@@ -661,7 +665,7 @@ const WORKTREE_REVIEW_SPECS: readonly ToolSpec[] = [
       task_id: str("Subtask bead ID to review"),
       files_touched: withDescription(
         { type: "array", items: str(), minItems: 0 },
-        "List of changed paths (may be empty for no-file tasks); review output includes only these files' diff",
+        "List of changed paths (may be empty for no-file tasks); defaults to the submitted evidence files; review output includes only these files' diff",
       ),
     },
     ["project_key", "epic_id", "task_id"],
@@ -672,12 +676,12 @@ const WORKTREE_REVIEW_SPECS: readonly ToolSpec[] = [
     {
       project_key: str("Project path"),
       task_id: str("Subtask bead ID"),
-      worker_id: str("Worker agent name"),
+      worker_id: str("Worker agent name (defaults to the bound worker)"),
       status: enumOf(["approved", "needs_changes", "unverifiable"], "Review status"),
       summary: str("Review summary"),
       issues: str("JSON array of ReviewIssue objects (for needs_changes)"),
     },
-    ["project_key", "task_id", "worker_id", "status"],
+    ["project_key", "task_id", "status"],
   ),
   backend(
     "swarm_adversarial_review",
@@ -1798,6 +1802,99 @@ async function assertConsolidationComplete(
   }
 }
 
+interface MissionStatusCell {
+  readonly cell_id: string;
+  readonly derived_status: ReturnType<typeof derivedCellStatus>;
+  readonly unit_state?: WorkUnit["state"];
+  readonly effects: readonly { readonly kind: string; readonly state: string; readonly attempt: number }[];
+  readonly blocked_by: readonly string[];
+  readonly next_actions: readonly NextAction[];
+}
+
+/**
+ * Builds the per-cell view of one mission: ledger units joined with the epic's
+ * Hive cells, plus each cell's derived status and the mission-level actions.
+ *
+ * Hive is read in-process through {@link hiveFor}; dependency edges that are not
+ * closed surface as `blocked_by`. Task 23 subtracts waived edges here.
+ */
+async function missionStatusCellView(
+  native: NonNullable<SwarmxRuntime["workUnit"]>,
+  mission: Mission,
+  projectID: string,
+  sessionID: string,
+  projectPath: string | undefined,
+): Promise<{ cells: MissionStatusCell[]; nextActions: NextAction[] }> {
+  const projected = await native.store.loadCells(projectID, sessionID);
+  const units = await listUnits(native.db, mission.id);
+  const cells = new Map<string, { id: string; title?: string; status?: string; attempts: number }>();
+  for (const cell of projected) {
+    cells.set(cell.id, {
+      id: cell.id,
+      ...(cell.title === undefined ? {} : { title: cell.title }),
+      ...(cell.status === undefined ? {} : { status: cell.status }),
+      attempts: cell.attempts,
+    });
+  }
+  const path = projectPath === undefined ? undefined : asProjectPath(projectPath);
+  const adapter = path === undefined ? undefined : hiveFor(native.db, path);
+  // Hive dependency edges belong to the epic's children; a mission without an
+  // epic has no Hive scope, so the ledger projection is the whole truth.
+  const hiveScoped = adapter !== undefined && path !== undefined && mission.epic_id !== null;
+  if (hiveScoped && adapter !== undefined && path !== undefined && mission.epic_id !== null) {
+    const hiveCells = await adapter.queryCells(path, { parent_id: mission.epic_id, limit: 200 });
+    for (const cell of hiveCells) {
+      if (cell.id === mission.epic_id) continue;
+      const existing = cells.get(cell.id);
+      cells.set(cell.id, {
+        id: cell.id,
+        title: existing?.title ?? cell.title,
+        status: existing?.status ?? cell.status,
+        attempts: existing?.attempts ?? 0,
+      });
+    }
+  }
+  const views: MissionStatusCell[] = [];
+  const ordered = [...cells.values()].sort((left, right) => left.id.localeCompare(right.id));
+  for (const cell of ordered) {
+    const unit = latestCellUnit(units, cell.id);
+    const effects = unit === undefined ? [] : await listEffects(native.db, unit.id);
+    const blockedBy: string[] = [];
+    if (hiveScoped && adapter !== undefined && path !== undefined) {
+      const dependencies = await adapter.getDependencies(path, cell.id);
+      for (const dependency of dependencies) {
+        const target = await adapter.getCell(path, dependency.depends_on_id);
+        if (target === null || target.status !== "closed") blockedBy.push(dependency.depends_on_id);
+      }
+    }
+    views.push({
+      cell_id: cell.id,
+      derived_status: derivedCellStatus({
+        hiveStatus: unit === undefined ? (cell.status ?? null) : null,
+        unit: unit ?? null,
+        blockedBy,
+      }),
+      ...(unit === undefined ? {} : { unit_state: unit.state }),
+      effects: effects.map((effect) => ({ kind: effect.kind, state: effect.state, attempt: effect.attempt })),
+      blocked_by: blockedBy,
+      next_actions: unit === undefined ? [] : nextActionsForUnit(unit, effects),
+    });
+  }
+  const nextActions: NextAction[] = [];
+  if (views.length > 0 && views.every((view) => view.derived_status === "done")) {
+    nextActions.push({ tool: "swarm_finish", why: "Every cell is done; close the mission." });
+  } else {
+    for (const view of views.filter((candidate) => candidate.derived_status === "needs_changes")) {
+      nextActions.push({
+        tool: "swarm_spawn_retry",
+        args: { cell_id: view.cell_id },
+        why: `Cell ${view.cell_id} was sent back; dispatch another attempt.`,
+      });
+    }
+  }
+  return { cells: views, nextActions };
+}
+
 async function runMissionStatus(
   runtime: SwarmxRuntime,
   context: ToolExecuteContextLike,
@@ -1807,13 +1904,14 @@ async function runMissionStatus(
   if (projectID === undefined) {
     throw new LocalToolError("swarm_mission_status", "runtime_unavailable", "project id is not wired");
   }
-  return runNativeMissionStatus(runtime, native, projectID);
+  return runNativeMissionStatus(runtime, native, projectID, context);
 }
 
 async function runNativeMissionStatus(
   runtime: SwarmxRuntime,
   native: NonNullable<SwarmxRuntime["workUnit"]>,
   projectID: string,
+  context: ToolExecuteContextLike,
 ): Promise<ToolExecuteResult> {
   const generations = await listProjectNative(native.db, projectID);
   // One row per session: its live generation, else its latest (list is newest first).
@@ -1824,8 +1922,19 @@ async function runNativeMissionStatus(
       bySession.set(entry.mission.session_id, entry);
     }
   }
-  const rows = [...bySession.values()].map(({ mission, units }) => {
-    const state = projectMission({ mission, units, assignments: [] });
+  const sessionID = resolveSessionID(runtime, context);
+  const current = sessionID === undefined ? undefined : bySession.get(sessionID);
+  const currentView = current === undefined
+    ? undefined
+    : await missionStatusCellView(
+        native,
+        current.mission,
+        projectID,
+        current.mission.session_id,
+        typeof runtime.projectPath === "string" ? runtime.projectPath : undefined,
+      );
+  const rows = [...bySession.values()].map((entry) => {
+    const state = projectMission({ mission: entry.mission, units: entry.units, assignments: [] });
     return {
       sessionID: state.sessionID,
       active: state.active,
@@ -1833,13 +1942,21 @@ async function runNativeMissionStatus(
       createdAt: state.createdAt,
       updatedAt: state.updatedAt,
       counts: state.counts,
-      attempts: units.length,
-      unrevokedAttempts: units.filter(
+      attempts: entry.units.length,
+      unrevokedAttempts: entry.units.filter(
         (unit) => unit.state !== "REVOKED" && (LIVE_UNIT_STATES.has(unit.state) || unit.state === "DONE"),
       ).length,
-      pendingCompletions: units
+      pendingCompletions: entry.units
         .filter((unit) => (unit.state === "SUBMITTED" || unit.state === "IN_REVIEW") && unit.cell_id !== null)
         .map((unit) => unit.cell_id as string),
+      // Only the current session's live mission carries the enriched view; other
+      // sessions keep the shape older swarmx builds emit.
+      ...(entry === current && currentView !== undefined
+        ? {
+            cells: currentView.cells,
+            ...(currentView.nextActions.length === 0 ? {} : { next_actions: currentView.nextActions }),
+          }
+        : {}),
     };
   });
   const orphanCount = nativeOrphanCandidates(runtime, generations.flatMap((entry) => entry.units)).length;
@@ -2218,6 +2335,38 @@ async function validateReviewScope(
 ): Promise<Record<string, unknown>> {
   const projectRoot = await validateProjectRoot(runtime, "swarm_review", input.project_key);
   return validateProjectFiles(runtime, "swarm_review", input, projectRoot);
+}
+
+/**
+ * Fills `swarm_review`'s file list from the worker evidence when the caller
+ * omits it (Task 14). An explicit list still wins; when it differs from the
+ * evidence the coordinator gets a warning and no native review is recorded,
+ * because the receipt binds to the evidence files.
+ */
+async function prepareReviewArgs(
+  runtime: SwarmxRuntime,
+  context: ToolExecuteContextLike,
+  args: Record<string, unknown>,
+  explicitFiles: boolean,
+): Promise<{ args: Record<string, unknown>; warnings: string[]; recordReview: boolean }> {
+  const scope = await requireOpenNativeMission(runtime, context, "swarm_review");
+  const taskID = requireStringInput("swarm_review", args, "task_id");
+  const unit = latestCellUnit(await listUnits(scope.runtime.db, scope.mission.id), taskID);
+  const evidenceFiles = unit === undefined ? [] : effectiveCompletionFiles(unit);
+  if (!explicitFiles) {
+    return { args: { ...args, files_touched: evidenceFiles }, warnings: [], recordReview: true };
+  }
+  const filesTouched = args.files_touched as string[];
+  if (unit === undefined || samePaths(evidenceFiles, filesTouched)) {
+    return { args, warnings: [], recordReview: true };
+  }
+  return {
+    args,
+    warnings: [
+      `files_touched differs from the worker evidence: ${evidenceFiles.join(", ") || "(none)"}; native review was not recorded`,
+    ],
+    recordReview: false,
+  };
 }
 
 /** Stale plugin copy: `.opencode1/...` must never be treated as the active project. */
@@ -3427,10 +3576,18 @@ async function executeNativeReviewFeedback(
   const scope = await requireOpenNativeMission(runtime, context, tool);
   await validateProjectRoot(runtime, tool, args.project_key);
   const taskID = requireStringInput(tool, args, "task_id");
-  const workerID = requireStringInput(tool, args, "worker_id");
   const status = requireStringInput(tool, args, "status");
   const unit = latestCellUnit(await listUnits(scope.runtime.db, scope.mission.id), taskID);
   const evidence = unit === undefined ? undefined : nativeEvidence(unit);
+  // Task 14: the bound worker is the default reviewer identity; an explicit
+  // worker_id that disagrees with the receipt still fails the check below.
+  const explicitWorkerID = typeof args.worker_id === "string" && args.worker_id.length > 0
+    ? args.worker_id
+    : undefined;
+  const workerID = explicitWorkerID ?? unit?.worker_agent ?? evidence?.workerAgentName;
+  if (workerID === undefined) {
+    throw new LocalToolError(tool, "invalid_input", "worker_id is required when the mission has no bound worker");
+  }
   if (
     unit === undefined ||
     evidence === undefined ||
@@ -4296,9 +4453,17 @@ async function executeSpec(
   if (spec.name === "swarm_progress") {
     args = await restrictWorkerProgress(runtime, context, args);
   }
+  let reviewWarnings: string[] = [];
+  let recordReview = true;
   if (spec.name === "swarm_review") {
+    const explicitFiles = Object.prototype.hasOwnProperty.call(args, "files_touched");
     args = await validateReviewScope(runtime, args);
-    await requireOpenNativeMission(runtime, context, "swarm_review");
+    if (runtime.workUnit !== undefined) {
+      const prepared = await prepareReviewArgs(runtime, context, args, explicitFiles);
+      args = await validateReviewScope(runtime, prepared.args);
+      reviewWarnings = prepared.warnings;
+      recordReview = prepared.recordReview;
+    }
   }
   if (spec.name === "swarm_review_feedback") {
     return executeReviewFeedback(runtime, context, args);
@@ -4368,7 +4533,13 @@ async function executeSpec(
       }
       if (isReview) {
         output = enrichReviewOutputWithNewFiles(output, files, runtime.projectPath ?? projectRoot);
-        await recordNativeScopedReview(runtime, context, args, output);
+        if (reviewWarnings.length > 0) {
+          const record = parseBackendObject(output);
+          output = typeof record.review_prompt === "string"
+            ? { ...record, warnings: reviewWarnings }
+            : { result: output, warnings: reviewWarnings };
+        }
+        if (recordReview) await recordNativeScopedReview(runtime, context, args, output);
       }
     } finally {
       // No-op: no git staging was performed, so nothing to reset.
