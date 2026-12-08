@@ -79,9 +79,16 @@ export class IdempotencyConflictError extends Error {
 }
 
 export class CellBusyError extends Error {
-  constructor(cellId: string) {
+  readonly cellId: string;
+  /** The competing unit's id and state, when the caller looked them up. */
+  readonly unitId: string | null;
+  readonly state: WorkUnitState | null;
+  constructor(cellId: string, live?: { unitId: string; state: WorkUnitState }) {
     super(`Cell ${cellId} already has a live WorkUnit`);
     this.name = "CellBusyError";
+    this.cellId = cellId;
+    this.unitId = live?.unitId ?? null;
+    this.state = live?.state ?? null;
   }
 }
 
@@ -425,11 +432,18 @@ export async function reserveWorkUnit(db: DatabaseAdapter, input: ReserveWorkUni
   if (idemResult.rows.length > 0) throw new IdempotencyConflictError(input.idemKey);
 
   const cellResult = await db.query(
-    `SELECT id FROM swarmx_work_units WHERE project = ? AND cell_id = ?
+    `SELECT id, state FROM swarmx_work_units WHERE project = ? AND cell_id = ?
        AND state NOT IN ('DONE', 'CHANGES_REQUESTED', 'REJECTED', 'CANCELLED', 'ABANDONED', 'REVOKED', 'FAILED')`,
     [input.project, input.cellId],
   );
-  if (cellResult.rows.length > 0) throw new CellBusyError(input.cellId);
+  if (cellResult.rows.length > 0) {
+    const live = cellResult.rows[0] as Record<string, unknown>;
+    // The CHECK constraint on state only admits WorkUnitState values.
+    throw new CellBusyError(input.cellId, {
+      unitId: valueAsString(live.id) ?? "",
+      state: valueAsString(live.state) as WorkUnitState,
+    });
+  }
 
   if (valueAsString(mission.state) !== "OPEN") throw new MissionClosedError(input.missionId);
   const rawPolicy = mission.budget_policy_json;

@@ -9,6 +9,7 @@
 
 import type { SessionEventSink } from "./session-events";
 import type { MissionStore } from "./state";
+import type { NextAction } from "./workunit/next-actions";
 import type { WorkUnitRuntime } from "./workunit/ports";
 
 /** JSON-serialisable value, aligned with plugin storage's `Schema.Json`. */
@@ -251,17 +252,37 @@ export type LocalToolErrorCode =
 export class LocalToolError extends Error {
   readonly tool: string;
   readonly code: LocalToolErrorCode;
+  /** Repair actions surfaced to the model as `next_actions`. */
+  readonly nextActions?: readonly NextAction[];
 
   /**
    * @param tool - effective tool name (e.g. `swarm_roster`).
    * @param code - machine-readable failure family.
    * @param detail - actionable context (validated ids, ceiling, replacement).
+   * @param nextActions - tools that can unblock the caller, serialized as `next_actions`.
    */
-  constructor(tool: string, code: LocalToolErrorCode, detail: string) {
+  constructor(
+    tool: string,
+    code: LocalToolErrorCode,
+    detail: string,
+    nextActions?: readonly NextAction[],
+  ) {
     super(`swarmx ${tool} failed [${code}]: ${detail}`);
     this.name = "LocalToolError";
     this.tool = tool;
     this.code = code;
+    if (nextActions !== undefined && nextActions.length > 0) this.nextActions = nextActions;
+  }
+
+  /** Tool error payload: the host serializes thrown tool errors through this. */
+  toJSON(): Record<string, unknown> {
+    return {
+      name: this.name,
+      tool: this.tool,
+      code: this.code,
+      message: this.message,
+      ...(this.nextActions === undefined ? {} : { next_actions: this.nextActions }),
+    };
   }
 }
 

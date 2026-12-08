@@ -61,6 +61,7 @@ import {
   releaseWorkUnitLock,
 } from "./workunit/locks";
 import { emitDecision, emitViolation } from "./session-events";
+import { conflictAdvice } from "./workunit/next-actions";
 import {
   LocalToolError,
   UnsupportedToolError,
@@ -3085,7 +3086,8 @@ function nativeEvidence(unit: WorkUnit): NativeEvidence | undefined {
 
 function nativeConflict(tool: string, error: unknown): LocalToolError {
   if (error instanceof LocalToolError) return error;
-  return new LocalToolError(tool, "conflict", error instanceof Error ? error.message : String(error));
+  const advice = conflictAdvice(error);
+  return new LocalToolError(tool, "conflict", advice.message, advice.nextActions);
 }
 
 async function requireOpenNativeMission(
