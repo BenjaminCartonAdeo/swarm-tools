@@ -25,6 +25,7 @@ import type { Plugin } from "@opencode/plugin";
 import { createLibSQLAdapter, type DatabaseAdapter } from "swarm-mail";
 
 import swarmx, { createSwarmxPlugin, setupWorkUnitRuntime, type WorkUnitRuntime } from "../src/index";
+import type { WorkUnitEffectPorts } from "../src/workunit/effects";
 import { catalogToolNames, findToolSpec, listToolNames } from "../src/catalog";
 
 /** Raw pre-WorkUnit pending-completion key; native lifecycle must never write it. */
@@ -227,10 +228,38 @@ afterEach(async () => {
   for (const db of openedWorkUnitDatabases.splice(0)) await db.close?.();
 });
 
+/**
+ * Fake Hive cells for the native rig: `readHiveCell` is in-process now, so the rig
+ * answers from this map instead of spawning `hive_cells`. The real adapter path is
+ * covered by `hive-access.integration.test.ts`.
+ */
+type FakeHive = Map<string, { status: string; completion_operation_id?: string }>;
+
+/** Effect-ports override that answers `readHiveCell` from the rig's fake Hive. */
+function fakeHivePorts(hive: FakeHive) {
+  return (
+    _runTool: Parameters<WorkUnitRuntime["createEffectPorts"]>[0],
+    fallback: () => WorkUnitEffectPorts,
+  ): WorkUnitEffectPorts => ({
+    ...fallback(),
+    readHiveCell: async (_projectPath, cellId) => {
+      const cell = hive.get(cellId);
+      if (cell === undefined) return { status: "open" };
+      return {
+        status: cell.status,
+        ...(cell.completion_operation_id === undefined
+          ? {}
+          : { completionOperationId: cell.completion_operation_id }),
+      };
+    },
+  });
+}
+
 async function createNativeMission(options: {
   readonly sessionID?: string;
   readonly total?: number;
   readonly perCellIterations?: number;
+  readonly hive?: FakeHive;
 } = {}): Promise<{ readonly runtime: WorkUnitRuntime; readonly missionPk: string }> {
   const sessionID = options.sessionID ?? SESSION;
   const db = await createLibSQLAdapter({ url: ":memory:" });
@@ -238,6 +267,7 @@ async function createNativeMission(options: {
   const runtime = await setupWorkUnitRuntime(db, {
     projectID: PROJECT,
     host: { hostInstanceId: "runtime-smoke", hostname: "test-host", pid: 1 },
+    ...(options.hive === undefined ? {} : { effectPorts: fakeHivePorts(options.hive) }),
   });
   const mission = await createMission(db, {
     project: PROJECT,
@@ -1923,15 +1953,15 @@ interface NativeRig {
   readonly rig: Rig;
   readonly native: { readonly runtime: WorkUnitRuntime; readonly missionPk: string };
   readonly project: NativeProject;
-  readonly hive: Map<string, { status: string; completion_operation_id?: string }>;
+  readonly hive: FakeHive;
   /** When set, swarm_review returns a different diff body (simulates drift after review). */
   drift: boolean;
 }
 
 async function createNativeRig(options: { readonly feedbackSucceeds?: boolean; readonly cleanupFails?: boolean } = {}): Promise<NativeRig> {
-  const native = await createNativeMission();
+  const hive: FakeHive = new Map();
+  const native = await createNativeMission({ hive });
   const project = await createNativeProject();
-  const hive = new Map<string, { status: string; completion_operation_id?: string }>();
   const state = { drift: false };
   const rig = await createRig({
     agents: GATE_AGENTS,

@@ -523,25 +523,18 @@ describe("WorkUnit actor-checked mission commands", () => {
 });
 
 describe("WorkUnit effect ports", () => {
-  test("effectPortsMapCompletionOperationId maps Hive completion identity and forwards exact args", async () => {
+  test("effectPortsForwardBackendArgsVerbatim forwards the same args object", async () => {
     const calls: { name: string; args: Record<string, unknown> }[] = [];
     const ports = createWorkUnitEffectPorts({
       runTool: async (name, args) => {
         calls.push({ name, args });
-        if (name === "hive_cells") return [{ id: "c1", status: "closed", completion_operation_id: "op-1" }];
         return { success: true };
       },
     });
-    expect(await ports.readHiveCell(asProjectPath("/proj")!, "c1")).toEqual({ status: "closed", completionOperationId: "op-1" });
     const args = { project_key: "/proj", bead_id: "c1", operation_id: "op-1" };
     await ports.runBackendTool("swarm_complete", args);
-    expect(calls[1]).toEqual({ name: "swarm_complete", args });
-    expect(calls[1]?.args).toBe(args);
-  });
-
-  test("effectPortsMapCompletionOperationId returns null for a missing cell", async () => {
-    const ports = createWorkUnitEffectPorts({ runTool: async () => [] });
-    expect(await ports.readHiveCell(asProjectPath("/proj")!, "c1")).toBeNull();
+    expect(calls[0]).toEqual({ name: "swarm_complete", args });
+    expect(calls[0]?.args).toBe(args);
   });
 
   test("effectPortsClassifyDefiniteRejection only treats explicit rejections as definite", async () => {

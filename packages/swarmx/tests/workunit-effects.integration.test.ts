@@ -689,26 +689,6 @@ describe("work unit effect runner", () => {
   });
 });
 
-describe("work unit effect port error classification", () => {
-  test("hiveReadLocalErrorIsDefinite", async () => {
-    const readHiveCell = (error: unknown) => createWorkUnitEffectPorts({
-      runTool: async () => { throw error; },
-    }).readHiveCell(asProjectPath("/project")!, "cell-1");
-    const localError = new LocalToolError("hive_cells", "not_found", "cell-1");
-
-    await expect(readHiveCell(localError)).rejects.toMatchObject({
-      name: "DefiniteEffectError",
-      message: localError.message,
-    });
-
-    const definiteError = new DefiniteEffectError("already classified");
-    await expect(readHiveCell(definiteError)).rejects.toBe(definiteError);
-
-    const ambiguousError = new Error("transport unavailable");
-    await expect(readHiveCell(ambiguousError)).rejects.toBe(ambiguousError);
-  });
-});
-
 describe("explicit effect claim recovery", () => {
   // Characterization: explicit recovery already clears the CAS claim; this proves the missing
   // end-to-end contract that the live effect can then be claimed and executed again.
