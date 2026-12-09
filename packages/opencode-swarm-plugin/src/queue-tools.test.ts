@@ -14,6 +14,10 @@ vi.mock("swarm-queue", () => {
 	let jobIdCounter = 0;
 
 	const createMockQueue = () => {
+		// resetQueueCache() forces a new queue instance per test via beforeEach.
+		// Start each instance with an empty job store so jobs submitted by
+		// earlier tests in this file (or earlier files) can't leak into counts.
+		mockJobs.clear();
 		return {
 			addJob: vi.fn(async (type: string, payload: unknown, options?: any) => {
 				const jobId = `job-${++jobIdCounter}`;

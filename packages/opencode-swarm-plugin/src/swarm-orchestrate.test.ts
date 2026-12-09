@@ -431,6 +431,37 @@ describe("subtask_outcome event emission", () => {
     const epicId = epicData.epic.id;
     const beadId = epicData.subtasks[0].id;
 
+    // Contract: eval_records are created by the decomposition_generated event
+    // handler (see handleEvalDecomposition in swarm-mail); the subtask_outcome
+    // handler only appends outcomes to an existing record and warns if absent.
+    // hive_create_epic does not emit decomposition_generated, so seed the row
+    // exactly as that handler would before completing the subtask.
+    const swarmMail = await getSwarmMailLibSQL(testProjectPath);
+    const db = await swarmMail.getDatabase();
+    const now = Date.now();
+    await db.query(
+      `INSERT INTO eval_records (
+        id, project_key, task, context, strategy, epic_title, subtasks,
+        created_at, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
+      ON CONFLICT (id) DO NOTHING`,
+      [
+        epicId,
+        testProjectPath,
+        "Add feature Y",
+        null,
+        "test",
+        "Add feature Y",
+        // Must match the DecompositionGeneratedEvent subtask shape
+        // ({ title, files }, not the returned cell records) because
+        // handleSubtaskOutcome computes file overlap from this column.
+        JSON.stringify([
+          { title: "Implement Y service", files: ["src/y.ts"], priority: 2 },
+        ]),
+        now,
+      ],
+    );
+
     const startTime = Date.now() - 90000; // Started 1.5 minutes ago
 
     // Call swarm_complete
@@ -452,9 +483,6 @@ describe("subtask_outcome event emission", () => {
     );
 
     // Query eval_records from libSQL
-    const swarmMail = await getSwarmMailLibSQL(testProjectPath);
-    const db = await swarmMail.getDatabase();
-
     const result = await db.query<{ outcomes: string | null }>(
       `SELECT outcomes FROM eval_records WHERE id = ?`,
       [epicId]

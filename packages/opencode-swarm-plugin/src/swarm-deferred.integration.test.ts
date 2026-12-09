@@ -12,7 +12,11 @@ import { Effect, pipe } from "effect";
 import type { DatabaseAdapter } from "../../swarm-mail/src/types/database";
 import type { SwarmMailAdapter } from "../../swarm-mail/src/adapter";
 import type { HiveAdapter } from "../../swarm-mail/src/hive/adapter";
-import { closeAllSwarmMailLibSQL, getSwarmMailLibSQL } from "../../swarm-mail/src/libsql.convenience";
+// Import from the package entry point (not the relative src copy): production
+// code in hive.ts / swarm-orchestrate.ts resolves "swarm-mail" to this module
+// instance. Using the same instance is what lets closeAllSwarmMailLibSQL()
+// actually drain the cache that getHiveAdapter() reuses.
+import { closeAllSwarmMailLibSQL, getSwarmMailLibSQL } from "swarm-mail";
 import { createHiveAdapter } from "../../swarm-mail/src/hive/adapter";
 import { DurableDeferred, DurableDeferredLive } from "../../swarm-mail/src/streams/effect/deferred";
 import { swarm_complete } from "./swarm-orchestrate";
@@ -33,6 +37,11 @@ describe("swarm_complete DurableDeferred integration", () => {
     testDirectory = await mkdtemp(join(tmpdir(), "swarm-deferred-test-"));
     process.env.SWARM_DB_PATH = join(testDirectory, "swarm.db");
     projectKey = "/tmp/test-deferred-integration";
+
+    // The shared adapter cache is keyed "global" and survives across test
+    // files. Drain it so SWARM_DB_PATH above actually selects this isolated
+    // database instead of reusing an adapter opened by an earlier file.
+    await closeAllSwarmMailLibSQL();
 
     swarmMail = await getSwarmMailLibSQL(projectKey);
     db = await swarmMail.getDatabase();
