@@ -14,6 +14,7 @@ import type { DatabaseAdapter } from "swarm-mail";
 
 import { createMissionFromDraft, missionDraftHash, type MissionDraft, type CreatedMission } from "./create.js";
 import { parseStartFlags } from "./flags.js";
+import { asRecord, invalid, normalizeCells } from "./mission-cells.js";
 import { importPlan } from "./plan-import.js";
 import { realPreflightPorts, runPreflight, type PreflightCheck, type PreflightPorts } from "./preflight.js";
 import { cellMarker, promptReferenceMode } from "./prompt.js";
@@ -72,87 +73,9 @@ export interface StartMissionOptions {
 }
 
 const TOOL = "swarm_start_mission";
-const KINDS: ReadonlySet<string> = new Set(["work", "research", "audit", "publish"]);
-
-function invalid(message: string, cells: string[] = []): Violation {
-  return { code: "invalid_input", cells, message };
-}
 
 function emptyOutput(status: StartMissionOutput["status"], summary: string): StartMissionOutput {
   return { status, violations: [], warnings: [], summary, next_actions: [] };
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-}
-
-function stringArray(value: unknown): string[] | null {
-  if (value === undefined) return [];
-  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) return null;
-  return value as string[];
-}
-
-/** Structural normalization: hostile shapes become `invalid_input` violations. */
-function normalizeCells(raw: readonly unknown[]): { cells: CellSpec[] } | { violations: Violation[] } {
-  const cells: CellSpec[] = [];
-  for (let index = 0; index < raw.length; index += 1) {
-    const entry = asRecord(raw[index]);
-    if (entry === null) return { violations: [invalid(`cells[${index}] must be an object`)] };
-    const key = entry["key"];
-    const title = entry["title"];
-    const description = entry["description"];
-    if (typeof key !== "string" || key.trim().length === 0) {
-      return { violations: [invalid(`cells[${index}].key must be a non-empty string`)] };
-    }
-    if (typeof title !== "string" || title.trim().length === 0) {
-      return { violations: [invalid(`cells[${index}].title must be a non-empty string`, [key])] };
-    }
-    if (typeof description !== "string") {
-      return { violations: [invalid(`cells[${index}].description must be a string`, [key])] };
-    }
-    const files = stringArray(entry["files"]);
-    const dependsOn = stringArray(entry["depends_on"]);
-    if (files === null) return { violations: [invalid(`cells[${index}].files must be an array of strings`, [key])] };
-    if (dependsOn === null) return { violations: [invalid(`cells[${index}].depends_on must be an array of strings`, [key])] };
-
-    const kind = entry["kind"] ?? "work";
-    if (typeof kind !== "string" || !KINDS.has(kind)) {
-      return { violations: [invalid(`cells[${index}].kind must be work, research, audit or publish`, [key])] };
-    }
-    const agent = entry["agent"];
-    if (agent !== undefined && (typeof agent !== "string" || agent.trim().length === 0)) {
-      return { violations: [invalid(`cells[${index}].agent must be a non-empty string when provided`, [key])] };
-    }
-    const tier = entry["tier"];
-    if (tier !== undefined && tier !== "fast" && tier !== "medium" && tier !== "heavy") {
-      return { violations: [invalid(`cells[${index}].tier must be fast, medium or heavy`, [key])] };
-    }
-    const complexity = entry["complexity"];
-    if (complexity !== undefined && ![1, 2, 3, 4, 5].includes(complexity as number)) {
-      return { violations: [invalid(`cells[${index}].complexity must be 1-5`, [key])] };
-    }
-    const verification = entry["verification"];
-    if (verification !== undefined && verification !== "trust-receipt" && verification !== "rerun") {
-      return { violations: [invalid(`cells[${index}].verification must be trust-receipt or rerun`, [key])] };
-    }
-
-    cells.push({
-      key: key.trim(),
-      title: title.trim(),
-      description,
-      files,
-      depends_on: dependsOn,
-      kind: kind as CellKind,
-      ...(agent === undefined ? {} : { agent: agent as string }),
-      ...(tier === undefined ? {} : { tier: tier as CellSpec["tier"] }),
-      ...(complexity === undefined ? {} : { complexity: complexity as CellSpec["complexity"] }),
-      ...(verification === undefined ? {} : { verification: verification as CellSpec["verification"] }),
-      ...(entry["acceptance"] === undefined
-        ? {}
-        : { acceptance: entry["acceptance"] as CellSpec["acceptance"] }),
-    });
-  }
-  return { cells };
 }
 
 async function loadRoster(runtime: SwarmxRuntime): Promise<readonly RosterAgent[]> {
