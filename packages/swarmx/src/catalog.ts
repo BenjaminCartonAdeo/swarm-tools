@@ -66,6 +66,7 @@ import { derivedCellStatus } from "./workunit/derived-status";
 import { listEffects } from "./workunit/effects";
 import { listCellSpecs } from "./workunit/specs";
 import { hiveFor } from "./hive-access";
+import { logSwallowed } from "./log";
 import { asProjectPath } from "./project-path";
 import { handleStartMission, type StartMissionInput } from "./start/mission-tool";
 import { runWaiveDependency } from "./tools/waive";
@@ -3169,13 +3170,32 @@ function parseEpicCells(output: unknown): EpicChildCell[] {
     .filter((cell): cell is EpicChildCell => cell !== undefined);
 }
 
-/** Lists the children of one epic through the backend `hive_cells` tool. */
+/** Lists the children of one epic, in-process when a WorkUnit DB is wired. */
 async function listEpicChildCells(
   runtime: SwarmxRuntime,
   sessionID: string,
   epicID: string,
   projectRoot?: string,
 ): Promise<EpicChildCell[]> {
+  const db = runtime.workUnit?.db;
+  const root = projectRoot ?? runtime.projectPath;
+  if (db !== undefined && root !== undefined) {
+    const projectPath = asProjectPath(root);
+    if (projectPath !== undefined) {
+      try {
+        const cells = await hiveFor(db, projectPath).queryCells(projectPath, { parent_id: epicID });
+        return cells.map((cell) => ({
+          id: cell.id,
+          status: cell.status,
+          ...(cell.title === undefined ? {} : { title: cell.title }),
+        }));
+      } catch (error) {
+        // A database that never received the Hive schema (the unit-test rigs, or a
+        // brand-new file) keeps the CLI path instead of failing the tool outright.
+        logSwallowed("catalog.listEpicChildCells", error, { epicID });
+      }
+    }
+  }
   // `parent_id` is a first-class filter of the backend `hive_cells` schema
   // (opencode-swarm-plugin/src/hive.ts: `parent_id` → adapter.queryCells), and
   // the local catalog spec declares it too, so the CLI forwards it verbatim.
