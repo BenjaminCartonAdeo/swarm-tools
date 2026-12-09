@@ -21,6 +21,9 @@ mock.module("partysocket/react", () => ({
   }),
 }));
 
+// Keep the shared preload localStorage so other test files still see it
+const originalLocalStorage = globalThis.localStorage;
+
 describe("App", () => {
   beforeEach(() => {
     // Mock localStorage (partysocket uses it for connection state)
@@ -44,6 +47,7 @@ describe("App", () => {
 
   afterEach(() => {
     cleanup();
+    globalThis.localStorage = originalLocalStorage;
   });
 
   it("renders with Layout component structure", () => {

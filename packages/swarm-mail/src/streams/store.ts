@@ -71,7 +71,14 @@ export async function getOrCreateAdapter(
   // Check cache
   const cached = adapterCache.get(cacheKey);
   if (cached) {
-    return cached;
+    // Self-healing: a caller may have closed the adapter directly (bypassing
+    // clearAdapterCache/closeSwarmMailLibSQL). Drop the dead client and
+    // create a fresh one instead of throwing CLIENT_CLOSED on next use.
+    if (cached.isClosed?.()) {
+      adapterCache.delete(cacheKey);
+    } else {
+      return cached;
+    }
   }
 
   // Create new adapter - ALWAYS uses global path

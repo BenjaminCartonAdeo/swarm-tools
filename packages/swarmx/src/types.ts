@@ -9,6 +9,7 @@
 
 import type { SessionEventSink } from "./session-events";
 import type { MissionStore } from "./state";
+import type { NextAction } from "./workunit/next-actions";
 import type { WorkUnitRuntime } from "./workunit/ports";
 
 /** JSON-serialisable value, aligned with plugin storage's `Schema.Json`. */
@@ -42,6 +43,16 @@ export type CliErrorCode =
   | "CliInvalidJson"
   | "CliOutputTooLarge"
   | "CliAborted";
+
+/**
+ * Machine-readable error payload printed by `swarm tool <name>` on stdout when
+ * the backend tool itself rejects (exit code 1).
+ */
+export interface CliToolError {
+  readonly code: string;
+  readonly message: string;
+  readonly details?: unknown;
+}
 
 /**
  * Per-invocation CLI options.
@@ -241,17 +252,37 @@ export type LocalToolErrorCode =
 export class LocalToolError extends Error {
   readonly tool: string;
   readonly code: LocalToolErrorCode;
+  /** Repair actions surfaced to the model as `next_actions`. */
+  readonly nextActions?: readonly NextAction[];
 
   /**
    * @param tool - effective tool name (e.g. `swarm_roster`).
    * @param code - machine-readable failure family.
    * @param detail - actionable context (validated ids, ceiling, replacement).
+   * @param nextActions - tools that can unblock the caller, serialized as `next_actions`.
    */
-  constructor(tool: string, code: LocalToolErrorCode, detail: string) {
+  constructor(
+    tool: string,
+    code: LocalToolErrorCode,
+    detail: string,
+    nextActions?: readonly NextAction[],
+  ) {
     super(`swarmx ${tool} failed [${code}]: ${detail}`);
     this.name = "LocalToolError";
     this.tool = tool;
     this.code = code;
+    if (nextActions !== undefined && nextActions.length > 0) this.nextActions = nextActions;
+  }
+
+  /** Tool error payload: the host serializes thrown tool errors through this. */
+  toJSON(): Record<string, unknown> {
+    return {
+      name: this.name,
+      tool: this.tool,
+      code: this.code,
+      message: this.message,
+      ...(this.nextActions === undefined ? {} : { next_actions: this.nextActions }),
+    };
   }
 }
 
@@ -432,7 +463,9 @@ export type GateReason =
   | "assignment_mismatch"
   | "budget_exhausted"
   | "cell_iterations_exhausted"
-  | "worker_share_exceeded";
+  | "worker_share_exceeded"
+  | "prompt_mismatch"
+  | "dependency_not_done";
 
 /**
  * Refusal raised by `execute.before`.
@@ -445,18 +478,27 @@ export class DispatchGateError extends Error {
   readonly reason: GateReason;
   readonly cellID?: string;
   readonly detail?: string;
+  /** Structured refusal context (never the prompt itself). */
+  readonly details?: Readonly<Record<string, unknown>>;
 
   /**
    * @param reason - machine-readable refusal cause.
    * @param cellID - cell concerned, when the gate is cell-scoped.
    * @param detail - actionable cap/assignment context (never a raw prompt).
+   * @param details - structured refusal context for programmatic handling.
    */
-  constructor(reason: GateReason, cellID?: string, detail?: string) {
+  constructor(
+    reason: GateReason,
+    cellID?: string,
+    detail?: string,
+    details?: Readonly<Record<string, unknown>>,
+  ) {
     super(formatGateMessage(reason, cellID, detail));
     this.name = "DispatchGateError";
     this.reason = reason;
     this.cellID = cellID;
     this.detail = detail;
+    this.details = details;
   }
 }
 
@@ -481,6 +523,10 @@ const GATE_REASON_MESSAGES: Readonly<Record<GateReason, string>> = {
   budget_exhausted: "the mission spawn budget is exhausted",
   cell_iterations_exhausted: "the per-cell iteration budget is exhausted",
   worker_share_exceeded: "the swarm-worker share of spawns would exceed the mission ceiling",
+  prompt_mismatch:
+    "the dispatch prompt does not match the cell's frozen rendered prompt; dispatch it verbatim or as the cell marker in reference mode",
+  dependency_not_done:
+    "a declared dependency has not completed; finish it or record a waiver with swarm_waive_dependency",
 };
 
 function formatGateMessage(reason: GateReason, cellID?: string, detail?: string): string {

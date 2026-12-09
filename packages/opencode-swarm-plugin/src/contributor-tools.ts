@@ -50,9 +50,32 @@ interface ToolContext {
 /**
  * Fetch GitHub user profile via gh CLI
  */
-async function fetchGitHubUser(login: string): Promise<GitHubUser> {
+async function fetchGitHubUserViaGh(login: string): Promise<GitHubUser> {
 	const result = await Bun.$`gh api users/${login}`.json();
 	return GitHubUserSchema.parse(result);
+}
+
+type GitHubUserFetcher = (login: string) => Promise<unknown>;
+
+/**
+ * Test seam: swap the GitHub profile source without touching runtime behaviour.
+ *
+ * Call with a fetcher to inject a stub, or with `null` to restore the default
+ * `gh api users/{login}` implementation.
+ */
+export function setGitHubUserFetcher(fetcher: GitHubUserFetcher | null): void {
+	gitHubUserFetcher = fetcher
+		? async (login: string) => GitHubUserSchema.parse(await fetcher(login))
+		: fetchGitHubUserViaGh;
+}
+
+let gitHubUserFetcher: GitHubUserFetcher = fetchGitHubUserViaGh;
+
+/**
+ * Fetch GitHub user profile (default: gh CLI, overridable via setGitHubUserFetcher)
+ */
+async function fetchGitHubUser(login: string): Promise<GitHubUser> {
+	return GitHubUserSchema.parse(await gitHubUserFetcher(login));
 }
 
 /**

@@ -7,7 +7,7 @@
  * 3. REFACTOR - Clean up
  */
 
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { discoverDocTools } from "./swarm-research";
 import { resetToolCache } from "./tool-availability";
 
@@ -493,7 +493,65 @@ zod@^3.22.0:
 
 import { getLatestVersion } from "./swarm-research";
 
+// -----------------------------------------------------------------------------
+// Deterministic npm registry stub
+//
+// getLatestVersion() calls the real registry, which makes these tests dependent
+// on network access and a 5s timeout. We intercept globalThis.fetch instead and
+// serve fixed payloads so the same code paths (found / 404 / malformed URL) are
+// still exercised.
+// -----------------------------------------------------------------------------
+
+const NPM_LATEST_VERSIONS: Record<string, string> = {
+  zod: "3.25.76",
+  "@types/node": "22.10.2",
+};
+
+let npmFetchSpy: ReturnType<typeof spyOn> | undefined;
+
+function stubNpmRegistry(): void {
+  npmFetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+    input: RequestInfo | URL,
+  ) => {
+    const url =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+
+    const match = url.match(/^https:\/\/registry\.npmjs\.org\/(.+)\/latest$/);
+    if (!match) {
+      return new Response(JSON.stringify({ error: "Unexpected URL" }), {
+        status: 500,
+        headers: { "content-type": "application/json" },
+      });
+    }
+
+    const version = NPM_LATEST_VERSIONS[match[1]];
+    if (!version) {
+      return new Response(JSON.stringify({ error: "Not found" }), {
+        status: 404,
+        headers: { "content-type": "application/json" },
+      });
+    }
+
+    return new Response(JSON.stringify({ name: match[1], version }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch);
+}
+
+function restoreNpmRegistry(): void {
+  npmFetchSpy?.mockRestore();
+  npmFetchSpy = undefined;
+}
+
 describe("getLatestVersion", () => {
+  beforeEach(stubNpmRegistry);
+  afterEach(restoreNpmRegistry);
+
   test("fetches latest version from npm registry", async () => {
     // Test with a stable package (zod)
     const version = await getLatestVersion("zod");
@@ -529,6 +587,9 @@ describe("getLatestVersion", () => {
 
 describe("getInstalledVersions with checkUpgrades", () => {
   const testDir = "/tmp/swarm-research-upgrades-tests";
+
+  beforeEach(stubNpmRegistry);
+  afterEach(restoreNpmRegistry);
 
   beforeEach(async () => {
     await rm(testDir, { recursive: true, force: true });

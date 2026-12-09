@@ -367,6 +367,17 @@ function requireFiles(files: readonly string[]): string[] {
 }
 
 /**
+ * The exact cell marker embedded in a rendered prompt.
+ *
+ * The dispatch gate only accepts this spelling (one space after `<!--`, one
+ * before `-->`, `swarmx:cell=<id>; epic=<id>`), so every renderer must obtain
+ * it from here instead of re-spelling it.
+ */
+export function cellMarker(cellID: string, epicID: string): string {
+  return `<!-- swarmx:cell=${cellID}; epic=${epicID} -->`;
+}
+
+/**
  * Renders the deterministic prompt handed to a dispatched agent.
  *
  * The exact marker `<!-- swarmx:cell=<cellID>; epic=<epicID> -->` is written
@@ -399,7 +410,7 @@ export function renderSubtaskPrompt(input: RenderPromptInput): string {
   const shared = claimProtocol(stripMarkers(input.sharedContext ?? "").trim());
 
   const sections: string[] = [
-    `<!-- swarmx:cell=${cellID}; epic=${epicID} -->`,
+    cellMarker(cellID, epicID),
     title.length === 0 ? `# Subtask ${cellID}` : `# Subtask ${cellID}: ${title}`,
     `Agent: ${agent}`,
     "",

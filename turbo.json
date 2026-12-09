@@ -10,7 +10,7 @@
       "persistent": true
     },
     "test": {
-      "dependsOn": ["^build"],
+      "dependsOn": ["^build", "build"],
       "env": ["AI_GATEWAY_API_KEY", "OLLAMA_HOST"]
     },
     "typecheck": {

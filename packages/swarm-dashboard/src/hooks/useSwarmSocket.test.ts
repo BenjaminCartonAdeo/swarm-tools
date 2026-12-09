@@ -97,6 +97,9 @@ describe("useSwarmSocket interface", () => {
   });
 });
 
+// Keep the shared preload localStorage so other test files still see it
+const originalLocalStorage = globalThis.localStorage;
+
 describe("useSwarmSocket WebSocket integration", () => {
   beforeEach(() => {
     // Reset mock WebSocket before each test
@@ -121,6 +124,7 @@ describe("useSwarmSocket WebSocket integration", () => {
   
   afterEach(() => {
     cleanup();
+    globalThis.localStorage = originalLocalStorage;
   });
   
   test("initial state is 'connecting'", () => {

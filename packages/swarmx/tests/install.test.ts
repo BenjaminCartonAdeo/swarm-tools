@@ -89,6 +89,108 @@ describe("swarmx upgrade", () => {
   });
 });
 
+describe("swarmx upgrade pruning", () => {
+  function tempAssets(files: Record<string, string>): string {
+    const root = mkdtempSync(join(tmpdir(), "swarmx-assets-"));
+    dirs.push(root);
+    for (const [rel, content] of Object.entries(files)) {
+      const dest = join(root, rel);
+      mkdirSync(join(dest, ".."), { recursive: true });
+      writeFileSync(dest, content);
+    }
+    return root;
+  }
+
+  function manifestAt(target: string): { assets: Record<string, string> } {
+    return JSON.parse(readFileSync(join(target, ".swarmx", "manifest.json"), "utf8"));
+  }
+
+  test("deletes removed and unmodified assets and drops their manifest entries", async () => {
+    const assets = tempAssets({
+      "agents/swarm/a.md": "agent a\n",
+      "agents/swarm/b.md": "agent b\n",
+    });
+    const target = tempTarget();
+    await install({ target, assetsDir: assets });
+
+    rmSync(join(assets, "agents/swarm/b.md"));
+    const result = await upgrade({ target, assetsDir: assets });
+
+    expect(result.ok).toBe(true);
+    expect(result.removed).toContain("agents/swarm/b.md");
+    expect(existsSync(join(target, "agents/swarm/b.md"))).toBe(false);
+    expect(manifestAt(target).assets["agents/swarm/b.md"]).toBeUndefined();
+    expect(existsSync(join(target, "agents/swarm/a.md"))).toBe(true);
+  });
+
+  test("keeps and reports a removed asset whose on-disk hash no longer matches", async () => {
+    const assets = tempAssets({
+      "agents/swarm/a.md": "agent a\n",
+      "agents/swarm/b.md": "agent b\n",
+    });
+    const target = tempTarget();
+    await install({ target, assetsDir: assets });
+
+    const local = join(target, "agents/swarm/b.md");
+    writeFileSync(local, "user edited this\n");
+    rmSync(join(assets, "agents/swarm/b.md"));
+    const result = await upgrade({ target, assetsDir: assets });
+
+    expect(result.ok).toBe(true);
+    expect(result.kept).toContain("agents/swarm/b.md");
+    expect(result.removed ?? []).not.toContain("agents/swarm/b.md");
+    expect(existsSync(local)).toBe(true);
+    expect(readFileSync(local, "utf8")).toBe("user edited this\n");
+  });
+
+  test("drops manifest entries for removed assets that are already missing", async () => {
+    const assets = tempAssets({ "agents/swarm/b.md": "agent b\n" });
+    const target = tempTarget();
+    await install({ target, assetsDir: assets });
+
+    rmSync(join(target, "agents/swarm/b.md"));
+    rmSync(join(assets, "agents/swarm/b.md"));
+    const result = await upgrade({ target, assetsDir: assets });
+
+    expect(result.ok).toBe(true);
+    expect(result.removed ?? []).not.toContain("agents/swarm/b.md");
+    expect(manifestAt(target).assets["agents/swarm/b.md"]).toBeUndefined();
+  });
+
+  test("never touches files outside the manifest", async () => {
+    const assets = tempAssets({ "agents/swarm/a.md": "agent a\n" });
+    const target = tempTarget();
+    await install({ target, assetsDir: assets });
+
+    const userFile = join(target, "agents/my-own.md");
+    writeFileSync(userFile, "mine\n");
+    const result = await upgrade({ target, assetsDir: assets });
+
+    expect(result.ok).toBe(true);
+    expect(existsSync(userFile)).toBe(true);
+    expect(readFileSync(userFile, "utf8")).toBe("mine\n");
+  });
+
+  test("removes an emptied skills/<name>/ directory", async () => {
+    const assets = tempAssets({
+      "skills/demo/SKILL.md": "skill\n",
+      "skills/demo/references/notes.md": "notes\n",
+    });
+    const target = tempTarget();
+    await install({ target, assetsDir: assets });
+
+    rmSync(join(assets, "skills/demo"), { recursive: true, force: true });
+    const result = await upgrade({ target, assetsDir: assets });
+
+    expect(result.ok).toBe(true);
+    expect(result.removed).toEqual([
+      "skills/demo/SKILL.md",
+      "skills/demo/references/notes.md",
+    ]);
+    expect(existsSync(join(target, "skills/demo"))).toBe(false);
+  });
+});
+
 describe("swarmx doctor", () => {
   test("detects missing asset", async () => {
     const target = tempTarget();

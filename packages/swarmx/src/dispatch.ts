@@ -26,6 +26,9 @@ import type { WorkUnitRuntime } from "./workunit/ports";
 import { getMission } from "./workunit/mission";
 import { listUnits } from "./workunit/mission";
 import { CLEANUP_LOCK_STALE_MS, cleanupLockName, isWorkUnitLockActive } from "./workunit/locks";
+import { loadCellSpec, listCellSpecs, type CellSpecRow } from "./workunit/specs";
+import { derivedCellStatus } from "./workunit/derived-status";
+import { cellMarker, promptReferenceMode } from "./start/prompt";
 
 /** Name of the V2 tool that dispatches a subtask to an agent. */
 export const DISPATCH_TOOL_NAME = "subagent";
@@ -169,6 +172,104 @@ function attachDispatchToken(input: unknown, dispatchToken: string, cellID: stri
   }
 }
 
+/** Canonicalizes a prompt for byte comparison (`\r\n` → `\n`, then trailing whitespace). */
+export function normalizePrompt(text: string): string {
+  return text.replace(/\r\n/g, "\n").trimEnd();
+}
+
+/** A one-use capability appended by the gate; stripped before comparing prompts. */
+const DISPATCH_TOKEN_TAIL = /\n\n<!-- swarmx:dispatch=[a-f0-9-]+ -->$/i;
+
+function stripDispatchToken(prompt: string): string {
+  return normalizePrompt(prompt.replace(DISPATCH_TOKEN_TAIL, ""));
+}
+
+/** First index where `got` differs from `expected` (the shorter length on a prefix). */
+function firstDivergence(expected: string, got: string): number {
+  const limit = Math.min(expected.length, got.length);
+  let index = 0;
+  while (index < limit && expected[index] === got[index]) index += 1;
+  return index;
+}
+
+function bareMarker(input: unknown, marker: CellMarker): boolean {
+  const record = asRecord(input);
+  if (record === undefined || typeof record.prompt !== "string") return false;
+  return normalizePrompt(record.prompt) === normalizePrompt(cellMarker(marker.cellID, marker.epicID));
+}
+
+/**
+ * Enforces prompt integrity against the frozen rendered prompt (Task 22).
+ *
+ * Accepted forms: the stored prompt (CRLF and trailing whitespace normalized),
+ * or the stored prompt followed by a `## Coordinator addendum` section. In
+ * reference mode the prompt may be the cell marker alone; it is replaced with
+ * the stored rendered prompt before the dispatch token is attached.
+ */
+function enforcePromptIntegrity(input: unknown, marker: CellMarker, spec: CellSpecRow): void {
+  const record = asRecord(input);
+  if (record === undefined || typeof record.prompt !== "string") return;
+  const raw = record.prompt;
+  const expected = normalizePrompt(spec.renderedPrompt);
+
+  if (promptReferenceMode() && bareMarker(input, marker)) {
+    record.prompt = spec.renderedPrompt;
+    return;
+  }
+
+  const normalized = stripDispatchToken(raw);
+  const rest = normalized.slice(expected.length);
+  const addendumAccepted =
+    normalized.startsWith(`${expected}\n`) &&
+    rest.replace(/^\n+/, "").startsWith("## Coordinator addendum");
+  if (normalized === expected || addendumAccepted) return;
+
+  const offset = firstDivergence(expected, normalized);
+  throw new DispatchGateError(
+    "prompt_mismatch",
+    marker.cellID,
+    `first divergence at byte ${offset} (expected ${expected.length} bytes, got ${normalized.length})`,
+    { divergence_offset: offset, expected_length: expected.length, got_length: normalized.length },
+  );
+}
+
+/**
+ * Refuses a dispatch whose declared dependency has not completed (Task 23).
+ *
+ * A dependency is satisfied by a `DONE` unit for the dependency cell, or by a
+ * recorded waiver. Anything else — including a dependency that never started —
+ * blocks the dispatch with `dependency_not_done`.
+ */
+async function assertDependenciesDone(
+  workUnit: WorkUnitRuntime,
+  missionPk: string,
+  marker: CellMarker,
+  spec: CellSpecRow,
+): Promise<void> {
+  if (spec.spec.depends_on.length === 0) return;
+  const waived = new Set(spec.waived.map((entry) => entry.dependencyId));
+  const specs = await listCellSpecs(workUnit.db, missionPk);
+  const byKey = new Map(specs.map((row) => [row.specKey, row]));
+  const units = await listUnits(workUnit.db, missionPk);
+  for (const dependencyKey of spec.spec.depends_on) {
+    if (waived.has(dependencyKey)) continue;
+    const dependency = byKey.get(dependencyKey);
+    const latest = dependency === undefined
+      ? undefined
+      : units
+        .filter((unit) => unit.cell_id === dependency.cellId)
+        .sort((left, right) => right.attempt_no - left.attempt_no)[0];
+    if (latest?.state === "DONE") continue;
+    const dependencyStatus = derivedCellStatus({ hiveStatus: null, unit: latest ?? null, blockedBy: [] });
+    throw new DispatchGateError(
+      "dependency_not_done",
+      marker.cellID,
+      `dependency ${dependencyKey} is ${dependencyStatus}`,
+      { dependency_id: dependencyKey, dependency_status: dependencyStatus },
+    );
+  }
+}
+
 async function requireDispatchableAgent(
   store: LegacyMissionStateStore,
   agentID: string,
@@ -272,6 +373,20 @@ async function gateBeforeWorkUnit(
       "cell_not_assigned",
       marker.cellID,
       "no assignment recorded; run swarm_set_agent before dispatching",
+    );
+  }
+  const specRow = await loadCellSpec(workUnit.db, marker.cellID);
+  if (specRow !== null) {
+    enforcePromptIntegrity(event.input, marker, specRow);
+    await assertDependenciesDone(workUnit, nativeMission.id, marker, specRow);
+  } else if (promptReferenceMode() && bareMarker(event.input, marker)) {
+    const record = asRecord(event.input);
+    const got = typeof record?.prompt === "string" ? normalizePrompt(record.prompt) : "";
+    throw new DispatchGateError(
+      "prompt_mismatch",
+      marker.cellID,
+      "reference mode requires a stored cell spec for this cell",
+      { divergence_offset: 0, expected_length: 0, got_length: got.length },
     );
   }
   const inputRecord = asRecord(event.input);
@@ -406,6 +521,6 @@ async function settleAfterWorkUnit(
       workerAgent: unit.worker_agent,
     });
   } catch {
-    // execute.after must never reject; a missing/contended WorkUnit leaves the reservation auditable.
+    // execute.after must never reject; a missing/contended WorkUnit leaves the reservation auditable. swarmx: intentional-swallow after-hook boundary
   }
 }

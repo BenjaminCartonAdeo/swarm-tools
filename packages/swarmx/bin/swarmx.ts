@@ -56,6 +56,7 @@ export interface CommandResult {
   files?: string[];
   updated?: string[];
   removed?: string[];
+  kept?: string[];
   issues?: string[];
 }
 
@@ -238,7 +239,7 @@ function removeEmptyDirs(dir: string, stopAt: string): void {
   while (current !== stopAt && current.startsWith(stopAt)) {
     try {
       if (readdirSync(current).length === 0) {
-        rmSync(current, { recursive: false, force: true });
+        rmSync(current, { recursive: true, force: true });
         current = dirname(current);
       } else {
         break;
@@ -347,6 +348,26 @@ export async function upgrade(opts: InstallOptions = {}): Promise<CommandResult>
     const dest = join(target, rel);
     if (existsSync(dest)) assets[rel] = sha256File(dest);
   }
+
+  // Prune assets that disappeared from the source. Only ever touch paths the
+  // manifest tracks: delete unmodified files, keep user-modified ones, and drop
+  // entries for files already gone from disk.
+  const removed: string[] = [];
+  const kept: string[] = [];
+  const stillManaged = new Set([...files, "plugins/swarmx.js"]);
+  for (const rel of Object.keys(existing.assets)) {
+    if (stillManaged.has(rel)) continue;
+    const dest = join(target, rel);
+    if (!existsSync(dest)) continue;
+    if (sha256File(dest) === existing.assets[rel]) {
+      rmSync(dest, { force: true });
+      removed.push(rel);
+      removeEmptyDirs(dirname(dest), target);
+    } else {
+      kept.push(rel);
+    }
+  }
+
   const pluginDest = join(target, "plugins", "swarmx.js");
   mkdirSync(dirname(pluginDest), { recursive: true });
   const pluginSrc = resolvePluginBundle();
@@ -371,8 +392,13 @@ export async function upgrade(opts: InstallOptions = {}): Promise<CommandResult>
     target,
     version,
     scope,
-    message: `Updated ${updated.length} assets`,
+    message:
+      `Updated ${updated.length} assets` +
+      (removed.length ? `, removed ${removed.length}` : "") +
+      (kept.length ? `, kept ${kept.length} modified (see kept)` : ""),
     updated,
+    removed,
+    kept,
     files: files,
   };
 }

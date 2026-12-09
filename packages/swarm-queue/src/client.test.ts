@@ -4,19 +4,30 @@
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { SwarmQueue, createSwarmQueue } from "./client";
+import { isRedisAvailable, redisHost, redisPort } from "./test-support/redis";
 import type { QueueConfig } from "./types";
+
+// SwarmQueue talks to a real Redis. Probe once with a bounded budget and skip
+// the suite explicitly when none is reachable rather than timing out per test.
+const redisAvailable = await isRedisAvailable();
+if (!redisAvailable) {
+  console.warn(
+    `[swarm-queue] Redis not reachable at ${redisHost}:${redisPort}; skipping SwarmQueue tests. Start Redis or set REDIS_HOST/REDIS_PORT.`,
+  );
+}
+const describeRedis = redisAvailable ? describe : describe.skip;
 
 // Test configuration - uses local Redis
 const testConfig: QueueConfig = {
   name: "test-queue-client",
   connection: {
-    host: "localhost",
-    port: 6379,
+    host: redisHost,
+    port: redisPort,
     db: 1, // Use db 1 for tests to avoid conflicts
   },
 };
 
-describe("SwarmQueue", () => {
+describeRedis("SwarmQueue", () => {
   let queue: SwarmQueue;
 
   beforeEach(() => {

@@ -10,13 +10,25 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
+    # swarm-queue tests run against a real Redis; the suites skip explicitly
+    # when it is absent, but CI must exercise them, not skip them.
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.3.13
+          bun-version: 1.3.8
 
       - name: Setup Ollama
         uses: ai-action/setup-ollama@v2
@@ -87,20 +99,12 @@ jobs:
       - name: Type check
         run: bun turbo typecheck
 
-      - name: Run unit tests
-        run: |
-          set -euo pipefail
-          # Run targeted regressions instead of the full monorepo unit suite here.
-          # The full suite currently hangs in GitHub Actions without producing actionable logs;
-          # typecheck/build still cover the workspace, and these tests cover the changed behavior.
-          cd packages/swarm-mail
-          bun test --timeout 60000 \
-            src/__tests__/tarball-packaging.test.ts \
-            src/memory/store.drizzle.test.ts \
-            src/memory/adapter.test.ts \
-            src/memory/memory-operations.integration.test.ts \
-            src/sessions/session-indexer.test.ts \
-            src/streams/thread-events.integration.test.ts
+      - name: Run test suites
+        # One process per package (turbo). Two packages run at a time; each suite
+        # is isolated, so this stays deterministic while halving the wall clock.
+        # A bare `bun test` at the root is refused by bunfig's preload: it would
+        # run every package in a single process.
+        run: bun turbo test --concurrency=2
         env:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           RUN_LLM_TESTS: "false"

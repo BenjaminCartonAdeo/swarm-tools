@@ -7,6 +7,7 @@
     "packages/*"
   ],
   "scripts": {
+    "test": "bun turbo test",
     "ci:version": "changeset version && bun update",
     "ci:publish": "bash scripts/ci-publish.sh",
     "test:integration": "bun --filter=opencode-swarm-plugin test:integration",

@@ -207,10 +207,13 @@ export async function getFileInsights(
 			FROM events
 			WHERE type = 'subtask_outcome'
 			AND json_extract(data, '$.success') = 0
-			AND json_extract(data, '$.files_touched') LIKE ?
+			AND (
+				json_extract(data, '$.actual_files') LIKE ?
+				OR json_extract(data, '$.planned_files') LIKE ?
+			)
 		`;
 
-		const result = await db.query(query, [`%${file}%`]);
+		const result = await db.query(query, [`%${file}%`, `%${file}%`]);
 		const row = result.rows[0] as {
 			failure_count: number;
 			last_failure: string | null;

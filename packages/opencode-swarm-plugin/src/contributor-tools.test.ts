@@ -5,16 +5,74 @@
  * and generates changeset credits.
  */
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { closeAllSwarmMail } from "swarm-mail";
-import { contributorTools, resetContributorCache } from "./contributor-tools";
+import {
+	contributorTools,
+	resetContributorCache,
+	setGitHubUserFetcher,
+} from "./contributor-tools";
 import { resetHivemindCache } from "./hivemind-tools";
 
 interface ToolContext {
 	sessionID: string;
 }
 
+/**
+ * Fixed GitHub profiles - shape mirrors the `gh api users/{login}` payload so
+ * the zod schema, credit formatting and memory storage paths all run unchanged.
+ */
+const GITHUB_FIXTURES: Record<string, unknown> = {
+	kentcdodds: {
+		login: "kentcdodds",
+		name: "Kent C. Dodds",
+		twitter_username: "kentcdodds",
+		blog: "https://kentcdodds.com",
+		bio: "Improving the world with quality software",
+		avatar_url: "https://avatars.githubusercontent.com/u/1500684?v=4",
+		html_url: "https://github.com/kentcdodds",
+		public_repos: 312,
+		followers: 24800,
+	},
+	torvalds: {
+		login: "torvalds",
+		name: "Linus Torvalds",
+		twitter_username: null,
+		blog: "",
+		bio: null,
+		avatar_url: "https://avatars.githubusercontent.com/u/1024025?v=4",
+		html_url: "https://github.com/torvalds",
+		public_repos: 8,
+		followers: 220000,
+	},
+	gaearon: {
+		login: "gaearon",
+		name: "Dan Abramov",
+		twitter_username: "dan_abramov",
+		blog: "https://overreacted.io",
+		bio: "Working on @reactjs. Co-author of Redux and Create React App.",
+		avatar_url: "https://avatars.githubusercontent.com/u/810438?v=4",
+		html_url: "https://github.com/gaearon",
+		public_repos: 250,
+		followers: 86000,
+	},
+};
+
 describe("contributor tools integration", () => {
+	beforeEach(() => {
+		setGitHubUserFetcher(async (login: string) => {
+			const fixture = GITHUB_FIXTURES[login];
+			if (!fixture) {
+				throw new Error(`No GitHub fixture for ${login}`);
+			}
+			return fixture;
+		});
+	});
+
+	afterEach(() => {
+		setGitHubUserFetcher(null);
+	});
+
 	afterAll(async () => {
 		resetContributorCache();
 		resetHivemindCache();

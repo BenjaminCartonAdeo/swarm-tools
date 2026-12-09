@@ -26,9 +26,9 @@ import { migrateLegacyLifecycle, type LegacyLifecycleStore } from "./migrate.js"
 import { listProjectLifecycleKeys, type MissionStorageLike } from "../state.js";
 import { acquireWorkUnitLock, CLEANUP_LOCK_STALE_MS, cleanupLockName, releaseWorkUnitLock } from "./locks.js";
 import { completeDowngrade, getOrCreateHostInstanceId, hasLiveMission, isDowngradePending } from "./store.js";
+import { hiveFor } from "../hive-access.js";
 
 const SWARM_REVIEW_FEEDBACK_TOOL = "swarm_review_feedback";
-const HIVE_CELLS_TOOL = "hive_cells";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -42,36 +42,30 @@ function isFeedbackRejection(value: unknown): boolean {
     && value.success === false && typeof value.error === "string";
 }
 
-function firstCell(output: unknown, cellId: string): Record<string, unknown> | null {
-  const list = Array.isArray(output)
-    ? output
-    : isRecord(output) && Array.isArray(output.cells) ? output.cells : isRecord(output) ? [output] : [];
-  const cells = list.filter(isRecord);
-  return cells.find((cell) => cell.id === cellId) ?? (cells.length === 1 && cells[0]?.id === undefined ? cells[0] ?? null : null);
-}
-
 /**
  * Effect ports over the runtime tool runner. Backend args are forwarded verbatim. Only an explicit
  * `DefiniteEffectError`, a typed local rejection (`LocalToolError`) or the exact review-feedback
  * rejection payload are definite; everything else stays ambiguous.
+ *
+ * `db` backs in-process Hive reads. It is optional only so unit tests of the backend-tool error
+ * mapping can build ports without a database; production always supplies it and `readHiveCell`
+ * refuses to run without it.
  */
-export function createWorkUnitEffectPorts(runtime: Pick<SwarmxRuntime, "runTool">): WorkUnitEffectPorts {
+export function createWorkUnitEffectPorts(
+  runtime: Pick<SwarmxRuntime, "runTool">,
+  db?: DatabaseAdapter,
+): WorkUnitEffectPorts {
   return {
-    async readHiveCell(projectKey, cellId): Promise<HiveCellSnapshot | null> {
-      let result: unknown;
-      try {
-        result = await runtime.runTool(HIVE_CELLS_TOOL, { project_key: projectKey, id: cellId });
-      } catch (error) {
-        if (error instanceof DefiniteEffectError) throw error;
-        if (error instanceof LocalToolError) throw new DefiniteEffectError(error.message);
-        throw error;
-      }
-      const cell = firstCell(result, cellId);
-      if (cell === null || typeof cell.status !== "string") return null;
+    async readHiveCell(projectPath, cellId): Promise<HiveCellSnapshot | null> {
+      if (db === undefined) throw new Error("readHiveCell requires the work unit database");
+      const cell = await hiveFor(db, projectPath).getCell(projectPath, cellId);
+      if (cell === null) return null;
       const completion = cell.completion_operation_id;
+      const operationId = cell.operation_id;
       return {
         status: cell.status,
-        ...(typeof completion === "string" || completion === null ? { completionOperationId: completion } : {}),
+        ...(typeof operationId === "string" ? { operationId } : {}),
+        ...(typeof completion === "string" ? { completionOperationId: completion } : {}),
       };
     },
     async runBackendTool(name, args) {
@@ -110,6 +104,11 @@ export interface SetupWorkUnitRuntimeOptions extends WorkUnitMissionStoreOptions
   isProcessAlive?: (pid: number) => boolean;
   /** Project-wide idempotent legacy import, run after the schema and before recovery. */
   migrate?: { project: string; legacyStore: LegacyLifecycleStore };
+  /** Test seam: overrides the effect ports built at runtime setup (e.g. a fake Hive). */
+  effectPorts?: (
+    runtime: Pick<SwarmxRuntime, "runTool">,
+    fallback: () => WorkUnitEffectPorts,
+  ) => WorkUnitEffectPorts;
   /** Test seam: observes setup steps in order. */
   trace?: (step: "host" | "schema" | "migration" | "recovery" | "adapter" | "commands") => void;
 }
@@ -188,7 +187,8 @@ export async function setupWorkUnitRuntime(
   return {
     db, host, isProcessAlive: isAlive, recovery, store, commands,
     createEffectPorts(runtime) {
-      ports = createWorkUnitEffectPorts(runtime);
+      const build = (): WorkUnitEffectPorts => createWorkUnitEffectPorts(runtime, db);
+      ports = opts.effectPorts?.(runtime, build) ?? build();
       return ports;
     },
   };

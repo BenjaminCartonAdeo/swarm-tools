@@ -72,7 +72,7 @@ export function createSessionEventWriter(): SessionEventSink {
       mkdirSync(sessionEventsDir(), { recursive: true });
       appendFileSync(sessionEventPath(event.session_id), `${JSON.stringify(event)}\n`, "utf-8");
     } catch {
-      // Best-effort only.
+      // Best-effort only. swarmx: intentional-swallow session trace is optional
     }
   };
 }
@@ -104,7 +104,7 @@ export function emitDecision(sink: SessionEventSink | undefined, decision: Sessi
       payload: decision.payload ?? {},
     });
   } catch {
-    // A sink failure must never fail the caller.
+    // A sink failure must never fail the caller. swarmx: intentional-swallow sink is best-effort
   }
 }
 
@@ -121,6 +121,6 @@ export function emitViolation(sink: SessionEventSink | undefined, violation: Ses
       payload: violation.payload ?? {},
     });
   } catch {
-    // A sink failure must never fail the caller.
+    // A sink failure must never fail the caller. swarmx: intentional-swallow sink is best-effort
   }
 }

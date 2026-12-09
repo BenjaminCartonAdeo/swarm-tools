@@ -75,7 +75,33 @@ describe("libSQL convenience layer", () => {
       const result = await adapter.registerAgent(testProjectPath, "agent-file");
       expect(result.agent_name).toBe("agent-file");
       
-      await adapter.close();
+      await closeSwarmMailLibSQL(testProjectPath);
+    });
+
+    test("self-heals when a caller closed the cached adapter directly", async () => {
+      // RED: before the fix, the cached instance/db stayed in the cache after
+      // adapter.close(), so the next getter returned a CLIENT_CLOSED adapter.
+      const testPath = join(tmpdir(), `test-heal-${Date.now()}`);
+
+      const first = await getSwarmMailLibSQL(testPath);
+      const firstDb = await first.getDatabase();
+
+      // Simulate a test/caller bypassing closeSwarmMailLibSQL
+      await first.close();
+      expect(firstDb.isClosed?.()).toBe(true);
+
+      const second = await getSwarmMailLibSQL(testPath);
+      expect(second).not.toBe(first);
+
+      const secondDb = await second.getDatabase();
+      expect(secondDb.isClosed?.()).toBe(false);
+
+      // The recreated adapter must actually be usable
+      const result = await second.registerAgent(testPath, "agent-healed");
+      expect(result.agent_name).toBe("agent-healed");
+
+      await closeSwarmMailLibSQL(testPath);
+      rmSync(testPath, { recursive: true, force: true });
     });
 
     test("returns singleton for same path", async () => {

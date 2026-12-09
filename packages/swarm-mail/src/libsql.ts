@@ -174,6 +174,8 @@ export function convertPlaceholders(
  * Automatically converts PostgreSQL-style placeholders ($1, $2) to SQLite-style (?).
  */
 class LibSQLAdapter implements DatabaseAdapter {
+	private closed = false;
+
 	constructor(private client: Client) {}
 
 	/**
@@ -183,6 +185,16 @@ class LibSQLAdapter implements DatabaseAdapter {
 	 */
 	getClient(): Client {
 		return this.client;
+	}
+
+	/**
+	 * Whether this adapter's connection has been closed.
+	 *
+	 * Cheap local flag (no query) so cached singletons can detect a dead
+	 * adapter and recreate it instead of throwing CLIENT_CLOSED.
+	 */
+	isClosed(): boolean {
+		return this.closed;
 	}
 
 	async query<T = unknown>(
@@ -260,6 +272,8 @@ class LibSQLAdapter implements DatabaseAdapter {
 	}
 
 	async close(): Promise<void> {
+		if (this.closed) return;
+		this.closed = true;
 		this.client.close();
 	}
 

@@ -65,7 +65,7 @@ export function safeResolveWithinProject(
     const real = realpathSync(abs);
     if (real !== base && !real.startsWith(base + sep)) return null;
   } catch {
-    // File may not exist yet - lexical containment above is sufficient.
+    // File may not exist yet - lexical containment above is sufficient. swarmx: intentional-swallow lexical containment
   }
   return abs;
 }

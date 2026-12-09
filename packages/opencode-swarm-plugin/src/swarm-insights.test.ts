@@ -46,11 +46,11 @@ describe("swarm-insights data layer", () => {
 				('subtask_outcome', 'test', ?, ?)`,
 				[
 					now,
-					JSON.stringify({ strategy: "file-based", success: "true" }),
+					JSON.stringify({ strategy: "file-based", success: true }),
 					now,
-					JSON.stringify({ strategy: "file-based", success: "true" }),
+					JSON.stringify({ strategy: "file-based", success: true }),
 					now,
-					JSON.stringify({ strategy: "file-based", success: "false" }),
+					JSON.stringify({ strategy: "file-based", success: false }),
 				],
 			);
 
@@ -90,8 +90,9 @@ describe("swarm-insights data layer", () => {
 				[
 					now,
 					JSON.stringify({
-						files_touched: ["src/auth.ts"],
-						success: "false",
+						planned_files: [],
+						actual_files: ["src/auth.ts"],
+						success: false,
 						error_count: 2,
 					}),
 				],

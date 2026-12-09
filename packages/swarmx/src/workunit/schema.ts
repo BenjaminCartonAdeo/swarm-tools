@@ -67,6 +67,8 @@ export interface Mission {
   budget_policy_json: string | null;
   consolidation_json: string | null;
   retry_causes_json: string | null;
+  /** Start flags and plan metadata (Design §3.11); null for missions created before refonte B. */
+  meta_json?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -236,12 +238,22 @@ const schemaStatements = [
     completed_at INTEGER,
     cleared_keys INTEGER
   )`,
+  `CREATE TABLE IF NOT EXISTS swarmx_cell_specs (
+    cell_id TEXT PRIMARY KEY, mission_pk TEXT NOT NULL, spec_key TEXT NOT NULL,
+    spec_json TEXT NOT NULL, rendered_prompt TEXT NOT NULL,
+    waived_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS swarmx_mission_drafts (
+    project TEXT NOT NULL, session_id TEXT NOT NULL, hash TEXT NOT NULL,
+    draft_json TEXT NOT NULL, created_at INTEGER NOT NULL,
+    PRIMARY KEY (project, session_id)
+  )`,
 ] as const;
 
 type UpgradableColumn =
   | {
       table: "swarmx_missions";
-      column: "epic_id" | "mode" | "budget_policy_json" | "consolidation_json" | "retry_causes_json";
+      column: "epic_id" | "mode" | "budget_policy_json" | "consolidation_json" | "retry_causes_json" | "meta_json";
       ddl: "TEXT";
     }
   | { table: "swarmx_effects"; column: "request_json"; ddl: "TEXT" }
@@ -255,6 +267,7 @@ const upgradableColumns: readonly UpgradableColumn[] = [
   { table: "swarmx_missions", column: "budget_policy_json", ddl: "TEXT" },
   { table: "swarmx_missions", column: "consolidation_json", ddl: "TEXT" },
   { table: "swarmx_missions", column: "retry_causes_json", ddl: "TEXT" },
+  { table: "swarmx_missions", column: "meta_json", ddl: "TEXT" },
   { table: "swarmx_effects", column: "request_json", ddl: "TEXT" },
   { table: "swarmx_work_units", column: "completion_amendment_json", ddl: "TEXT" },
   { table: "swarmx_work_units", column: "review_diff_hash", ddl: "TEXT" },

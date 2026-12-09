@@ -6,7 +6,7 @@
  *   - default export is a `Plugin.define` object whose `id` is "swarmx";
  *   - `setup(fakeCtx)` resolves without throwing and registers a tool transform
  *     plus a compaction hook;
- *   - the transform exposes exactly the 83 catalogued tools and is replayable;
+ *   - the transform exposes exactly the catalogued tools and is replayable;
  *   - backend/deprecated/local execution paths behave as declared;
  *   - `swarm_set_budget` → `execute.before` (gate) → `execute.after` (settle)
  *     keeps exact counters and is idempotent per `Tool.CallID`;
@@ -25,7 +25,8 @@ import type { Plugin } from "@opencode/plugin";
 import { createLibSQLAdapter, type DatabaseAdapter } from "swarm-mail";
 
 import swarmx, { createSwarmxPlugin, setupWorkUnitRuntime, type WorkUnitRuntime } from "../src/index";
-import { findToolSpec, listToolNames } from "../src/catalog";
+import type { WorkUnitEffectPorts } from "../src/workunit/effects";
+import { catalogToolNames, findToolSpec, listToolNames } from "../src/catalog";
 
 /** Raw pre-WorkUnit pending-completion key; native lifecycle must never write it. */
 function rawPendingCompletionKey(projectID: string, taskID: string): string {
@@ -227,10 +228,38 @@ afterEach(async () => {
   for (const db of openedWorkUnitDatabases.splice(0)) await db.close?.();
 });
 
+/**
+ * Fake Hive cells for the native rig: `readHiveCell` is in-process now, so the rig
+ * answers from this map instead of spawning `hive_cells`. The real adapter path is
+ * covered by `hive-access.integration.test.ts`.
+ */
+type FakeHive = Map<string, { status: string; completion_operation_id?: string }>;
+
+/** Effect-ports override that answers `readHiveCell` from the rig's fake Hive. */
+function fakeHivePorts(hive: FakeHive) {
+  return (
+    _runTool: Parameters<WorkUnitRuntime["createEffectPorts"]>[0],
+    fallback: () => WorkUnitEffectPorts,
+  ): WorkUnitEffectPorts => ({
+    ...fallback(),
+    readHiveCell: async (_projectPath, cellId) => {
+      const cell = hive.get(cellId);
+      if (cell === undefined) return { status: "open" };
+      return {
+        status: cell.status,
+        ...(cell.completion_operation_id === undefined
+          ? {}
+          : { completionOperationId: cell.completion_operation_id }),
+      };
+    },
+  });
+}
+
 async function createNativeMission(options: {
   readonly sessionID?: string;
   readonly total?: number;
   readonly perCellIterations?: number;
+  readonly hive?: FakeHive;
 } = {}): Promise<{ readonly runtime: WorkUnitRuntime; readonly missionPk: string }> {
   const sessionID = options.sessionID ?? SESSION;
   const db = await createLibSQLAdapter({ url: ":memory:" });
@@ -238,6 +267,7 @@ async function createNativeMission(options: {
   const runtime = await setupWorkUnitRuntime(db, {
     projectID: PROJECT,
     host: { hostInstanceId: "runtime-smoke", hostname: "test-host", pid: 1 },
+    ...(options.hive === undefined ? {} : { effectPorts: fakeHivePorts(options.hive) }),
   });
   const mission = await createMission(db, {
     project: PROJECT,
@@ -499,10 +529,11 @@ describe("swarmx plugin registration", () => {
     const [transform] = ctx.captures.toolTransforms;
     const editor = ctx.createEditor();
     const expected = listToolNames();
+    const expectedCount = catalogToolNames().length;
 
-    expect(expected).toHaveLength(89);
+    expect(expected).toHaveLength(expectedCount);
     expect(() => transform(editor)).not.toThrow();
-    expect(editor.list()).toHaveLength(89);
+    expect(editor.list()).toHaveLength(expectedCount);
     expect(editor.list().map((tool) => tool.name).sort()).toEqual(expected);
     // The editor derives ids from the effective name (the real SDK never
     // receives an id); a single `undefined` key would collapse the registry.
@@ -510,7 +541,7 @@ describe("swarmx plugin registration", () => {
 
     // Replaying the exact same transform on the same editor must not duplicate.
     expect(() => transform(editor)).not.toThrow();
-    expect(editor.list()).toHaveLength(89);
+    expect(editor.list()).toHaveLength(expectedCount);
     expect(editor.list().map((tool) => tool.name).sort()).toEqual(expected);
   });
 
@@ -1922,15 +1953,15 @@ interface NativeRig {
   readonly rig: Rig;
   readonly native: { readonly runtime: WorkUnitRuntime; readonly missionPk: string };
   readonly project: NativeProject;
-  readonly hive: Map<string, { status: string; completion_operation_id?: string }>;
+  readonly hive: FakeHive;
   /** When set, swarm_review returns a different diff body (simulates drift after review). */
   drift: boolean;
 }
 
 async function createNativeRig(options: { readonly feedbackSucceeds?: boolean; readonly cleanupFails?: boolean } = {}): Promise<NativeRig> {
-  const native = await createNativeMission();
+  const hive: FakeHive = new Map();
+  const native = await createNativeMission({ hive });
   const project = await createNativeProject();
-  const hive = new Map<string, { status: string; completion_operation_id?: string }>();
   const state = { drift: false };
   const rig = await createRig({
     agents: GATE_AGENTS,
@@ -1998,8 +2029,8 @@ async function nativeSubmit(
   return result?.output;
 }
 
-async function nativeReview(n: NativeRig, cellID: string, files: readonly string[]): Promise<void> {
-  await n.rig.tools.get("swarm_review")?.execute(
+async function nativeReview(n: NativeRig, cellID: string, files: readonly string[]) {
+  return n.rig.tools.get("swarm_review")?.execute(
     { project_key: n.project.path, epic_id: "epic-1", task_id: cellID, files_touched: [...files] },
     toolContext("swarm/swarm-coordinator", `call-review-${cellID}`),
   );
@@ -2057,8 +2088,10 @@ describe("WorkUnit completion lifecycle", () => {
       diff_hash: submitted.diff_hash,
     });
 
-    // The review must name the effective (amended) files, not the submitted ones.
-    await expect(nativeReview(n, "cell-a", ["src/a.ts", "docs/guide.md"])).rejects.toThrow(/matching completion/);
+    // An explicit list that differs from the amended evidence is honoured with a
+    // warning; the native review stays unrecorded until the evidence list is used.
+    const diverging = await nativeReview(n, "cell-a", ["src/a.ts", "docs/guide.md"]);
+    expect((diverging?.output as { warnings?: string[] }).warnings?.[0]).toContain("files_touched differs from the worker evidence");
     await nativeReview(n, "cell-a", ["docs/guide.md"]);
     expect((await nativeUnit(n, "cell-a")).state).toBe("IN_REVIEW");
 

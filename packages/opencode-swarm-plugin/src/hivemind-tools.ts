@@ -80,6 +80,8 @@ interface ToolContext {
 let cachedAdapter: MemoryAdapter | null = null;
 let cachedIndexer: SessionIndexer | null = null;
 let cachedProjectPath: string | null = null;
+/** Database backing the cached memory adapter - used for cheap liveness checks. */
+let cachedDb: { isClosed?: () => boolean } | null = null;
 
 /**
  * Get or create memory adapter for the current project
@@ -89,6 +91,13 @@ async function getMemoryAdapter(
 ): Promise<MemoryAdapter> {
 	const path = projectPath || process.cwd();
 
+	// Self-healing: a caller may have closed the shared global database directly.
+	// Drop the stale adapter instead of returning one that throws CLIENT_CLOSED.
+	if (cachedAdapter && cachedDb?.isClosed?.()) {
+		cachedAdapter = null;
+		cachedDb = null;
+	}
+
 	if (cachedAdapter && cachedProjectPath === path) {
 		return cachedAdapter;
 	}
@@ -97,6 +106,7 @@ async function getMemoryAdapter(
 	const dbAdapter = await swarmMail.getDatabase();
 	
 	cachedAdapter = await createMemoryAdapter(dbAdapter);
+	cachedDb = dbAdapter;
 	cachedProjectPath = path;
 
 	return cachedAdapter;

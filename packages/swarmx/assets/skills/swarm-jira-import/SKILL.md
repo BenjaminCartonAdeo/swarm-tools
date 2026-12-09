@@ -38,6 +38,8 @@ clarification, comme pour toute mission. L'exception Jira s'arrête ici.
 
 ## Step 4 — Run Swarm
 
-Le prompt réécrit devient la tâche du flux normal du coordinateur (Knowledge Gathering
-→ Decompose → Dispatch → Review), sélection dynamique d'agent incluse. Retour au command
-appelant — cette skill ne gère rien après l'étape 3.
+Le prompt réécrit devient la tâche du flux normal : appelle
+`swarm_start_mission({raw_args, task: <prompt réécrit>, cells, jira_key: "<KEY>"})`. Le
+plugin ne peut pas appeler MCP : c'est bien le coordinateur qui a récupéré et enrichi le
+ticket, puis qui passe `jira_key`. La suite (brouillon, confirmation, dispatch des
+`next_actions`, review) est celle de `/swarmx` ; cette skill ne gère rien après l'étape 3.

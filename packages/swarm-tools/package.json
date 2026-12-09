@@ -16,6 +16,7 @@
   },
   "scripts": {
     "build": "bun build bin/mcp-server.ts --outfile bin/mcp-server.js --target node --minify",
+    "test": "bun test --timeout 60000",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
