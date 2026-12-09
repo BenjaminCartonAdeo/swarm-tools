@@ -57,98 +57,206 @@ import { acquireWorkUnitLock, BUILD_LOCK_STALE_MS, buildLockName, releaseWorkUni
 import { listUnits } from "./workunit/mission";
 import { projectMission, selectMissionOrphanCandidates } from "./workunit/projection";
 
-function isSwarmCliToolCommand(command: string): boolean {
-  const decoded = command.replace(/\\x([0-9a-f]{2})/gi, (_escape, hex: string) =>
-    String.fromCharCode(Number.parseInt(hex, 16)),
-  )
-    .replace(/\\U([0-9a-f]{8})/g, (escape: string, hex: string) => {
-      const codePoint = Number.parseInt(hex, 16);
-      return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : escape;
-    })
-    .replace(/\\u([0-9a-f]{4})/g, (_escape, hex: string) =>
-      String.fromCharCode(Number.parseInt(hex, 16)),
-    )
-    .replace(/\\([0-7]{1,3})/g, (_escape, octal: string) =>
-      String.fromCharCode(Number.parseInt(octal, 8)),
-    );
-  const unquoted = decoded
-    .replace(/\\\r?\n/g, "")
-    .replace(/["'`]/g, "")
-    .replace(/\\([^\r\n])/g, "$1")
-    .toLowerCase();
-  const expandedPrintfs = unquoted.replace(/\$\(\s*printf\s+(?:%s)+\s+([^)]*)\)/gi, (_match, values: string) =>
-    values.replace(/\s+/g, ""),
-  );
-  const assignments = new Map<string, string>();
-  for (const match of expandedPrintfs.matchAll(/(?:^|[\s;&|])([a-z_][a-z0-9_]*)=([^\s;&|]+)/gi)) {
-    const name = match[1];
-    const value = match[2];
-    if (name !== undefined && value !== undefined) assignments.set(name, value);
-  }
-  let expandedAssignments = expandedPrintfs;
-  for (let pass = 0; pass < 3; pass += 1) {
-    expandedAssignments = expandedAssignments.replace(
-      /\$\{([a-z_][a-z0-9_]*)\}|\$([a-z_][a-z0-9_]*)/gi,
-      (reference, braced: string | undefined, plain: string | undefined) =>
-        assignments.get(braced ?? plain ?? "") ?? reference,
-    );
-  }
-  const candidates = [
-    unquoted,
-    expandedPrintfs,
-    expandedAssignments,
-    unquoted.replace(/\$\([^)]*\)/g, ""),
-    expandedPrintfs.replace(/\$\([^)]*\)/g, ""),
-    expandedAssignments.replace(/\$\([^)]*\)/g, ""),
-  ];
+/**
+ * True only when `swarm` is invoked as a command word (bare or as a path)
+ * followed by `tool`, or inside the payload of `sh|bash|zsh -c`.
+ *
+ * A mention inside the quoted argument of another command — `grep "swarm tool"`,
+ * `git commit -m "fix swarm tool"` — is prose, not an invocation, and is allowed.
+ */
+export function isSwarmCliToolCommand(command: string): boolean {
+  const { commands, nested } = tokenizeShellCommands(command);
+  if (commands.some(isSwarmToolCommandWords)) return true;
+  return nested.some(isSwarmCliToolCommand);
+}
 
-  return candidates.some((candidate) => {
-    const variableExpansion = /\$\{[^{}]*\}|\$[a-z_][a-z0-9_]*/gi;
-    const variants = [
-      candidate,
-      candidate.replace(variableExpansion, ""),
-      candidate.replace(variableExpansion, " "),
-    ];
-    return variants.some((expandedVariables) => {
-      const shellTokens = expandedVariables.match(/[^\s;&|]+/g) ?? [];
-      const wordTokens = expandedVariables.match(/[a-z0-9_@.+/-]+(?:=[a-z0-9_@.+/-]*)?/gi) ?? [];
-      const tokens = [
-        ...shellTokens.map((token) => token.replace(/^[()[\]{}.,]+|[()[\]{}.,]+$/g, "")),
-        ...wordTokens,
-      ];
-      const globMatchesSwarm = (pattern: string): boolean => {
-        let expression = "^";
-        for (let index = 0; index < pattern.length; index += 1) {
-          const character = pattern[index] ?? "";
-          if (character === "*") expression += ".*";
-          else if (character === "?") expression += ".";
-          else if (character === "[") {
-            const end = pattern.indexOf("]", index + 1);
-            if (end === -1) return false;
-            const contents = pattern.slice(index + 1, end);
-            expression += `[${contents.startsWith("!") ? `^${contents.slice(1)}` : contents}]`;
-            index = end;
-          } else {
-            expression += character.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          }
-        }
-        return new RegExp(`${expression}$`, "i").test("swarm");
-      };
-      const isSwarmExecutable = (token: string): boolean => {
-        const basename = token.split("=").at(-1)?.split("/").at(-1) ?? "";
-        return basename === "swarm" || globMatchesSwarm(basename);
-      };
-      const isSwarmCliEntrypoint = (token: string): boolean =>
-        isSwarmExecutable(token) ||
-        /(?:^|\/)swarm\.(?:js|mjs|cjs)$/.test(token) ||
-        token.includes("opencode-swarm-plugin");
-      const hasBraceExpansion = /\{[^{}]*(?:\.\.|,)[^{}]*\}/.test(expandedVariables);
-      return (
-        tokens.some(isSwarmCliEntrypoint) &&
-        (tokens.includes("tool") || hasBraceExpansion)
-      );
-    });
-  });
+const SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+
+function isSwarmToolCommandWords(words: readonly string[]): boolean {
+  let index = 0;
+  while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index] ?? "")) index += 1;
+  const executable = words[index];
+  if (executable === undefined) return false;
+  const name = executable.split("/").at(-1) ?? "";
+  if (SHELL_NAMES.has(name)) {
+    const payload = shellPayload(words, index);
+    if (payload !== undefined && isSwarmCliToolCommand(payload)) return true;
+  }
+  return name === "swarm" && words[index + 1] === "tool";
+}
+
+/** `sh -c <payload>` (also `-lc`, `-ec`): the next word is a shell script. */
+function shellPayload(words: readonly string[], index: number): string | undefined {
+  for (let cursor = index + 1; cursor < words.length; cursor += 1) {
+    const word = words[cursor] ?? "";
+    if (/^-[A-Za-z]*c[A-Za-z]*$/.test(word)) return words[cursor + 1];
+    if (!word.startsWith("-")) return undefined;
+  }
+  return undefined;
+}
+
+interface ShellScan {
+  readonly commands: readonly (readonly string[])[];
+  readonly nested: readonly string[];
+}
+
+/**
+ * Small quote-aware tokenizer.
+ *
+ * Splits the source into simple commands on `;`, `&&`, `||`, `|`, newlines and
+ * grouping parentheses, strips quoting, and keeps `$(…)` / backtick payloads in
+ * `nested` so they can be scanned recursively. Quoted text stays one word, which
+ * is what distinguishes `echo "swarm tool"` from an actual invocation.
+ */
+function tokenizeShellCommands(source: string): ShellScan {
+  const commands: string[][] = [];
+  const nested: string[] = [];
+  let words: string[] = [];
+  let current = "";
+  let hasCurrent = false;
+  let quote: "'" | '"' | null = null;
+  let index = 0;
+
+  const flushWord = (): void => {
+    if (!hasCurrent) return;
+    words.push(current);
+    current = "";
+    hasCurrent = false;
+  };
+  const flushCommand = (): void => {
+    flushWord();
+    if (words.length > 0) commands.push(words);
+    words = [];
+  };
+
+  while (index < source.length) {
+    const character = source[index] ?? "";
+    if (quote === "'") {
+      if (character === "'") quote = null;
+      else {
+        current += character;
+        hasCurrent = true;
+      }
+      index += 1;
+      continue;
+    }
+    if (quote === '"') {
+      if (character === '"') {
+        quote = null;
+        index += 1;
+        continue;
+      }
+      if (character === "\\" && index + 1 < source.length) {
+        current += source[index + 1] ?? "";
+        hasCurrent = true;
+        index += 2;
+        continue;
+      }
+      if (character === "$" && source[index + 1] === "(") {
+        const end = closingParen(source, index + 1);
+        nested.push(source.slice(index + 2, end));
+        index = end + 1;
+        continue;
+      }
+      if (character === "`") {
+        const end = closingBacktick(source, index + 1);
+        nested.push(source.slice(index + 1, end));
+        index = end + 1;
+        continue;
+      }
+      current += character;
+      hasCurrent = true;
+      index += 1;
+      continue;
+    }
+    if (character === "'" || character === '"') {
+      quote = character;
+      hasCurrent = true;
+      index += 1;
+      continue;
+    }
+    if (character === "\\") {
+      if (index + 1 < source.length) {
+        current += source[index + 1] ?? "";
+        hasCurrent = true;
+        index += 2;
+      } else {
+        index += 1;
+      }
+      continue;
+    }
+    if (character === "$" && source[index + 1] === "(") {
+      const end = closingParen(source, index + 1);
+      nested.push(source.slice(index + 2, end));
+      index = end + 1;
+      continue;
+    }
+    if (character === "`") {
+      const end = closingBacktick(source, index + 1);
+      nested.push(source.slice(index + 1, end));
+      index = end + 1;
+      continue;
+    }
+    if (character === ";" || character === "\n" || character === "\r") {
+      flushCommand();
+      index += 1;
+      continue;
+    }
+    if (character === "|") {
+      flushCommand();
+      index += source[index + 1] === "|" ? 2 : 1;
+      continue;
+    }
+    if (character === "&") {
+      flushCommand();
+      index += source[index + 1] === "&" ? 2 : 1;
+      continue;
+    }
+    if (character === "(" || character === ")") {
+      flushCommand();
+      index += 1;
+      continue;
+    }
+    if (character === " " || character === "\t") {
+      flushWord();
+      index += 1;
+      continue;
+    }
+    current += character;
+    hasCurrent = true;
+    index += 1;
+  }
+  flushCommand();
+  return { commands, nested };
+}
+
+function closingParen(source: string, openIndex: number): number {
+  let depth = 0;
+  let quote: "'" | '"' | null = null;
+  for (let index = openIndex; index < source.length; index += 1) {
+    const character = source[index] ?? "";
+    if (quote !== null) {
+      if (character === "\\" && quote === '"') index += 1;
+      else if (character === quote) quote = null;
+      continue;
+    }
+    if (character === "'" || character === '"') quote = character;
+    else if (character === "\\") index += 1;
+    else if (character === "(") depth += 1;
+    else if (character === ")") {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return source.length - 1;
+}
+
+function closingBacktick(source: string, startIndex: number): number {
+  for (let index = startIndex; index < source.length; index += 1) {
+    if (source[index] === "\\") index += 1;
+    else if (source[index] === "`") return index;
+  }
+  return source.length - 1;
 }
 
 function isBuildOrTestCommand(command: string): boolean {
