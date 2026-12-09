@@ -6,8 +6,20 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { createSwarmQueue } from "./client";
 import { createSwarmWorker } from "./worker";
 import { runSandboxed, isSystemdAvailable } from "./sandbox";
+import { isRedisAvailable, redisHost, redisPort } from "./test-support/redis";
 import type { JobData, JobResult } from "./types";
 import type { Job as BullJob } from "bullmq";
+
+// SwarmWorker tests need a live Redis. Probe once, with a bounded budget, and
+// skip the suite outright when it is absent (e.g. `bun test` on a laptop
+// without Redis) instead of burning the per-test timeout on connection retries.
+const redisAvailable = await isRedisAvailable();
+if (!redisAvailable) {
+  console.warn(
+    `[swarm-queue] Redis not reachable at ${redisHost}:${redisPort}; skipping SwarmWorker tests. Start Redis or set REDIS_HOST/REDIS_PORT.`,
+  );
+}
+const describeRedis = redisAvailable ? describe : describe.skip;
 
 describe("Sandbox", () => {
   it("should execute a simple command", async () => {
@@ -99,14 +111,14 @@ describe("Sandbox", () => {
   }, 10000);
 });
 
-describe("SwarmWorker", () => {
+describeRedis("SwarmWorker", () => {
   const queueName = `test-worker-${Date.now()}`;
   let queue: Awaited<ReturnType<typeof createSwarmQueue>>;
 
   beforeAll(async () => {
     queue = createSwarmQueue({
       name: queueName,
-      connection: { host: "localhost", port: 6379 },
+      connection: { host: redisHost, port: redisPort },
     });
   });
 
@@ -128,7 +140,7 @@ describe("SwarmWorker", () => {
     const worker = createSwarmWorker(
       {
         queueName,
-        connection: { host: "localhost", port: 6379 },
+        connection: { host: redisHost, port: redisPort },
         concurrency: 1,
       },
       async (job) => {
@@ -162,7 +174,7 @@ describe("SwarmWorker", () => {
     const worker = createSwarmWorker(
       {
         queueName,
-        connection: { host: "localhost", port: 6379 },
+        connection: { host: redisHost, port: redisPort },
       },
       async (job) => {
         // Simulate work with progress updates
@@ -192,7 +204,7 @@ describe("SwarmWorker", () => {
     const worker = createSwarmWorker(
       {
         queueName,
-        connection: { host: "localhost", port: 6379 },
+        connection: { host: redisHost, port: redisPort },
         sandboxConfig: {
           cpuNice: 10,
           timeoutMs: 5000,
@@ -225,7 +237,7 @@ describe("SwarmWorker", () => {
     const worker = createSwarmWorker(
       {
         queueName,
-        connection: { host: "localhost", port: 6379 },
+        connection: { host: redisHost, port: redisPort },
         sandboxConfig: {
           timeoutMs: 500,
         },
@@ -257,7 +269,7 @@ describe("SwarmWorker", () => {
     const worker = createSwarmWorker(
       {
         queueName,
-        connection: { host: "localhost", port: 6379 },
+        connection: { host: redisHost, port: redisPort },
       },
       async (job) => {
         // Simulate some work
@@ -287,7 +299,7 @@ describe("SwarmWorker", () => {
     const worker = createSwarmWorker(
       {
         queueName,
-        connection: { host: "localhost", port: 6379 },
+        connection: { host: redisHost, port: redisPort },
       },
       async (job) => {
         return { success: true };
@@ -322,7 +334,7 @@ describe("SwarmWorker", () => {
     const worker = createSwarmWorker(
       {
         queueName,
-        connection: { host: "localhost", port: 6379 },
+        connection: { host: redisHost, port: redisPort },
         enableSandbox: false,
       },
       async (job, sandbox) => {

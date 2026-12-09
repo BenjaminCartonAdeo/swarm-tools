@@ -11,6 +11,18 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # swarm-queue tests run against a real Redis; the suites skip explicitly
+    # when it is absent, but CI must exercise them, not skip them.
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
