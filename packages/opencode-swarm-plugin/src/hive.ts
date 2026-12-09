@@ -1541,9 +1541,14 @@ export const hive_sync = tool({
       .boolean()
       .optional()
       .describe("Pull before sync (default: true)"),
+    push: tool.schema
+      .boolean()
+      .optional()
+      .describe("Push after sync (default: true)"),
   },
   async execute(args, ctx) {
     const autoPull = args.auto_pull ?? true;
+    const push = args.push ?? true;
     const projectKey = getHiveWorkingDirectory();
     const adapter = await getHiveAdapter(projectKey);
     const TIMEOUT_MS = 30000; // 30 seconds
@@ -1702,7 +1707,7 @@ export const hive_sync = tool({
     const hasRemote = remoteCheckResult.stdout.trim() !== "";
 
     let pushSuccess = false;
-    if (hasRemote) {
+    if (push && hasRemote) {
       const pushResult = await withTimeout(
         runGitCommand(["push"]),
         TIMEOUT_MS,
@@ -1731,11 +1736,13 @@ export const hive_sync = tool({
       console.warn("[hive_sync] Failed to emit hive_synced event:", error);
     }
 
-    if (hasRemote) {
-      return "Hive synced and pushed successfully";
-    } else {
+    if (!hasRemote) {
       return "Hive synced successfully (no remote configured)";
     }
+    if (!push) {
+      return "Hive synced successfully (push disabled)";
+    }
+    return "Hive synced and pushed successfully";
   },
 });
 

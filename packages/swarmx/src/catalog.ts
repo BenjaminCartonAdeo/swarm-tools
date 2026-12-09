@@ -264,7 +264,10 @@ const HIVE_SPECS: readonly ToolSpec[] = [
   backend(
     "hive_sync",
     "Coordinator-only: sync beads to git at mission end",
-    { auto_pull: bool("Pull before sync") },
+    {
+      auto_pull: bool("Pull before sync"),
+      push: bool("Push after sync (default: true; forced off during an OPEN mission)"),
+    },
   ),
   backend(
     "hive_cells",
@@ -4566,6 +4569,18 @@ async function executeSpec(
   }
   if (spec.name === "swarm_progress") {
     args = await restrictWorkerProgress(runtime, context, args);
+  }
+  if (spec.name === "hive_sync" && args.push === undefined) {
+    // A mission is still in flight: sync the hive locally, but never publish
+    // half-finished mission state to the remote. An explicit `push` wins.
+    const native = runtime.workUnit;
+    const projectID = resolveProjectID(runtime);
+    if (native !== undefined && projectID !== undefined) {
+      const mission = await getMission(native.db, projectID, sessionID);
+      if (mission?.state === "OPEN") {
+        args = { ...args, push: false };
+      }
+    }
   }
   let reviewWarnings: string[] = [];
   let recordReview = true;
