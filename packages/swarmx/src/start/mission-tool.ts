@@ -10,59 +10,30 @@
  */
 import { readFile } from "node:fs/promises";
 
-import type { DatabaseAdapter } from "swarm-mail";
-
-import { createMissionFromDraft, missionDraftHash, type MissionDraft, type CreatedMission } from "./create.js";
+import { missionDraftHash, type MissionDraft } from "./create.js";
 import { parseStartFlags } from "./flags.js";
-import { asRecord, invalid, normalizeCells } from "./mission-cells.js";
+import { confirmDraft } from "./mission-confirm.js";
+import {
+  TOOL,
+  createFromDraft,
+  emptyOutput,
+  loadRoster,
+  resolveAgents,
+  type StartMissionInput,
+  type StartMissionOutput,
+} from "./mission-create.js";
+import { invalid, normalizeCells } from "./mission-cells.js";
 import { importPlan } from "./plan-import.js";
-import { realPreflightPorts, runPreflight, type PreflightCheck, type PreflightPorts } from "./preflight.js";
-import { cellMarker, promptReferenceMode } from "./prompt.js";
+import { realPreflightPorts, runPreflight, type PreflightPorts } from "./preflight.js";
+import { promptReferenceMode } from "./prompt.js";
 import { planBudget, validateCellSpecs } from "./rules.js";
-import type { BudgetPlan } from "./rules.js";
-import type { CellKind, CellSpec, StartFlags, Violation } from "./types.js";
-import { asProjectPath, type ProjectPath } from "../project-path.js";
-import { resolveAgent, type RosterAgent } from "../roster.js";
-import { LocalToolError, type DispatchAgentInfo, type SwarmxRuntime, type ToolExecuteContextLike } from "../types.js";
-import { deleteDraft, loadDraft, saveDraft } from "../workunit/drafts.js";
-import { MissionConflictError, getMission } from "../workunit/mission.js";
-import type { Mission } from "../workunit/schema.js";
-import { listCellSpecs, loadCellSpec } from "../workunit/specs.js";
-import type { NextAction } from "../workunit/next-actions.js";
+import type { CellSpec, StartFlags, Violation } from "./types.js";
+import { asProjectPath } from "../project-path.js";
+import { LocalToolError, type SwarmxRuntime, type ToolExecuteContextLike } from "../types.js";
+import { saveDraft } from "../workunit/drafts.js";
+import { getMission } from "../workunit/mission.js";
 
-export interface StartMissionInput {
-  raw_args?: string;
-  task?: string;
-  cells?: readonly CellSpec[];
-  plan_path?: string;
-  jira_key?: string;
-  allow_dirty?: boolean;
-  dirty_reason?: string;
-  mode?: "audit" | "dev";
-  confirm?: string;
-  accept_risk?: boolean;
-  decisions?: Record<string, { agent: string; reason: string }>;
-}
-
-export interface StartMissionCell {
-  key: string;
-  cell_id?: string;
-  agent: string | null;
-  kind: CellKind;
-}
-
-export interface StartMissionOutput {
-  status: "invalid" | "needs_confirmation" | "needs_decisions" | "created" | "stale_draft";
-  hash?: string;
-  violations: Violation[];
-  warnings: string[];
-  budget?: BudgetPlan;
-  preflight?: PreflightCheck[];
-  cells?: StartMissionCell[];
-  mission?: { mission_id: string; epic_id: string };
-  summary: string;
-  next_actions: NextAction[];
-}
+export type { StartMissionCell, StartMissionInput, StartMissionOutput } from "./mission-create.js";
 
 export interface StartMissionOptions {
   preflightPorts?: PreflightPorts;
@@ -72,183 +43,11 @@ export interface StartMissionOptions {
   referenceMode?: boolean;
 }
 
-const TOOL = "swarm_start_mission";
-
-function emptyOutput(status: StartMissionOutput["status"], summary: string): StartMissionOutput {
-  return { status, violations: [], warnings: [], summary, next_actions: [] };
-}
-
-async function loadRoster(runtime: SwarmxRuntime): Promise<readonly RosterAgent[]> {
-  const reader = runtime.listAgents;
-  if (reader === undefined) return [];
-  const listed = await reader();
-  // V2 agents API returns either an array or `{data: [...]}`; both are accepted.
-  const raw = Array.isArray(listed)
-    ? (listed as readonly DispatchAgentInfo[])
-    : (listed as { readonly data: readonly DispatchAgentInfo[] }).data;
-  return raw.map((agent) => ({
-    id: agent.id,
-    name: agent.name,
-    ...(agent.description === undefined ? {} : { description: agent.description }),
-    mode: agent.mode,
-    hidden: agent.hidden,
-  }));
-}
-
 function deriveMode(explicit: StartMissionInput["mode"], cells: readonly CellSpec[], violations: Violation[]): "audit" | "dev" {
   if (explicit === "audit" || explicit === "dev") return explicit;
   if (cells.length > 0 && cells.every((cell) => cell.kind !== "work")) return "audit";
   if (violations.some((violation) => violation.code === "invalid_input")) return "dev";
   return cells.some((cell) => cell.kind === "work") ? "dev" : "audit";
-}
-
-function resolveAgents(
-  cells: readonly CellSpec[],
-  roster: readonly RosterAgent[],
-  decisions: Readonly<Record<string, { agent: string; reason: string }>> | undefined,
-): { agents: Record<string, string>; unresolved: string[] } {
-  const agents: Record<string, string> = {};
-  const unresolved: string[] = [];
-  for (const cell of cells) {
-    const decided = decisions?.[cell.key]?.agent.trim();
-    const explicit = cell.agent?.trim();
-    const resolved =
-      decided !== undefined && decided.length > 0
-        ? decided
-        : explicit !== undefined && explicit.length > 0
-          ? explicit
-          : resolveAgent({ title: cell.title, files: cell.files }, roster).agent;
-    if (resolved === null || resolved.length === 0) unresolved.push(cell.key);
-    else agents[cell.key] = resolved;
-  }
-  return { agents, unresolved };
-}
-
-function words(text: string, limit = 5): string {
-  return text.trim().split(/\s+/).slice(0, limit).join(" ") || text.trim();
-}
-
-async function dispatchActions(
-  db: DatabaseAdapter,
-  cells: readonly { cell: CellSpec; cellId: string; agent: string | null }[],
-  epicId: string,
-  referenceMode: boolean,
-): Promise<NextAction[]> {
-  const actions: NextAction[] = [];
-  for (const { cell, cellId, agent } of cells) {
-    if (cell.depends_on.length > 0) continue;
-    const prompt = referenceMode
-      ? cellMarker(cellId, epicId)
-      : ((await loadCellSpec(db, cellId))?.renderedPrompt ?? "");
-    actions.push({
-      tool: "subagent",
-      args: {
-        agent: agent ?? "",
-        description: words(cell.title),
-        prompt,
-        cell_id: cellId,
-      },
-      why: `Dispatch ${cell.key}: its dependencies are empty.`,
-    });
-  }
-  return actions;
-}
-
-function createdOutput(
-  db: DatabaseAdapter,
-  missionId: string,
-  epicId: string,
-  hash: string,
-  cells: readonly { cell: CellSpec; cellId: string; agent: string | null }[],
-  referenceMode: boolean,
-  warnings: readonly string[],
-): StartMissionOutput {
-  return {
-    status: "created",
-    hash,
-    violations: [],
-    warnings: [...warnings],
-    cells: cells.map(({ cell, cellId, agent }) => ({ key: cell.key, cell_id: cellId, agent, kind: cell.kind })),
-    mission: { mission_id: missionId, epic_id: epicId },
-    summary: `Created mission ${missionId} (${cells.length} cells); ${cells.filter(({ cell }) => cell.depends_on.length === 0).length} ready to dispatch.`,
-    next_actions: [],
-  };
-}
-
-async function createFromDraft(
-  runtime: SwarmxRuntime,
-  projectPath: ProjectPath,
-  project: string,
-  sessionId: string,
-  draft: MissionDraft,
-  agents: Readonly<Record<string, string>>,
-  db: DatabaseAdapter,
-  referenceMode: boolean,
-  warnings: readonly string[],
-): Promise<StartMissionOutput> {
-  let created: CreatedMission;
-  try {
-    created = await createMissionFromDraft(runtime, { project, sessionId, projectPath, draft, agents });
-  } catch (error) {
-    if (error instanceof MissionConflictError) {
-      return {
-        ...emptyOutput("invalid", `${error.message}; finish or abandon the live mission before starting another.`),
-        warnings: [...warnings],
-        next_actions: [
-          { tool: "swarm_mission_status", why: "Inspect the live mission's units and blockers." },
-          { tool: "swarm_finish", args: { abandon: true }, why: "Abandon the live mission before starting a new one." },
-        ],
-      };
-    }
-    throw error;
-  }
-
-  const byKey = new Map(created.cells.map((entry) => [entry.key, entry]));
-  const cells = draft.cells.map((cell) => {
-    const entry = byKey.get(cell.key);
-    return {
-      cell,
-      cellId: entry?.cellId ?? "",
-      agent: entry !== undefined && entry.agent.trim().length > 0 ? entry.agent : null,
-    };
-  });
-  const output = createdOutput(db, created.missionId, created.epicId, missionDraftHash(draft), cells, referenceMode, warnings);
-  output.next_actions = await dispatchActions(db, cells, created.epicId, referenceMode);
-  await deleteDraft(db, project, sessionId);
-  return output;
-}
-
-async function createdFromExisting(
-  db: DatabaseAdapter,
-  mission: Mission,
-  hash: string,
-  referenceMode: boolean,
-): Promise<StartMissionOutput> {
-  const specs = (await listCellSpecs(db, mission.id)).slice().sort((left, right) => left.createdAt - right.createdAt);
-  const cells = specs.map((spec) => ({
-    cell: spec.spec,
-    cellId: spec.cellId,
-    agent: spec.spec.agent ?? null,
-  }));
-  const output = createdOutput(db, mission.mission_id, mission.epic_id ?? "", hash, cells, referenceMode, []);
-  output.next_actions = await dispatchActions(db, cells, mission.epic_id ?? "", referenceMode);
-  return output;
-}
-
-function blankReason(decisions: StartMissionInput["decisions"]): Violation | null {
-  if (decisions === undefined) return null;
-  const record = asRecord(decisions);
-  if (record === null) return invalid("decisions must be an object keyed by cell key");
-  for (const [key, value] of Object.entries(record)) {
-    const decision = asRecord(value);
-    if (decision === null || typeof decision["agent"] !== "string" || decision["agent"].trim().length === 0) {
-      return invalid(`decision for "${key}" needs a non-empty agent`, [key]);
-    }
-    if (typeof decision["reason"] !== "string" || decision["reason"].trim().length === 0) {
-      return invalid(`decision for "${key}" needs a non-blank reason`, [key]);
-    }
-  }
-  return null;
 }
 
 export async function handleStartMission(
@@ -277,55 +76,12 @@ export async function handleStartMission(
   const readText = options.readTextFile ?? ((path: string) => readFile(path, "utf8"));
   const ports = options.preflightPorts ?? realPreflightPorts();
 
-  const decisionViolation = blankReason(input.decisions);
-
   // 1. Confirmation — check the stored draft, or complete an already-created mission.
-  const confirm = typeof input.confirm === "string" ? input.confirm.trim() : "";
-  if (confirm.length > 0) {
-    if (decisionViolation !== null) {
-      return { ...emptyOutput("invalid", decisionViolation.message), violations: [decisionViolation] };
-    }
-    const row = await loadDraft(db, project, sessionId);
-    const mission = await getMission(db, project, sessionId);
-    if (row === null) {
-      if (mission !== null && mission.mission_id === `swarmx-${confirm}`) {
-        return createdFromExisting(db, mission, confirm, referenceMode);
-      }
-      return {
-        ...emptyOutput("stale_draft", "the draft this hash belongs to no longer exists; start again without confirm"),
-        next_actions: [{ tool: TOOL, why: "Re-run without confirm to draft the mission again." }],
-      };
-    }
-    if (row.hash !== confirm) {
-      return {
-        ...emptyOutput("stale_draft", `hash ${confirm} does not match the current draft (${row.hash}); the draft was overwritten`),
-        next_actions: [{ tool: TOOL, why: "Re-run without confirm to draft the current plan." }],
-      };
-    }
-
-    const draft = row.draft as MissionDraft;
-    const decisions = input.decisions as Record<string, { agent: string; reason: string }> | undefined;
-    const roster = await loadRoster(runtime);
-    const { agents, unresolved } = resolveAgents(draft.cells, roster, decisions);
-    if (unresolved.length > 0) {
-      return {
-        ...emptyOutput(
-          "needs_decisions",
-          `cannot resolve an agent for ${unresolved.join(", ")}; pass decisions with a reason per cell`,
-        ),
-        hash: row.hash,
-        cells: draft.cells.map((cell) => ({ key: cell.key, agent: agents[cell.key] ?? null, kind: cell.kind })),
-        next_actions: [
-          {
-            tool: TOOL,
-            args: { confirm: row.hash },
-            why: "Confirm with decisions: { <cell>: { agent, reason } } for each unresolved cell.",
-          },
-        ],
-      };
-    }
-    return createFromDraft(runtime, projectPath, project, sessionId, draft, agents, db, referenceMode, []);
-  }
+  const confirmed = await confirmDraft(
+    { runtime, db, project, sessionId, projectPath, referenceMode },
+    input,
+  );
+  if (confirmed !== null) return confirmed;
 
   // 2. Fresh draft.
   const rawArgs = typeof input.raw_args === "string" ? input.raw_args : "";
