@@ -18,9 +18,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { lstat, realpath, stat } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { resolve } from "node:path";
 
 import {
   countOccurrences,
@@ -50,8 +49,8 @@ import {
   selectMissionSummary,
   selectReadyCells,
 } from "./state";
-import { getMission, listMissions, listUnits, MissionConflictError, MissionPolicyValidationError } from "./workunit/mission";
-import { projectMission, selectMissionOrphanCandidates } from "./workunit/projection";
+import { getMission, listUnits, MissionConflictError, MissionPolicyValidationError } from "./workunit/mission";
+import { projectMission } from "./workunit/projection";
 import type { Mission, WorkUnit } from "./workunit/schema";
 import { effectiveCompletionFiles, MissionNotDrainedError } from "./workunit/store";
 import {
@@ -61,7 +60,7 @@ import {
   releaseWorkUnitLock,
 } from "./workunit/locks";
 import { emitDecision, emitViolation } from "./session-events";
-import { conflictAdvice, nextActionsForUnit, type NextAction } from "./workunit/next-actions";
+import { nextActionsForUnit, type NextAction } from "./workunit/next-actions";
 import { derivedCellStatus } from "./workunit/derived-status";
 import { listEffects } from "./workunit/effects";
 import { listCellSpecs } from "./workunit/specs";
@@ -74,10 +73,7 @@ import { runSwarmStatus, SWARM_STATUS_SPEC } from "./tools/status";
 import {
   LocalToolError,
   UnsupportedToolError,
-  type CellMarker,
   type ConsolidationState,
-  type DispatchAgentInfo,
-  type DispatchAgentList,
   type DispatchAttempt,
   type MissionCellSnapshot,
   type MissionAudit,
@@ -94,6 +90,48 @@ import {
 import { ALL_SPECS, LOCAL_SPECS, PROXIED_SPECS, SWARMX_TOOL_SPECS } from "./tools/specs";
 
 export { ALL_SPECS, LOCAL_SPECS, PROXIED_SPECS, SWARMX_TOOL_SPECS };
+import {
+  asArguments,
+  nativeConflict,
+  optionalNumberInput,
+  optionalStringInput,
+  parseBackendJson,
+  parseBackendObject,
+  parseCells,
+  parseEpicCells,
+  requireStringArrayInput,
+  requireStringInput,
+} from "./tools/errors";
+import type { EpicChildCell, VerificationGateReceipt, VerificationGateStep } from "./tools/errors";
+import {
+  LIVE_UNIT_STATES,
+  canonicalProjectRoot,
+  isLiveMission,
+  latestCellUnit,
+  listProjectNative,
+  loadRosterEntries,
+  nativeEvidence,
+  nativeOrphanCandidates,
+  nativeWorkerUnit,
+  requireAssignedAgentName,
+  requireAssignedWorkerScope,
+  requireCoordinator,
+  requireNativeHiveCloseAllowed,
+  requireNoActiveProjectMission,
+  requireNoActiveTaskAttempt,
+  requireOpenNativeMission,
+  requireWorkUnitMissionScope,
+  requireWorkUnitRuntime,
+  resolveCallerMode,
+  resolveProjectID,
+  resolveProjectRoot,
+  resolveSessionID,
+  runToolForSession,
+  runtimeSessionID,
+  validateProjectFiles,
+  validateProjectRoot,
+} from "./tools/runtime";
+import type { AssignedWorkerScope, WorkUnitMissionScope } from "./tools/runtime";
 
 
 const SPEC_BY_NAME: ReadonlyMap<string, ToolSpec> = new Map(
@@ -149,100 +187,13 @@ export function getCompatibilityMatrix(): CompatibilityRow[] {
   });
 }
 
-function asArguments(input: unknown): Record<string, unknown> {
-  if (typeof input === "object" && input !== null && !Array.isArray(input)) {
-    return input as Record<string, unknown>;
-  }
-  return {};
-}
 
 function asExecuteContext(context: unknown): ToolExecuteContextLike {
   if (typeof context !== "object" || context === null) return {};
   return context as ToolExecuteContextLike;
 }
 
-function normalizeAgentList(listed: DispatchAgentList): readonly RosterAgent[] {
-  // `Array.isArray` does not narrow `readonly T[]` out of the union, hence the
-  // explicit casts on both branches.
-  const raw = Array.isArray(listed)
-    ? (listed as readonly DispatchAgentInfo[])
-    : (listed as { readonly data: readonly DispatchAgentInfo[] }).data;
-  return raw.map((agent) => ({
-    id: agent.id,
-    name: agent.name,
-    ...(agent.description === undefined ? {} : { description: agent.description }),
-    mode: agent.mode,
-    hidden: agent.hidden,
-  }));
-}
 
-async function loadRosterEntries(
-  tool: string,
-  runtime: SwarmxRuntime,
-  context: ToolExecuteContextLike,
-): Promise<readonly RosterAgent[]> {
-  // <!-- ponytail: V2 context.agent is the caller ID, not an agent-list API. -->
-  const reader = runtime.listAgents;
-  if (reader === undefined) {
-    throw new LocalToolError(tool, "runtime_unavailable", "no agent roster reader is wired");
-  }
-  try {
-    return normalizeAgentList(await reader());
-  } catch (error) {
-    throw new LocalToolError(
-      tool,
-      "runtime_unavailable",
-      `cannot read the agent roster: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-}
-
-function resolveProjectID(runtime: SwarmxRuntime): string | undefined {
-  const projectID = runtime.projectID;
-  return typeof projectID === "string" && projectID.length > 0 ? projectID : undefined;
-}
-
-function resolveSessionID(runtime: SwarmxRuntime, context: ToolExecuteContextLike): string | undefined {
-  if (typeof context.sessionID === "string" && context.sessionID.length > 0) return context.sessionID;
-  // <!-- ponytail: V2 supplies sessionID directly; keep only the configured fallback. -->
-  const provider = runtime.sessionID;
-  if (typeof provider === "string") return provider.length > 0 ? provider : undefined;
-  const provided = provider?.();
-  return typeof provided === "string" && provided.length > 0 ? provided : undefined;
-}
-
-/** Session-only fallback for gates that run without a per-call context. */
-function runtimeSessionID(runtime: SwarmxRuntime): string | undefined {
-  const provider = runtime.sessionID;
-  if (typeof provider === "string") return provider.length > 0 ? provider : undefined;
-  const provided = provider?.();
-  return typeof provided === "string" && provided.length > 0 ? provided : undefined;
-}
-
-interface WorkUnitMissionScope {
-  readonly mission: Mission;
-  readonly projectID: string;
-  readonly sessionID: string;
-  readonly runtime: NonNullable<SwarmxRuntime["workUnit"]>;
-}
-
-async function requireWorkUnitMissionScope(
-  tool: string,
-  runtime: SwarmxRuntime,
-  context: ToolExecuteContextLike,
-): Promise<WorkUnitMissionScope> {
-  const workUnit = runtime.workUnit;
-  const projectID = resolveProjectID(runtime);
-  const sessionID = resolveSessionID(runtime, context);
-  if (workUnit === undefined || projectID === undefined || sessionID === undefined) {
-    throw new LocalToolError(tool, "runtime_unavailable", "WorkUnit mission runtime or session is not wired");
-  }
-  const mission = await getMission(workUnit.db, projectID, sessionID);
-  if (mission === null) {
-    throw new LocalToolError(tool, "runtime_unavailable", "native mission is not available for this session");
-  }
-  return { runtime: workUnit, mission, projectID, sessionID };
-}
 
 async function assignWorkUnitCell(
   tool: string,
@@ -268,31 +219,7 @@ async function assignWorkUnitCell(
   await scope.runtime.commands.assignCell(actor, { missionPk: scope.mission.id, cellId: cellID, agent });
 }
 
-const LIVE_UNIT_STATES: ReadonlySet<string> = new Set([
-  "RESERVED", "BOUND", "SUBMITTED", "IN_REVIEW", "APPROVED", "PUBLISHING", "RETURNING",
-]);
-const APPROVED_UNIT_STATES: ReadonlySet<string> = new Set(["APPROVED", "PUBLISHING", "DONE"]);
 
-function isLiveMission(mission: Mission): boolean {
-  return mission.state === "OPEN" || mission.state === "CLOSING";
-}
-
-/** Read-only project scan: every mission generation with its units. */
-async function listProjectNative(
-  db: NonNullable<SwarmxRuntime["workUnit"]>["db"],
-  projectID: string,
-): Promise<{ readonly mission: Mission; readonly units: WorkUnit[] }[]> {
-  const missions = await listMissions(db, projectID);
-  return Promise.all(missions.map(async (mission) => ({ mission, units: await listUnits(db, mission.id) })));
-}
-
-function nativeOrphanCandidates(runtime: SwarmxRuntime, units: WorkUnit[]): WorkUnit[] {
-  return selectMissionOrphanCandidates({
-    units,
-    now: runtime.now?.() ?? Date.now(),
-    orphanGraceMs: runtime.orphanGraceMs ?? 0,
-  });
-}
 
 /** Display-only ledger view of a WorkUnit (never persisted). */
 function unitAttempt(mission: Mission, unit: WorkUnit): DispatchAttempt {
@@ -315,64 +242,7 @@ function unitAttempt(mission: Mission, unit: WorkUnit): DispatchAttempt {
   };
 }
 
-/** Lifecycle tools are WorkUnit-only: fail typed instead of falling back to raw KV. */
-function requireWorkUnitRuntime(tool: string, runtime: SwarmxRuntime): NonNullable<SwarmxRuntime["workUnit"]> {
-  if (runtime.workUnit === undefined) {
-    throw new LocalToolError(tool, "runtime_unavailable", "WorkUnit runtime is not wired");
-  }
-  return runtime.workUnit;
-}
 
-function requireStringInput(tool: string, input: Record<string, unknown>, key: string): string {
-  const value = input[key];
-  if (typeof value !== "string" || value.trim().length === 0) {
-    throw new LocalToolError(tool, "invalid_input", `${key} must be a non-empty string`);
-  }
-  return value.trim();
-}
-
-function optionalStringInput(
-  tool: string,
-  input: Record<string, unknown>,
-  key: string,
-): string | undefined {
-  const value = input[key];
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== "string") {
-    throw new LocalToolError(tool, "invalid_input", `${key} must be a string when provided`);
-  }
-  const trimmed = value.trim();
-  return trimmed.length === 0 ? undefined : trimmed;
-}
-
-function optionalNumberInput(
-  tool: string,
-  input: Record<string, unknown>,
-  key: string,
-): number | undefined {
-  const value = input[key];
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new LocalToolError(tool, "invalid_input", `${key} must be a finite number when provided`);
-  }
-  return value;
-}
-
-function requireStringArrayInput(
-  tool: string,
-  input: Record<string, unknown>,
-  key: string,
-): string[] {
-  const value = input[key];
-  if (!Array.isArray(value)) {
-    throw new LocalToolError(tool, "invalid_input", `${key} must be an array of strings`);
-  }
-  const strings = value.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0);
-  if (strings.length !== value.length) {
-    throw new LocalToolError(tool, "invalid_input", `${key} must contain only non-empty strings`);
-  }
-  return strings.map((entry) => entry.trim());
-}
 
 function canonicalAgent(agent: RosterAgent): RosterAgent {
   return {
@@ -415,63 +285,6 @@ async function runRoster(runtime: SwarmxRuntime, context: ToolExecuteContextLike
   };
 }
 
-interface ParsedCell {
-  readonly beadID?: string;
-  readonly title: string;
-  readonly files?: readonly string[];
-  readonly tier?: "fast" | "medium" | "heavy";
-}
-
-function parseCells(input: Record<string, unknown>): ParsedCell[] {
-  const raw = input.cells;
-  if (!Array.isArray(raw) || raw.length === 0) {
-    throw new LocalToolError("swarm_resolve_agent", "invalid_input", "cells must be a non-empty array");
-  }
-  return raw.map((entry, index) => {
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
-      throw new LocalToolError("swarm_resolve_agent", "invalid_input", `cells[${index}] must be an object`);
-    }
-    const cell = entry as Record<string, unknown>;
-    const title = cell.title;
-    if (typeof title !== "string" || title.trim().length === 0) {
-      throw new LocalToolError(
-        "swarm_resolve_agent",
-        "invalid_input",
-        `cells[${index}].title must be a non-empty string`,
-      );
-    }
-    const beadID = cell.bead_id;
-    if (beadID !== undefined && (typeof beadID !== "string" || beadID.trim().length === 0)) {
-      throw new LocalToolError(
-        "swarm_resolve_agent",
-        "invalid_input",
-        `cells[${index}].bead_id must be a non-empty string when provided`,
-      );
-    }
-    const files = cell.files;
-    if (files !== undefined && (!Array.isArray(files) || files.some((file) => typeof file !== "string"))) {
-      throw new LocalToolError(
-        "swarm_resolve_agent",
-        "invalid_input",
-        `cells[${index}].files must be an array of strings when provided`,
-      );
-    }
-    const tier = cell.tier;
-    if (tier !== undefined && tier !== "fast" && tier !== "medium" && tier !== "heavy") {
-      throw new LocalToolError(
-        "swarm_resolve_agent",
-        "invalid_input",
-        `cells[${index}].tier must be fast, medium, or heavy when provided`,
-      );
-    }
-    return {
-      ...(beadID === undefined ? {} : { beadID: beadID as string }),
-      title: title.trim(),
-      ...(files === undefined ? {} : { files: (files as string[]).map((file) => file.trim()) }),
-      ...(tier === undefined ? {} : { tier }),
-    };
-  });
-}
 
 async function runResolveAgent(
   runtime: SwarmxRuntime,
@@ -641,13 +454,6 @@ async function runSubtaskPrompt(
 /** Root-cause argument names owned by the plugin; stripped before the backend call. */
 const RETRY_CAUSE_ARG_NAMES = ["failure_reason", "failed_command", "error_excerpt"] as const;
 
-function parseBackendJson(text: string): Record<string, unknown> | undefined {
-  try {
-    return asArguments(JSON.parse(text) as unknown);
-  } catch {
-    return undefined;
-  }
-}
 
 /**
  * Appends the root-cause section to the backend-generated retry prompt.
@@ -1420,19 +1226,6 @@ async function executeLocal(
   }
 }
 
-function isWithinProject(root: string, target: string): boolean {
-  const relativePath = relative(root, target);
-  return (
-    relativePath.length > 0 &&
-    relativePath !== ".." &&
-    !relativePath.startsWith(`..${sep}`) &&
-    !isAbsolute(relativePath)
-  );
-}
-
-function hasNodeErrorCode(error: unknown, code: string): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === code;
-}
 
 async function validateReviewScope(
   runtime: SwarmxRuntime,
@@ -1474,267 +1267,15 @@ async function prepareReviewArgs(
   };
 }
 
-/** Stale plugin copy: `.opencode1/...` must never be treated as the active project. */
-const STALE_PLUGIN_COPY_PREFIX = ".opencode1";
 
-/**
- * Rejects ambiguous project-key shapes before any filesystem resolution.
- *
- * Mixed separators (`/` and `\`) and stale `.opencode1` copies are refused so a
- * mission can never be scoped to a half-copied plugin tree.
- */
-function assertProjectKeyShape(tool: string, projectKey: string): void {
-  if (projectKey.includes("/") && projectKey.includes("\\")) {
-    throw new LocalToolError(tool, "invalid_input", "project_key must not mix path separators");
-  }
-  const segments = projectKey.split(/[\\/]+/).filter((segment) => segment.length > 0);
-  if (segments.some((segment) => segment.toLowerCase().startsWith(STALE_PLUGIN_COPY_PREFIX))) {
-    throw new LocalToolError(tool, "conflict", "project_key must not point at a stale .opencode1 copy");
-  }
-}
-
-function stripTrailingSeparators(value: string): string {
-  const stripped = value.replace(/[\\/]+$/, "");
-  return stripped.length === 0 ? value : stripped;
-}
-
-/**
- * Resolves the active project root to its real path.
- *
- * Review, completion and mission-scope receipts all store this value, so a
- * symlinked or non-canonical wiring cannot leak into persisted state. Returns
- * `undefined` when the host wires no root (or a non-filesystem fixture path);
- * rejected shapes still throw.
- */
-async function resolveProjectRoot(tool: string, runtime: SwarmxRuntime): Promise<string | undefined> {
-  if (typeof runtime.projectPath !== "string" || runtime.projectPath.trim().length === 0) {
-    return undefined;
-  }
-  const declared = runtime.projectPath.trim();
-  assertProjectKeyShape(tool, declared);
-  const projectRoot = await realpath(declared).catch(() => undefined); // swarmx: intentional-swallow absence is the expected probe result
-  if (projectRoot === undefined) return undefined;
-  assertProjectKeyShape(tool, projectRoot);
-  return projectRoot;
-}
-
-async function canonicalProjectRoot(tool: string, runtime: SwarmxRuntime): Promise<string> {
-  const projectRoot = await resolveProjectRoot(tool, runtime);
-  if (projectRoot === undefined) {
-    throw new LocalToolError(tool, "runtime_unavailable", "active project root is not wired");
-  }
-  return projectRoot;
-}
-
-async function validateProjectRoot(
-  runtime: SwarmxRuntime,
-  tool: string,
-  projectKey: unknown,
-): Promise<string> {
-  try {
-    return await resolveCanonicalProjectKey(runtime, tool, projectKey);
-  } catch (error) {
-    // Every refusal means the caller tried to scope the mission outside the
-    // canonical root: record it before rethrowing. A wiring failure is not a
-    // caller attempt, so it stays out of the audit log.
-    if (error instanceof LocalToolError && error.code !== "runtime_unavailable") {
-      emitViolation(runtime.sessionEvents, {
-        sessionID: runtimeSessionID(runtime),
-        violationType: "non_canonical_project_key",
-        payload: {
-          tool,
-          code: error.code,
-          project_key: typeof projectKey === "string" ? projectKey : null,
-        },
-      });
-    }
-    throw error;
-  }
-}
-
-async function resolveCanonicalProjectKey(
-  runtime: SwarmxRuntime,
-  tool: string,
-  projectKey: unknown,
-): Promise<string> {
-  const projectRoot = await canonicalProjectRoot(tool, runtime);
-  if (typeof projectKey !== "string" || projectKey.trim().length === 0) {
-    throw new LocalToolError(tool, "invalid_input", "project_key must identify the active project root");
-  }
-  const requested = projectKey.trim();
-  // Normalize benign variants (bare project name) to the canonical root instead
-  // of rejecting them. Only genuinely different roots (or malformed shapes such
-  // as trailing separators / dot segments) still raise non_canonical.
-  const shapeIsClean =
-    stripTrailingSeparators(requested) === requested &&
-    !requested.split(/[\\/]+/).some((segment) => segment === "." || segment === "..");
-  // Only normalize truly bare project names (no path separators) to the
-  // canonical root. Paths — even ones whose final segment matches — keep going
-  // through the strict validation below so malformed shapes are still rejected.
-  if (
-    shapeIsClean &&
-    !/[\\/]/.test(requested) &&
-    requested.toLowerCase() === basename(projectRoot).toLowerCase() &&
-    !isAbsolute(requested)
-  ) {
-    return projectRoot;
-  }
-  assertProjectKeyShape(tool, requested);
-
-  if (isAbsolute(requested)) {
-    // Canonical means: no trailing separator and no `.`/`..` segments.
-    if (
-      stripTrailingSeparators(requested) !== requested ||
-      requested.split(/[\\/]+/).some((segment) => segment === "." || segment === "..")
-    ) {
-      throw new LocalToolError(tool, "invalid_input", "project_key must be the canonical active project root");
-    }
-  }
-
-  const requestedRoot = await realpath(resolve(projectRoot, requested)).catch(() => undefined); // swarmx: intentional-swallow absence is the expected probe result
-  if (requestedRoot === undefined) {
-    throw new LocalToolError(tool, "not_found", "project_key must name the active project root");
-  }
-  // Allow nested git repositories under the workspace root (multi-repo setups).
-  // A nested repo is accepted when it contains a .git directory and is under
-  // the workspace root.
-  if (requestedRoot !== projectRoot) {
-    const isNestedRepo =
-      requestedRoot.startsWith(projectRoot + sep) &&
-      (await stat(resolve(requestedRoot, ".git")).catch(() => undefined)) !== undefined; // swarmx: intentional-swallow absence is the expected probe result
-    if (!isNestedRepo) {
-      throw new LocalToolError(tool, "conflict", "project_key must name the active project root");
-    }
-    return requestedRoot;
-  }
-  return projectRoot;
-}
-
-async function validateProjectFiles(
-  runtime: SwarmxRuntime,
-  tool: string,
-  input: Record<string, unknown>,
-  projectRoot: string,
-): Promise<Record<string, unknown>> {
-  // Allow empty/absent files_touched for no-file tasks (research, analysis).
-  if (!Array.isArray(input.files_touched) || input.files_touched.length === 0) {
-    return { ...input, project_key: projectRoot, files_touched: [] };
-  }
-
-  const filesTouched: string[] = [];
-  for (const entry of input.files_touched) {
-    if (typeof entry !== "string" || entry.trim().length === 0 || entry !== entry.trim()) {
-      throw new LocalToolError(tool, "invalid_input", "files_touched must contain repo-relative file paths");
-    }
-    const file = entry.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "");
-    const segments = file.split("/");
-    const pathspecCharacters = ["*", "?", "[", "]", ":", "!", "^"];
-    if (
-      file.length === 0 ||
-      file.startsWith("/") ||
-      /^[a-z]:/i.test(file) ||
-      /[\u0000-\u001f\u007f]/.test(file) ||
-      !/^[A-Za-z0-9._/@+-]+$/.test(file) ||
-      pathspecCharacters.some((character) => file.includes(character)) ||
-      segments.some((segment) => segment.length === 0 || segment === "." || segment === "..")
-    ) {
-      throw new LocalToolError(
-        tool,
-        "invalid_input",
-        "files_touched must contain portable repo-relative file paths without pathspec syntax",
-      );
-    }
-
-    const targetPath = resolve(projectRoot, ...segments);
-    let target: string;
-    try {
-      target = await realpath(targetPath);
-    } catch (error) {
-      const directoryEntry = await lstat(targetPath).catch(() => undefined); // swarmx: intentional-swallow absence is the expected probe result
-      if (directoryEntry !== undefined || !hasNodeErrorCode(error, "ENOENT")) {
-        throw new LocalToolError(
-          tool,
-          "invalid_input",
-          "files_touched must not resolve through symlinks or outside the active project",
-        );
-      }
-      const parent = await realpath(dirname(targetPath)).catch(() => undefined); // swarmx: intentional-swallow absence is the expected probe result
-      if (parent === undefined || (parent !== projectRoot && !isWithinProject(projectRoot, parent))) {
-        throw new LocalToolError(tool, "not_found", "files_touched entries must stay inside the active project");
-      }
-      filesTouched.push(segments.join("/"));
-      continue;
-    }
-    if (!isWithinProject(projectRoot, target) || !(await stat(target)).isFile()) {
-      throw new LocalToolError(
-        tool,
-        "invalid_input",
-        "files_touched must contain only regular files inside the active project",
-      );
-    }
-    filesTouched.push(segments.join("/"));
-  }
-
-  return { ...input, project_key: projectRoot, files_touched: filesTouched };
-}
 
 /**
  * One step of the completion gate, as returned by the `swarm_complete` backend
  * (`verification_gate.steps`). Snapshotted verbatim so the approval evidence
  * can be re-read without asking the backend again.
  */
-interface VerificationGateStep {
-  readonly name: string;
-  readonly passed: boolean;
-  readonly skipped?: boolean;
-  readonly skipReason?: string;
-  readonly command?: string;
-  readonly exitCode?: number;
-  readonly output?: string;
-}
-
-/**
- * Receipt produced by the completion verification gate (`tsc` + related tests)
- * that the backend returns alongside a successful `swarm_complete`.
- *
- * Approval evidence, never a bypass: `passed` is the literal `true` so a
- * skipped gate (`{skipped:true}`) or a hollow payload can never satisfy it.
- */
-interface VerificationGateReceipt {
-  readonly passed: true;
-  readonly summary: string;
-  readonly steps: readonly VerificationGateStep[];
-  readonly recordedAt: number;
-}
 
 /** Audit trail persisted in the scoped review receipt when a cell is approved. */
-function isVerificationGateReceipt(value: unknown): value is VerificationGateReceipt {
-  const record = asArguments(value);
-  return (
-    record.passed === true &&
-    typeof record.summary === "string" &&
-    typeof record.recordedAt === "number" &&
-    Array.isArray(record.steps) &&
-    record.steps.length > 0 &&
-    record.steps.some((step) => asArguments(step).skipped !== true) &&
-    record.steps.every((step) => {
-      const entry = asArguments(step);
-      return entry.skipped === true || entry.passed === true;
-    }) &&
-    record.steps.every((step) => {
-      const entry = asArguments(step);
-      return (
-        typeof entry.name === "string" &&
-        typeof entry.passed === "boolean" &&
-        (entry.skipped === undefined || typeof entry.skipped === "boolean") &&
-        (entry.skipReason === undefined || typeof entry.skipReason === "string") &&
-        (entry.command === undefined || typeof entry.command === "string") &&
-        (entry.exitCode === undefined || typeof entry.exitCode === "number") &&
-        (entry.output === undefined || typeof entry.output === "string")
-      );
-    })
-  );
-}
 
 /** Paths that are documentation or static assets (no typecheck/tests apply). */
 function isDocOnlyPath(path: string): boolean {
@@ -1745,16 +1286,6 @@ function isDocOnlyPath(path: string): boolean {
   return segments.includes("assets") || segments.includes("docs");
 }
 
-function parseBackendObject(output: unknown): Record<string, unknown> {
-  if (typeof output === "string") {
-    try {
-      return asArguments(JSON.parse(output) as unknown);
-    } catch {
-      return {};
-    }
-  }
-  return asArguments(output);
-}
 
 function parseWorkerVerification(value: unknown): VerificationGateReceipt | undefined {
   if (!Array.isArray(value) || value.length === 0) return undefined;
@@ -1786,20 +1317,6 @@ function parseWorkerVerification(value: unknown): VerificationGateReceipt | unde
   };
 }
 
-function runToolForSession(
-  runtime: SwarmxRuntime,
-  name: string,
-  args: Record<string, unknown>,
-  sessionID: string,
-  timeoutMs?: number,
-  cwd?: string,
-): Promise<unknown> {
-  return runtime.runTool(name, args, {
-    ...(cwd === undefined && runtime.projectPath === undefined ? {} : { cwd: cwd ?? runtime.projectPath }),
-    env: { OPENCODE_SESSION_ID: sessionID },
-    ...(timeoutMs === undefined ? {} : { timeoutMs }),
-  });
-}
 
 interface GitDiffSection {
   readonly oldPath: string;
@@ -2143,43 +1660,6 @@ function consolidationFiles(files: readonly string[]): string[] {
 }
 
 /** One epic child as returned by `hive_cells` (read-only projection). */
-interface EpicChildCell {
-  readonly id: string;
-  readonly status: string;
-  readonly title?: string;
-}
-
-function toEpicChildCell(value: unknown): EpicChildCell | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
-  if (typeof record.id !== "string" || record.id.length === 0) return undefined;
-  if (typeof record.status !== "string") return undefined;
-  return {
-    id: record.id,
-    status: record.status,
-    ...(typeof record.title === "string" ? { title: record.title } : {}),
-  };
-}
-
-/** Accepts a JSON string, a bare array or a `{ cells: [...] }` envelope. */
-function parseEpicCells(output: unknown): EpicChildCell[] {
-  let parsed = output;
-  if (typeof parsed === "string") {
-    try {
-      parsed = JSON.parse(parsed) as unknown;
-    } catch {
-      return [];
-    }
-  }
-  const rows = Array.isArray(parsed)
-    ? parsed
-    : typeof parsed === "object" && parsed !== null && Array.isArray((parsed as Record<string, unknown>).cells)
-      ? ((parsed as Record<string, unknown>).cells as unknown[])
-      : [];
-  return rows
-    .map(toEpicChildCell)
-    .filter((cell): cell is EpicChildCell => cell !== undefined);
-}
 
 /** Lists the children of one epic, in-process when a WorkUnit DB is wired. */
 async function listEpicChildCells(
@@ -2324,90 +1804,8 @@ const NATIVE_PENDING_COMPLETION_STATES: ReadonlySet<WorkUnit["state"]> = new Set
   "SUBMITTED", "IN_REVIEW", "APPROVED", "PUBLISHING", "RETURNING",
 ]);
 
-interface NativeEvidence {
-  readonly filesTouched: string[];
-  readonly summary: string;
-  readonly startTime: number;
-  readonly projectPath: string;
-  readonly epicID: string;
-  readonly workerAgentName: string;
-  readonly verification?: VerificationGateReceipt;
-}
 
-function nativeEvidence(unit: WorkUnit): NativeEvidence | undefined {
-  if (unit.evidence_json === null) return undefined;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(unit.evidence_json);
-  } catch {
-    return undefined;
-  }
-  const record = asArguments(parsed);
-  if (
-    !Array.isArray(record.filesTouched) ||
-    typeof record.summary !== "string" ||
-    typeof record.startTime !== "number" ||
-    typeof record.projectPath !== "string" ||
-    typeof record.epicID !== "string" ||
-    typeof record.workerAgentName !== "string"
-  ) {
-    return undefined;
-  }
-  return {
-    filesTouched: record.filesTouched.filter((file): file is string => typeof file === "string"),
-    summary: record.summary,
-    startTime: record.startTime,
-    projectPath: record.projectPath,
-    epicID: record.epicID,
-    workerAgentName: record.workerAgentName,
-    ...(isVerificationGateReceipt(record.verification) ? { verification: record.verification } : {}),
-  };
-}
 
-function nativeConflict(tool: string, error: unknown): LocalToolError {
-  if (error instanceof LocalToolError) return error;
-  const advice = conflictAdvice(error);
-  return new LocalToolError(tool, "conflict", advice.message, advice.nextActions);
-}
-
-async function requireOpenNativeMission(
-  runtime: SwarmxRuntime,
-  context: ToolExecuteContextLike,
-  tool: string,
-): Promise<WorkUnitMissionScope> {
-  const scope = await requireWorkUnitMissionScope(tool, runtime, context);
-  if (scope.mission.state !== "OPEN") {
-    throw new LocalToolError(tool, "not_found", "an active swarmx mission is required");
-  }
-  return scope;
-}
-
-/** Latest (highest attempt) unit of a cell in the mission. */
-function latestCellUnit(units: readonly WorkUnit[], cellID: string): WorkUnit | undefined {
-  return units
-    .filter((unit) => unit.cell_id === cellID)
-    .sort((left, right) => right.attempt_no - left.attempt_no)[0];
-}
-
-async function nativeWorkerUnit(
-  runtime: SwarmxRuntime,
-  worker: AssignedWorkerScope,
-  tool: string,
-): Promise<{ readonly unit: WorkUnit; readonly workUnit: NonNullable<SwarmxRuntime["workUnit"]> }> {
-  const workUnit = runtime.workUnit;
-  const projectID = resolveProjectID(runtime);
-  if (workUnit === undefined || projectID === undefined) {
-    throw new LocalToolError(tool, "runtime_unavailable", "WorkUnit runtime is not wired");
-  }
-  const mission = await getMission(workUnit.db, projectID, worker.parentMission.sessionID);
-  const unit = mission === null
-    ? undefined
-    : (await listUnits(workUnit.db, mission.id)).find((candidate) => candidate.call_id === worker.attemptCallID);
-  if (unit === undefined) {
-    throw new LocalToolError(tool, "conflict", "the worker dispatch has no WorkUnit in its parent mission");
-  }
-  return { unit, workUnit };
-}
 
 async function submitNativeCompletion(
   runtime: SwarmxRuntime,
@@ -2955,152 +2353,6 @@ async function runNativeFinish(
   });
 }
 
-async function resolveCallerMode(
-  runtime: SwarmxRuntime,
-  context: ToolExecuteContextLike,
-  tool: string,
-): Promise<RosterAgent["mode"]> {
-  if (runtime.listAgents === undefined || context.agent === undefined) {
-    throw new LocalToolError(tool, "runtime_unavailable", "cannot verify the calling agent");
-  }
-
-  let caller: RosterAgent | undefined;
-  try {
-    caller = normalizeAgentList(await runtime.listAgents()).find((agent) => agent.id === context.agent);
-  } catch {
-    throw new LocalToolError(tool, "runtime_unavailable", "cannot verify the calling agent");
-  }
-  if (caller === undefined) {
-    throw new LocalToolError(
-      tool,
-      "agent_unknown",
-      "the calling agent is not present in the V2 roster",
-    );
-  }
-  return caller.mode;
-}
-
-interface AssignedWorkerScope {
-  readonly marker: CellMarker;
-  readonly agent: RosterAgent;
-  readonly parentMission: MissionState;
-  readonly attemptCallID: string;
-}
-
-async function requireAssignedWorkerScope(
-  runtime: SwarmxRuntime,
-  context: ToolExecuteContextLike,
-  tool: string,
-): Promise<AssignedWorkerScope> {
-  if (
-    context.sessionID === undefined ||
-    context.agent === undefined ||
-    runtime.resolveWorkerCell === undefined ||
-    runtime.resolveWorkerParentSession === undefined
-  ) {
-    throw new LocalToolError(tool, "runtime_unavailable", "the worker's assigned cell is not available");
-  }
-
-  let marker: CellMarker | undefined;
-  let parentSessionID: string | null | undefined;
-  try {
-    [marker, parentSessionID] = await Promise.all([
-      runtime.resolveWorkerCell(context.sessionID),
-      runtime.resolveWorkerParentSession(context.sessionID),
-    ]);
-  } catch {
-    throw new LocalToolError(tool, "runtime_unavailable", "the worker session context could not be read");
-  }
-  if (marker === undefined) {
-    throw new LocalToolError(
-      tool,
-      "conflict",
-      "the worker prompt must contain exactly one swarmx cell marker",
-    );
-  }
-  if (marker.dispatchToken === undefined) {
-    throw new LocalToolError(tool, "conflict", "the worker prompt has no one-use dispatch capability");
-  }
-  if (parentSessionID === undefined || parentSessionID === null) {
-    throw new LocalToolError(tool, "conflict", "the worker session is not bound to this dispatched worker session");
-  }
-
-  // The WorkUnit's bound worker_agent is authoritative and is checked by
-  // resolveParentMissionForWorker against this caller.
-  requireWorkUnitRuntime(tool, runtime);
-  const assignment: string | undefined = context.agent;
-  if (assignment === undefined) {
-    throw new LocalToolError(tool, "conflict", "the dispatched cell has no persisted agent assignment");
-  }
-  const agent = (await loadRosterEntries(tool, runtime, context)).find(
-    (candidate) => candidate.id === assignment || candidate.name === assignment,
-  );
-  if (agent === undefined || agent.id !== context.agent) {
-    throw new LocalToolError(tool, "conflict", "the caller is not the agent assigned to this cell");
-  }
-  const scope = { marker, agent };
-  const dispatch = await resolveParentMissionForWorker(
-    runtime,
-    scope,
-    parentSessionID,
-    context.sessionID,
-    tool,
-  );
-  return { ...scope, ...dispatch };
-}
-
-async function resolveParentMissionForWorker(
-  runtime: SwarmxRuntime,
-  worker: Pick<AssignedWorkerScope, "marker" | "agent">,
-  parentSessionID: string,
-  workerSessionID: string,
-  tool: string,
-): Promise<{ readonly parentMission: MissionState; readonly attemptCallID: string }> {
-  const workUnit = requireWorkUnitRuntime(tool, runtime);
-  const projectID = resolveProjectID(runtime);
-  if (projectID === undefined) {
-    throw new LocalToolError(tool, "runtime_unavailable", "project id is not wired");
-  }
-  const parentMission = await workUnit.store.load(projectID, parentSessionID);
-  if (parentMission === undefined || !parentMission.active || parentMission.missionID === undefined) {
-    throw new LocalToolError(tool, "conflict", "the worker session's parent has no active swarmx mission");
-  }
-  const nativeMission = await getMission(workUnit.db, projectID, parentSessionID);
-  if (nativeMission === null || nativeMission.mission_id !== parentMission.missionID) {
-    throw new LocalToolError(tool, "conflict", "the worker session's parent has no active swarmx mission");
-  }
-  const unit = (await listUnits(workUnit.db, nativeMission.id)).find((candidate) =>
-    candidate.dispatch_token === worker.marker.dispatchToken &&
-    candidate.cell_id === worker.marker.cellID &&
-    candidate.worker_agent === worker.agent.id,
-  );
-  if (unit === undefined) {
-    throw new LocalToolError(tool, "conflict", "the worker prompt is not bound to a dispatched cell in its parent mission");
-  }
-  if (unit.state === "BOUND" || unit.state === "SUBMITTED") {
-    if (unit.worker_session !== workerSessionID) {
-      throw new LocalToolError(tool, "conflict", "the dispatch capability is already bound to another worker session");
-    }
-  } else if (unit.state === "RESERVED") {
-    try {
-      await workUnit.commands.bindWorker(
-        { kind: "coordinator", sessionId: parentSessionID },
-        { unitId: unit.id, unitFence: unit.fence, workerSessionId: workerSessionID, workerAgent: worker.agent.id },
-      );
-    } catch {
-      throw new LocalToolError(tool, "conflict", "the dispatch capability is no longer active");
-    }
-  } else {
-    throw new LocalToolError(tool, "conflict", "the dispatch capability is no longer active");
-  }
-  return { parentMission, attemptCallID: unit.call_id };
-}
-
-function requireAssignedAgentName(tool: string, value: unknown, agent: RosterAgent): void {
-  if (value !== agent.id && value !== agent.name) {
-    throw new LocalToolError(tool, "conflict", "agent_name does not match the caller assigned to this cell");
-  }
-}
 
 async function requireHiveCloseAllowed(
   runtime: SwarmxRuntime,
@@ -3115,49 +2367,6 @@ async function requireHiveCloseAllowed(
   return requireNativeHiveCloseAllowed(workUnit, projectID, cellID);
 }
 
-async function nativeProjectScan(
-  tool: string,
-  native: NonNullable<SwarmxRuntime["workUnit"]>,
-  projectID: string,
-  message = "cannot verify active project missions",
-) {
-  try {
-    return await listProjectNative(native.db, projectID);
-  } catch {
-    throw new LocalToolError(tool, "runtime_unavailable", message);
-  }
-}
-
-async function requireNativeHiveCloseAllowed(
-  native: NonNullable<SwarmxRuntime["workUnit"]>,
-  projectID: string,
-  cellID: string,
-): Promise<void> {
-  const generations = await nativeProjectScan("hive_close", native, projectID);
-  const active = generations.filter((entry) => isLiveMission(entry.mission));
-  for (const { units } of active) {
-    const cellUnits = units.filter((unit) => unit.cell_id === cellID);
-    if (cellUnits.length === 0) continue;
-    // Approved-completion exception judged on the LATEST unit only: an older DONE
-    // must not authorize closing over newer live work (DONE leaves the live index).
-    const latest = cellUnits.reduce((left, right) =>
-      right.created_at > left.created_at || (right.created_at === left.created_at && right.attempt_no >= left.attempt_no)
-        ? right
-        : left);
-    if (APPROVED_UNIT_STATES.has(latest.state)) return;
-    throw new LocalToolError(
-      "hive_close",
-      "conflict",
-      "active swarmx cells close only through an approved swarm_complete call or an approved review receipt",
-    );
-  }
-  if (active.length > 0) {
-    throw new LocalToolError("hive_close", "conflict", "active swarmx cells close only through an approved swarm_complete call");
-  }
-  if (generations.some(({ units }) => units.some((unit) => unit.cell_id === cellID && LIVE_UNIT_STATES.has(unit.state)))) {
-    throw new LocalToolError("hive_close", "conflict", "the cell still has an unrevoked worker attempt");
-  }
-}
 
 async function restrictHiveUpdate(
   runtime: SwarmxRuntime,
@@ -3188,34 +2397,6 @@ async function restrictHiveUpdate(
   }
 }
 
-async function requireNoActiveProjectMission(runtime: SwarmxRuntime, tool: string): Promise<void> {
-  const projectID = resolveProjectID(runtime);
-  if (runtime.workUnit === undefined || projectID === undefined) {
-    throw new LocalToolError(tool, "runtime_unavailable", "cannot verify active project missions");
-  }
-  const generations = await nativeProjectScan(tool, runtime.workUnit, projectID);
-  if (generations.some((entry) => isLiveMission(entry.mission))) {
-    throw new LocalToolError(tool, "conflict", "active swarmx cells close only through an approved swarm_complete call");
-  }
-  if (generations.some(({ units }) => units.some((unit) => LIVE_UNIT_STATES.has(unit.state)))) {
-    throw new LocalToolError(tool, "conflict", "the project still has unrevoked worker attempts");
-  }
-}
-
-async function requireNoActiveTaskAttempt(
-  runtime: SwarmxRuntime,
-  tool: string,
-  taskID: string,
-): Promise<void> {
-  const projectID = resolveProjectID(runtime);
-  if (runtime.workUnit === undefined || projectID === undefined) {
-    throw new LocalToolError(tool, "runtime_unavailable", "cannot verify active task attempts");
-  }
-  const generations = await nativeProjectScan(tool, runtime.workUnit, projectID, "cannot verify active task attempts");
-  if (generations.some(({ units }) => units.some((unit) => unit.cell_id === taskID && LIVE_UNIT_STATES.has(unit.state)))) {
-    throw new LocalToolError(tool, "conflict", `task ${taskID} has an unrevoked worker attempt`);
-  }
-}
 
 async function runWorktreeCleanup(
   runtime: SwarmxRuntime,
@@ -3351,19 +2532,6 @@ const SUBAGENT_FORBIDDEN_TOOL_NAMES = new Set([
   "swarm_worktree_merge",
 ]);
 
-async function requireCoordinator(
-  runtime: SwarmxRuntime,
-  context: ToolExecuteContextLike,
-  tool: string,
-): Promise<void> {
-  const coordinatorAgents = new Set(["build", "plan", "swarm/swarm-coordinator"]);
-  if (
-    !coordinatorAgents.has(context.agent ?? "") ||
-    (await resolveCallerMode(runtime, context, tool)) !== "primary"
-  ) {
-    throw new LocalToolError(tool, "conflict", "only the canonical swarm coordinator may use this tool");
-  }
-}
 
 /**
  * `swarm_finish` releases the caller's own mission.
