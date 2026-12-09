@@ -32,14 +32,26 @@ const EXPECTED_SIMPLE_HOOKS: Record<string, string> = {
   SessionEnd: "swarm claude session-end",
 };
 
-// Tool-specific hooks with matchers
-const EXPECTED_TOOL_HOOKS: Record<string, { matcher: string; command: string }[]> = {
+// Tool-specific hooks with matchers. Each entry must exist in the config with the
+// exact matcher + command pair. Matchers may be longer than the key (e.g. MCP
+// aliases), so `matcher` here is matched with `includes`.
+const EXPECTED_TOOL_HOOKS: Record<
+  string,
+  { matcher: string; command: string }[]
+> = {
   PreToolUse: [
     { matcher: "Edit|Write", command: "swarm claude pre-edit" },
     { matcher: "swarm_complete", command: "swarm claude pre-complete" },
+    { matcher: "TaskCreate|TaskUpdate", command: "swarm claude track-task" },
   ],
   PostToolUse: [
+    { matcher: "hivemind_find", command: "swarm claude track-tool hivemind_find" },
+    { matcher: "skills_use", command: "swarm claude track-tool skills_use" },
+    { matcher: "swarmmail_init", command: "swarm claude track-tool swarmmail_init" },
+    { matcher: "hivemind_store", command: "swarm claude track-tool hivemind_store" },
     { matcher: "swarm_complete", command: "swarm claude post-complete" },
+    { matcher: "TaskUpdate", command: "swarm claude post-task-update" },
+    { matcher: "skills_create", command: "swarm claude skill-reload" },
   ],
 };
 
@@ -70,17 +82,12 @@ describe("claude-plugin hooks", () => {
     const groups = config.hooks["PreToolUse"];
 
     expect(groups).toBeDefined();
-    expect(groups.length).toBe(2);
 
-    // Edit|Write hook
-    const editHook = groups.find(g => g.matcher === "Edit|Write");
-    expect(editHook).toBeDefined();
-    expect(editHook!.hooks).toEqual([{ type: "command", command: "swarm claude pre-edit" }]);
-
-    // swarm_complete hook
-    const completeHook = groups.find(g => g.matcher === "swarm_complete");
-    expect(completeHook).toBeDefined();
-    expect(completeHook!.hooks).toEqual([{ type: "command", command: "swarm claude pre-complete" }]);
+    for (const { matcher, command } of EXPECTED_TOOL_HOOKS.PreToolUse) {
+      const hook = groups.find(g => g.matcher.includes(matcher));
+      expect(hook).toBeDefined();
+      expect(hook!.hooks).toEqual([{ type: "command", command }]);
+    }
   });
 
   it("wires tool-specific PostToolUse hooks for tracking and completion", () => {
@@ -88,19 +95,11 @@ describe("claude-plugin hooks", () => {
     const groups = config.hooks["PostToolUse"];
 
     expect(groups).toBeDefined();
-    expect(groups.length).toBe(5); // hivemind_find, skills_use, swarmmail_init, hivemind_store, swarm_complete
 
-    // Check tracking hooks exist
-    const trackingTools = ["hivemind_find", "skills_use", "swarmmail_init", "hivemind_store"];
-    for (const tool of trackingTools) {
-      const trackingHook = groups.find(g => g.matcher.includes(tool));
-      expect(trackingHook).toBeDefined();
-      expect(trackingHook!.hooks[0].command).toContain("track-tool");
+    for (const { matcher, command } of EXPECTED_TOOL_HOOKS.PostToolUse) {
+      const hook = groups.find(g => g.matcher.includes(matcher));
+      expect(hook).toBeDefined();
+      expect(hook!.hooks).toEqual([{ type: "command", command }]);
     }
-
-    // Check swarm_complete hook
-    const completeHook = groups.find(g => g.matcher === "swarm_complete");
-    expect(completeHook).toBeDefined();
-    expect(completeHook!.hooks).toEqual([{ type: "command", command: "swarm claude post-complete" }]);
   });
 });
