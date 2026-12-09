@@ -64,9 +64,11 @@ import { emitDecision, emitViolation } from "./session-events";
 import { conflictAdvice, nextActionsForUnit, type NextAction } from "./workunit/next-actions";
 import { derivedCellStatus } from "./workunit/derived-status";
 import { listEffects } from "./workunit/effects";
+import { listCellSpecs } from "./workunit/specs";
 import { hiveFor } from "./hive-access";
 import { asProjectPath } from "./project-path";
 import { handleStartMission, type StartMissionInput } from "./start/mission-tool";
+import { runWaiveDependency } from "./tools/waive";
 import {
   LocalToolError,
   UnsupportedToolError,
@@ -970,6 +972,17 @@ export const LOCAL_SPECS: readonly ToolSpec[] = [
     { cell_id: str("Cell ID to reconcile (defaults to every stuck unit of the mission)") },
   ),
   local(
+    "swarm_waive_dependency",
+    "Coordinator-only: waive a declared dependency that has no DONE unit so the cell may be dispatched. Requires a non-blank reason; set revoke=true to restore the gate. Idempotent.",
+    {
+      cell_id: str("Cell whose dependency is waived"),
+      dependency_id: str("Declared dependency key to waive"),
+      reason: str("Why the dependency is not needed"),
+      revoke: bool("Remove an existing waiver"),
+    },
+    ["cell_id", "dependency_id"],
+  ),
+  local(
     "swarm_amend_completion",
     "Worker-only: amend files_touched on your own pending completion. Excludes untracked files and files without a diff; returns the effective list.",
     {
@@ -1855,6 +1868,11 @@ interface MissionStatusCell {
   readonly unit_state?: WorkUnit["state"];
   readonly effects: readonly { readonly kind: string; readonly state: string; readonly attempt: number }[];
   readonly blocked_by: readonly string[];
+  readonly waived_dependencies?: readonly {
+    readonly dependency_id: string;
+    readonly reason: string;
+    readonly at: number;
+  }[];
   readonly next_actions: readonly NextAction[];
 }
 
@@ -1903,6 +1921,9 @@ async function missionStatusCellView(
   }
   const views: MissionStatusCell[] = [];
   const ordered = [...cells.values()].sort((left, right) => left.id.localeCompare(right.id));
+  const specs = await listCellSpecs(native.db, mission.id);
+  const specByCell = new Map(specs.map((row) => [row.cellId, row]));
+  const keyByCell = new Map(specs.map((row) => [row.cellId, row.specKey]));
   for (const cell of ordered) {
     const unit = latestCellUnit(units, cell.id);
     const effects = unit === undefined ? [] : await listEffects(native.db, unit.id);
@@ -1914,16 +1935,31 @@ async function missionStatusCellView(
         if (target === null || target.status !== "closed") blockedBy.push(dependency.depends_on_id);
       }
     }
+    const spec = specByCell.get(cell.id);
+    const waivedKeys = new Set((spec?.waived ?? []).map((entry) => entry.dependencyId));
+    const unmet = blockedBy.filter((dependencyCellId) => {
+      const key = keyByCell.get(dependencyCellId);
+      return key === undefined || !waivedKeys.has(key);
+    });
     views.push({
       cell_id: cell.id,
       derived_status: derivedCellStatus({
         hiveStatus: unit === undefined ? (cell.status ?? null) : null,
         unit: unit ?? null,
-        blockedBy,
+        blockedBy: unmet,
       }),
       ...(unit === undefined ? {} : { unit_state: unit.state }),
       effects: effects.map((effect) => ({ kind: effect.kind, state: effect.state, attempt: effect.attempt })),
-      blocked_by: blockedBy,
+      blocked_by: unmet,
+      ...(spec === undefined || spec.waived.length === 0
+        ? {}
+        : {
+            waived_dependencies: spec.waived.map((entry) => ({
+              dependency_id: entry.dependencyId,
+              reason: entry.reason,
+              at: entry.at,
+            })),
+          }),
       next_actions: unit === undefined ? [] : nextActionsForUnit(unit, effects),
     });
   }
@@ -2341,6 +2377,8 @@ async function executeLocal(
       return runCancelCompletion(runtime, context, args);
     case "swarm_reconcile":
       return runReconcile(runtime, context, args);
+    case "swarm_waive_dependency":
+      return runWaiveDependency(runtime, context, args);
     case "swarm_amend_completion":
       return runAmendCompletion(runtime, context, args);
     case "swarm_reset":

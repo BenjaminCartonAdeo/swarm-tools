@@ -463,7 +463,9 @@ export type GateReason =
   | "assignment_mismatch"
   | "budget_exhausted"
   | "cell_iterations_exhausted"
-  | "worker_share_exceeded";
+  | "worker_share_exceeded"
+  | "prompt_mismatch"
+  | "dependency_not_done";
 
 /**
  * Refusal raised by `execute.before`.
@@ -476,18 +478,27 @@ export class DispatchGateError extends Error {
   readonly reason: GateReason;
   readonly cellID?: string;
   readonly detail?: string;
+  /** Structured refusal context (never the prompt itself). */
+  readonly details?: Readonly<Record<string, unknown>>;
 
   /**
    * @param reason - machine-readable refusal cause.
    * @param cellID - cell concerned, when the gate is cell-scoped.
    * @param detail - actionable cap/assignment context (never a raw prompt).
+   * @param details - structured refusal context for programmatic handling.
    */
-  constructor(reason: GateReason, cellID?: string, detail?: string) {
+  constructor(
+    reason: GateReason,
+    cellID?: string,
+    detail?: string,
+    details?: Readonly<Record<string, unknown>>,
+  ) {
     super(formatGateMessage(reason, cellID, detail));
     this.name = "DispatchGateError";
     this.reason = reason;
     this.cellID = cellID;
     this.detail = detail;
+    this.details = details;
   }
 }
 
@@ -512,6 +523,10 @@ const GATE_REASON_MESSAGES: Readonly<Record<GateReason, string>> = {
   budget_exhausted: "the mission spawn budget is exhausted",
   cell_iterations_exhausted: "the per-cell iteration budget is exhausted",
   worker_share_exceeded: "the swarm-worker share of spawns would exceed the mission ceiling",
+  prompt_mismatch:
+    "the dispatch prompt does not match the cell's frozen rendered prompt; dispatch it verbatim or as the cell marker in reference mode",
+  dependency_not_done:
+    "a declared dependency has not completed; finish it or record a waiver with swarm_waive_dependency",
 };
 
 function formatGateMessage(reason: GateReason, cellID?: string, detail?: string): string {
