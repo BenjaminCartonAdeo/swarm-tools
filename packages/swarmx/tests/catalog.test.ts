@@ -261,6 +261,7 @@ const LOCAL_TOOL_NAMES = [
   "swarm_amend_completion",
   "swarm_mission_status",
   "swarm_start_mission",
+  "swarm_status",
   "swarm_waive_dependency",
 ] as const;
 

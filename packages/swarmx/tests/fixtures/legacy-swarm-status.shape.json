@@ -1,0 +1,15 @@
+{
+  "top_level_keys": [
+    "epic_id",
+    "total_agents",
+    "running",
+    "completed",
+    "failed",
+    "blocked",
+    "agents",
+    "last_update",
+    "message_count",
+    "progress_percent"
+  ],
+  "subtask_keys": ["bead_id", "agent_name", "status", "files"]
+}

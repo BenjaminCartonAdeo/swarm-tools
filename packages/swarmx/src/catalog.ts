@@ -70,6 +70,7 @@ import { logSwallowed } from "./log";
 import { asProjectPath } from "./project-path";
 import { handleStartMission, type StartMissionInput } from "./start/mission-tool";
 import { runWaiveDependency } from "./tools/waive";
+import { runSwarmStatus, SWARM_STATUS_SPEC } from "./tools/status";
 import {
   LocalToolError,
   UnsupportedToolError,
@@ -480,12 +481,6 @@ const SWARM_SPECS: readonly ToolSpec[] = [
     ["response"],
   ),
   backend(
-    "swarm_status",
-    "Get status of a swarm by epic ID",
-    { epic_id: str("Epic bead ID"), project_key: str("Project key") },
-    ["epic_id", "project_key"],
-  ),
-  backend(
     "swarm_progress",
     "Report progress on a subtask to coordinator. Terminal statuses (completed/failed) are refused: use swarm_complete to submit a completion for review.",
     {
@@ -888,6 +883,7 @@ const HIVEMIND_SPECS: readonly ToolSpec[] = [
  * deduplication must hold whatever the CLI does, so swarmx owns the rendering.
  */
 export const LOCAL_SPECS: readonly ToolSpec[] = [
+  SWARM_STATUS_SPEC,
   local(
     "swarm_roster",
     "List dispatchable agents (mode all/subagent) with descriptions. Source of truth for agent selection — replaces the prose roster in swarmx.md.",
@@ -2363,6 +2359,8 @@ async function executeLocal(
 ): Promise<ToolExecuteResult> {
   const args = asArguments(input);
   switch (spec.name) {
+    case "swarm_status":
+      return runSwarmStatus(runtime, args);
     case "swarm_roster":
       return runRoster(runtime, context);
     case "swarm_resolve_agent":
