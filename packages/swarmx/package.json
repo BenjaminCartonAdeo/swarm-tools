@@ -19,6 +19,7 @@
     "deploy:local": "bun run build && bun run bin/swarmx.ts upgrade --target /home/benjamin/Dev/.opencode",
     "doctrine:gen": "bun run scripts/gen-doctrine.ts",
     "test": "bun test tests/",
+    "test:host": "SWARMX_HOST_TEST=1 bun test tests/real-host.integration.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "peerDependencies": {

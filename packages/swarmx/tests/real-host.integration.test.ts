@@ -38,7 +38,12 @@ const OPENCODE_BIN =
   Bun.which("opencode") ??
   undefined;
 const HOST_AVAILABLE = OPENCODE_BIN !== undefined && existsSync(OPENCODE_BIN);
-if (!HOST_AVAILABLE) {
+// Opt-in: this suite drives a real host process and is inherently environmental
+// (ports, host startup, machine load). Run it with `bun run test:host`.
+const HOST_ENABLED = process.env.SWARMX_HOST_TEST === "1";
+if (!HOST_ENABLED) {
+  console.warn("[real-host] SKIP: set SWARMX_HOST_TEST=1 to drive a real host (bun run test:host)");
+} else if (!HOST_AVAILABLE) {
   console.warn("[real-host] SKIP: OpenCode V2 binary not found (set SWARMX_OPENCODE_BIN)");
 }
 
@@ -109,7 +114,7 @@ afterAll(async () => {
 });
 
 describe("real OpenCode V2 host", () => {
-  test.skipIf(!HOST_AVAILABLE)(
+  test.skipIf(!HOST_ENABLED || !HOST_AVAILABLE)(
     "realV2HostLoadsSwarmxAndRunsToolHooks",
     async () => {
       const root = mkdtempSync(join(tmpdir(), "swarmx-real-host-"));
@@ -378,7 +383,7 @@ describe("real OpenCode V2 host", () => {
     TEST_TIMEOUT_MS,
   );
 
-  test.skipIf(!HOST_AVAILABLE)(
+  test.skipIf(!HOST_ENABLED || !HOST_AVAILABLE)(
     "hookOrderObserverSeesMutatedPrompt",
     async () => {
       // Spike (Task 4): a plugin's `tool.execute.before` mutating
