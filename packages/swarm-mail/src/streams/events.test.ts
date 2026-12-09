@@ -8,7 +8,7 @@
  * - Edge cases and error handling
  * - Persistence to libSQL via Drizzle ORM
  */
-import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import { rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
@@ -1620,165 +1620,219 @@ describe("ValidationCompletedEventSchema", () => {
 // Persistence Verification Tests (libSQL via Drizzle)
 // ============================================================================
 
-import { getDatabasePath } from "./index.js";
 import { appendEvent, readEvents } from "./store-drizzle.js";
-import { closeAndClearAdapterCache } from "./store.js";
-import { createTestDatabasePath, removeTestDatabasePath } from "../test-utils/test-db.js";
+import { createLibSQLAdapter } from "../libsql.js";
+import { createLibSQLStreamsSchema } from "./libsql-schema.js";
+import {
+  GLOBAL_DATABASE_PATH,
+  assertSafeTestDatabasePath,
+  createTestDatabasePath,
+  removeTestDatabasePath,
+} from "../test-utils/test-db.js";
 
 describe("appendEvent persistence to libSQL", () => {
-  let testDbPath: string;
-  let previousDbPath: string | undefined;
+  const projectPath = "/tmp/test-persistence";
 
-  beforeAll(async () => {
-    previousDbPath = process.env.SWARM_DB_PATH;
-    testDbPath = await createTestDatabasePath("swarm-events-test");
-    process.env.SWARM_DB_PATH = testDbPath;
-  });
+  /**
+   * Each test owns its database.
+   *
+   * The previous version shared one file across the whole describe and
+   * mutated `process.env.SWARM_DB_PATH` in `beforeAll`, deleting the file in
+   * `afterEach`. Bun runs tests concurrently, so one test's append leaked into
+   * another test's read (CI `--max-concurrency=20`). An explicit adapter per
+   * test removes the shared state entirely.
+   */
+  async function createTestDb() {
+    const dbPath = await createTestDatabasePath("swarm-events-test");
+    const db = await createLibSQLAdapter({ url: dbPath });
+    await createLibSQLStreamsSchema(db);
 
-  afterEach(async () => {
-    await closeAndClearAdapterCache();
-    await removeTestDatabasePath(testDbPath);
-  });
+    let closed = false;
+    const close = async () => {
+      if (closed) return;
+      closed = true;
+      await db.close();
+    };
 
-  afterAll(async () => {
-    await closeAndClearAdapterCache();
-    await removeTestDatabasePath(testDbPath);
-    await rm(dirname(testDbPath), { recursive: true, force: true });
-    if (previousDbPath === undefined) delete process.env.SWARM_DB_PATH;
-    else process.env.SWARM_DB_PATH = previousDbPath;
-  });
+    const cleanup = async () => {
+      await close();
+      await removeTestDatabasePath(dbPath);
+      await rm(dirname(dbPath), { recursive: true, force: true });
+    };
+
+    return { db, dbPath, close, cleanup };
+  }
 
   it("appendEvent writes to libSQL and persists across calls", async () => {
-    const projectPath = "/tmp/test-persistence";
-    
-    // Create and append an event
-    const event = createEvent("agent_registered", {
-      project_key: "test-project",
-      agent_name: "PersistenceTestAgent",
-      program: "opencode",
-      model: "claude-sonnet-4",
-      task_description: "Testing persistence",
-    });
+    const { db, cleanup } = await createTestDb();
 
-    const appendResult = await appendEvent(event, projectPath);
+    try {
+      // Create and append an event
+      const event = createEvent("agent_registered", {
+        project_key: "test-project",
+        agent_name: "PersistenceTestAgent",
+        program: "opencode",
+        model: "claude-sonnet-4",
+        task_description: "Testing persistence",
+      });
 
-    // Verify return value
-    expect(appendResult.id).toBeDefined();
-    expect(appendResult.sequence).toBeDefined();
-    expect(appendResult.type).toBe("agent_registered");
-    expect(appendResult.agent_name).toBe("PersistenceTestAgent");
+      const appendResult = await appendEvent(event, projectPath, db);
 
-    // Read back from database to verify persistence
-    const readResult = await readEvents(
-      { 
-        projectKey: "test-project",
-        types: ["agent_registered"]
-      },
-      projectPath
-    );
+      // Verify return value
+      expect(appendResult.id).toBeDefined();
+      expect(appendResult.sequence).toBeDefined();
+      expect(appendResult.type).toBe("agent_registered");
+      expect(appendResult.agent_name).toBe("PersistenceTestAgent");
 
-    expect(readResult).toHaveLength(1);
-    expect(readResult[0]?.id).toBe(appendResult.id);
-    expect(readResult[0]?.sequence).toBe(appendResult.sequence);
-    expect(readResult[0]?.agent_name).toBe("PersistenceTestAgent");
+      // Read back from database to verify persistence
+      const readResult = await readEvents(
+        {
+          projectKey: "test-project",
+          types: ["agent_registered"],
+        },
+        projectPath,
+        db,
+      );
+
+      expect(readResult).toHaveLength(1);
+      expect(readResult[0]?.id).toBe(appendResult.id);
+      expect(readResult[0]?.sequence).toBe(appendResult.sequence);
+      expect(readResult[0]?.agent_name).toBe("PersistenceTestAgent");
+    } finally {
+      await cleanup();
+    }
   });
 
   it("verifies database is file-based, not in-memory", async () => {
-    const projectPath = "/tmp/test-persistence";
-    
-    // Append event
-    const event = createEvent("agent_registered", {
-      project_key: "test-project",
-      agent_name: "FilePersistenceAgent",
-      program: "opencode",
-      model: "claude-sonnet-4",
-    });
+    const { db, dbPath, close, cleanup } = await createTestDb();
+    let reader: Awaited<ReturnType<typeof createLibSQLAdapter>> | undefined;
 
-    await appendEvent(event, projectPath);
+    try {
+      // Append event
+      const event = createEvent("agent_registered", {
+        project_key: "test-project",
+        agent_name: "FilePersistenceAgent",
+        program: "opencode",
+        model: "claude-sonnet-4",
+      });
 
-    // Clear adapter cache to force new connection
-    await closeAndClearAdapterCache();
+      await appendEvent(event, projectPath, db);
 
-    // Read from a fresh connection - should still see the event
-    const readResult = await readEvents(
-      { projectKey: "test-project" },
-      projectPath
-    );
+      // Drop the writer connection, keep the file
+      await close();
+      expect(existsSync(dbPath)).toBe(true);
 
-    expect(readResult).toHaveLength(1);
-    expect(readResult[0]?.agent_name).toBe("FilePersistenceAgent");
+      // Read from a fresh connection to the same file - should still see the event
+      reader = await createLibSQLAdapter({ url: dbPath });
+      const readResult = await readEvents(
+        { projectKey: "test-project" },
+        projectPath,
+        reader,
+      );
+
+      expect(readResult).toHaveLength(1);
+      expect(readResult[0]?.agent_name).toBe("FilePersistenceAgent");
+    } finally {
+      await reader?.close();
+      await cleanup();
+    }
   });
 
   it("appendEvent uses Drizzle ORM, not raw SQL", async () => {
-    const projectPath = "/tmp/test-persistence";
-    
-    // The appendEvent function in store-drizzle.ts uses:
-    // db.insert(eventsTable).values(...).returning(...)
-    // This is Drizzle's query builder, not raw SQL
-    
-    const event = createEvent("message_sent", {
-      project_key: "test-project",
-      from_agent: "Agent1",
-      to_agents: ["Agent2"],
-      subject: "Test message",
-      body: "Testing Drizzle ORM",
-      importance: "normal",
-      ack_required: false,
-    });
+    const { db, cleanup } = await createTestDb();
 
-    const result = await appendEvent(event, projectPath);
+    try {
+      // The appendEvent function in store-drizzle.ts uses:
+      // db.insert(eventsTable).values(...).returning(...)
+      // This is Drizzle's query builder, not raw SQL
 
-    // If Drizzle ORM is working, we should get id and sequence back
-    expect(result.id).toBeTypeOf("number");
-    expect(result.sequence).toBeTypeOf("number");
-    
-    // Verify materialized views were updated (Drizzle's updateMaterializedViewsDrizzle)
-    const events = await readEvents({ projectKey: "test-project" }, projectPath);
-    expect(events).toHaveLength(1);
-    expect(events[0]?.type).toBe("message_sent");
+      const event = createEvent("message_sent", {
+        project_key: "test-project",
+        from_agent: "Agent1",
+        to_agents: ["Agent2"],
+        subject: "Test message",
+        body: "Testing Drizzle ORM",
+        importance: "normal",
+        ack_required: false,
+      });
+
+      const result = await appendEvent(event, projectPath, db);
+
+      // If Drizzle ORM is working, we should get id and sequence back
+      expect(result.id).toBeTypeOf("number");
+      expect(result.sequence).toBeTypeOf("number");
+
+      // Verify materialized views were updated (Drizzle's updateMaterializedViewsDrizzle)
+      const events = await readEvents({ projectKey: "test-project" }, projectPath, db);
+      expect(events).toHaveLength(1);
+      expect(events[0]?.type).toBe("message_sent");
+    } finally {
+      await cleanup();
+    }
   });
 
-  it("verifies database path resolves to the isolated test database", async () => {
-    const projectPath = "/tmp/test-persistence";
-    
-    const event = createEvent("agent_registered", {
-      project_key: "test-project",
-      agent_name: "PathTestAgent",
-      program: "opencode",
-      model: "claude-sonnet-4",
-    });
+  it("isolates writes in a safe test database, never the global one", async () => {
+    const { db, dbPath, cleanup } = await createTestDb();
 
-    await appendEvent(event, projectPath);
+    try {
+      // The helper produces a path outside the global database...
+      expect(dbPath).not.toBe(GLOBAL_DATABASE_PATH);
+      expect(dbPath.startsWith(dirname(GLOBAL_DATABASE_PATH))).toBe(false);
 
-    expect(getDatabasePath()).toBe(testDbPath);
-    expect(existsSync(testDbPath)).toBe(true);
+      // ...and refuses the global path outright
+      expect(() => assertSafeTestDatabasePath(GLOBAL_DATABASE_PATH)).toThrow(
+        /Refusing to use the global database in tests/,
+      );
+
+      const event = createEvent("agent_registered", {
+        project_key: "test-project",
+        agent_name: "PathTestAgent",
+        program: "opencode",
+        model: "claude-sonnet-4",
+      });
+
+      // A write through the explicit adapter lands in that isolated file
+      await appendEvent(event, projectPath, db);
+
+      expect(existsSync(dbPath)).toBe(true);
+
+      const events = await readEvents({ projectKey: "test-project" }, projectPath, db);
+      expect(events).toHaveLength(1);
+      expect(events[0]?.agent_name).toBe("PathTestAgent");
+    } finally {
+      await cleanup();
+    }
   });
 
   it("appendEvent increments sequence number", async () => {
-    const projectPath = "/tmp/test-persistence";
-    
-    const event1 = createEvent("agent_registered", {
-      project_key: "test-project",
-      agent_name: "Agent1",
-      program: "opencode",
-      model: "claude-sonnet-4",
-    });
+    const { db, cleanup } = await createTestDb();
 
-    const event2 = createEvent("agent_registered", {
-      project_key: "test-project",
-      agent_name: "Agent2",
-      program: "opencode",
-      model: "claude-sonnet-4",
-    });
+    try {
+      const event1 = createEvent("agent_registered", {
+        project_key: "test-project",
+        agent_name: "Agent1",
+        program: "opencode",
+        model: "claude-sonnet-4",
+      });
 
-    const result1 = await appendEvent(event1, projectPath);
-    const result2 = await appendEvent(event2, projectPath);
+      const event2 = createEvent("agent_registered", {
+        project_key: "test-project",
+        agent_name: "Agent2",
+        program: "opencode",
+        model: "claude-sonnet-4",
+      });
 
-    // Sequence should increment
-    expect(result2.sequence).toBe(result1.sequence + 1);
-    
-    // Both events should be in database
-    const allEvents = await readEvents({ projectKey: "test-project" }, projectPath);
-    expect(allEvents).toHaveLength(2);
+      const result1 = await appendEvent(event1, projectPath, db);
+      const result2 = await appendEvent(event2, projectPath, db);
+
+      // Sequence should increment
+      expect(result2.sequence).toBe(result1.sequence + 1);
+
+      // Both events should be in database
+      const allEvents = await readEvents({ projectKey: "test-project" }, projectPath, db);
+      expect(allEvents).toHaveLength(2);
+    } finally {
+      await cleanup();
+    }
   });
 });
