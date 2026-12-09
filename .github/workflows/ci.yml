@@ -28,7 +28,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.3.13
+          bun-version: 1.3.8
 
       - name: Setup Ollama
         uses: ai-action/setup-ollama@v2
@@ -100,10 +100,11 @@ jobs:
         run: bun turbo typecheck
 
       - name: Run test suites
-        # One process per package (turbo), serialised so suites never share a
-        # global database or HOME. The previous step ran six hand-picked files
-        # because the whole monorepo in a single Bun process was not reproducible.
-        run: bun turbo test --concurrency=1
+        # One process per package (turbo). Two packages run at a time; each suite
+        # is isolated, so this stays deterministic while halving the wall clock.
+        # A bare `bun test` at the root is refused by bunfig's preload: it would
+        # run every package in a single process.
+        run: bun turbo test --concurrency=2
         env:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           RUN_LLM_TESTS: "false"
