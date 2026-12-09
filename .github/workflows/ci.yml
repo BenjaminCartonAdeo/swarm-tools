@@ -110,6 +110,17 @@ jobs:
           RUN_LLM_TESTS: "false"
           OLLAMA_HOST: http://localhost:11434
 
+      - name: Run swarmx integration tests
+        # Subprocess-heavy suites get their own invocation: in one process their
+        # children starve the unit tests and trip per-test timeouts. Bounded:
+        # a stuck child must not eat the job budget.
+        run: cd packages/swarmx && bun run test:integration
+        timeout-minutes: 10
+        env:
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+          RUN_LLM_TESTS: "false"
+          OLLAMA_HOST: http://localhost:11434
+
       - name: Run eval gates
         id: evals
         run: bun run eval:ci
