@@ -1,8 +1,20 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { catalogToolNames } from "../src/catalog";
+import { HOST_TOOLS } from "../src/workunit/next-actions";
 
 const root = join(import.meta.dir, "..");
+
+const known = new Set<string>([...catalogToolNames(), ...HOST_TOOLS]);
+
+function toolNames(source: string): string[] {
+  return [...source.matchAll(/\b(?:swarm|hive)_[a-z][a-z_]*/g)].map((match) => match[0]);
+}
+
+function skill(...parts: string[]): string {
+  return readFileSync(join(root, "assets/skills", ...parts), "utf8");
+}
 
 test("swarm-worker asset grants edit, shell, and swarm_complete", () => {
   const text = readFileSync(join(root, "assets/agents/swarm/swarm-worker.md"), "utf8");
@@ -16,4 +28,27 @@ test("swarm-coordinator asset denies direct implementation tools", () => {
   expect(text).toContain("action: edit");
   expect(text).toContain("effect: deny");
   expect(text).toContain("action: shell");
+});
+
+test("the worker protocol is compressed and keeps the closing contract", () => {
+  const text = skill("swarm-worker-protocol", "SKILL.md");
+  expect(text.split("\n").length).toBeLessThanOrEqual(60);
+  expect(text).toContain("swarm_complete");
+  expect(text).toContain("Ne termine jamais ton tour pendant qu'une commande s'exécute");
+  expect(text).not.toContain("RETRY");
+});
+
+test("every tool named in the coordination skills exists", () => {
+  const sources = [
+    skill("swarm-worker-protocol", "SKILL.md"),
+    skill("swarm-coordination", "SKILL.md"),
+    skill("swarm-jira-import", "SKILL.md"),
+  ];
+  const missing = new Set<string>();
+  for (const source of sources) {
+    for (const name of toolNames(source)) {
+      if (!known.has(name)) missing.add(name);
+    }
+  }
+  expect([...missing]).toEqual([]);
 });

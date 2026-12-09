@@ -11,8 +11,12 @@ metadata:
 
 # Swarm Coordination (OpenCode V2)
 
-Use `/swarmx` as the source of truth for a swarmx mission. This skill summarizes the V2
-dispatch contract and common failure modes; it does not replace the command's full workflow.
+Start a mission with one `swarm_start_mission({raw_args, task, cells})` call: it validates
+cells and budget, resolves agents, freezes worker prompts and returns one `subagent` action
+per ready cell. Confirm with the returned hash, then dispatch exactly the returned
+`next_actions`; `/swarmx` remains the source of truth for the workflow. This skill
+summarizes the V2 dispatch contract and common failure modes; it does not replace the
+command.
 
 ## When to Swarm
 
@@ -120,4 +124,5 @@ identified, stop and ask rather than inventing one or passing an empty list.
 | Repeated polling | Wait for the child result event; escalate if the bounded wait expires |
 
 See `references/strategies.md` and `references/coordinator-patterns.md` for decomposition
-patterns. Use `/swarmx` for budgets, approvals, gate handling, retries, and mission closure.
+patterns. Use `/swarmx` for budgets, approvals, gate handling, retries, and mission closure;
+start and confirm through `swarm_start_mission`, never by rebuilding the sequence by hand.
