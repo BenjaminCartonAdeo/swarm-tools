@@ -96,6 +96,19 @@ export interface DatabaseAdapter {
 	close?(): Promise<void>;
 
  /**
+  * Whether the underlying connection has been closed (optional)
+  *
+  * Used by singleton caches to detect adapters that were closed by a caller
+  * bypassing the cache's own close function. Cached getters (`getSwarmMailLibSQL`,
+  * `getOrCreateAdapter`, `getHiveAdapter`) recreate the adapter when this
+  * returns true instead of handing out a dead client that throws CLIENT_CLOSED.
+  *
+  * Adapters should set this flag in their `close()` path. It must be a cheap
+  * local check — never a database query.
+  */
+	isClosed?(): boolean;
+
+ /**
   * Force a checkpoint to flush WAL to data files (optional)
   *
   * CHECKPOINT command forces write-ahead log (WAL) to be written

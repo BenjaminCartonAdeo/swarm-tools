@@ -128,9 +128,17 @@ export async function getSwarmMailLibSQL(
 ): Promise<SwarmMailAdapter> {
   const key = projectPath || "__global__";
 
-  // Return existing instance if available
-  if (instances.has(key)) {
-    return instances.get(key)!;
+  // Return existing instance if available - but only if its connection is
+  // still open. Tests/callers may close an adapter directly via adapter.close(),
+  // which bypasses closeSwarmMailLibSQL and leaves a dead client in the cache.
+  // Self-heal by dropping the stale instance and recreating it below.
+  const existing = instances.get(key);
+  if (existing) {
+    const existingDb = await existing.getDatabase();
+    if (!existingDb.isClosed?.()) {
+      return existing;
+    }
+    instances.delete(key);
   }
 
   // CRITICAL: Use the shared adapter cache from store.ts to ensure
@@ -217,10 +225,13 @@ export async function closeAllSwarmMailLibSQL(): Promise<void> {
 
   await Promise.all(closePromises);
   instances.clear();
-  
-  // CRITICAL: Also clear from the shared adapter cache in store.ts
-  const { clearAdapterCache } = await import("./streams/store.js");
-  clearAdapterCache();
+
+  // CRITICAL: Also clear the shared adapter cache in store.ts.
+  // The instances share the global DatabaseAdapter; closing them closes that
+  // adapter, and a stale cache entry would hand a dead client to the next
+  // getSwarmMailLibSQL/getHiveAdapter call (CLIENT_CLOSED).
+  const { closeAndClearAdapterCache } = await import("./streams/store.js");
+  await closeAndClearAdapterCache();
 }
 
 /**

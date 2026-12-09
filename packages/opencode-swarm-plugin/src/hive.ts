@@ -512,8 +512,16 @@ registerExitHook();
  * historical beads if the database is empty.
  */
 export async function getHiveAdapter(projectKey: string): Promise<HiveAdapter> {
-  if (adapterCache.has(projectKey)) {
-    return adapterCache.get(projectKey)!;
+  const cached = adapterCache.get(projectKey);
+  if (cached) {
+    // Self-healing: a caller may have closed the underlying database directly
+    // (adapter.close() bypasses clearHiveAdapterCache / closeSwarmMailLibSQL).
+    // Recreate rather than returning an adapter backed by a closed client.
+    const cachedDb = await cached.getDatabase();
+    if (!cachedDb.isClosed?.()) {
+      return cached;
+    }
+    adapterCache.delete(projectKey);
   }
 
   const swarmMail = await getSwarmMailLibSQL(projectKey);

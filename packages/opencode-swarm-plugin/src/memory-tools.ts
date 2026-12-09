@@ -64,6 +64,8 @@ interface ToolContext {
 // ============================================================================
 
 const memoryAdapterCache = new AdapterCache<MemoryAdapter>();
+/** Database backing the cached memory adapter - used for cheap liveness checks. */
+let cachedDb: { isClosed?: () => boolean } | undefined;
 
 /**
  * Get or create memory adapter for the current project
@@ -76,9 +78,18 @@ export async function getMemoryAdapter(
 ): Promise<MemoryAdapter> {
 	const path = projectPath || process.cwd();
 
+	// Self-healing: the shared global database may have been closed by another
+	// test/caller. A cached MemoryAdapter would keep throwing CLIENT_CLOSED, so
+	// drop it and rebuild on the (self-healing) getSwarmMailLibSQL getter.
+	if (cachedDb?.isClosed?.()) {
+		memoryAdapterCache.clear();
+		cachedDb = undefined;
+	}
+
 	return memoryAdapterCache.get(path, async (projectPath) => {
 		const swarmMail = await getSwarmMailLibSQL(projectPath);
 		const dbAdapter = await swarmMail.getDatabase();
+		cachedDb = dbAdapter;
 
 		// createMemoryAdapter now accepts DatabaseAdapter directly and converts internally
 		return await createMemoryAdapter(dbAdapter);
@@ -90,6 +101,7 @@ export async function getMemoryAdapter(
  */
 export function resetMemoryCache(): void {
 	memoryAdapterCache.clear();
+	cachedDb = undefined;
 }
 
 // Re-export createMemoryAdapter for external use
