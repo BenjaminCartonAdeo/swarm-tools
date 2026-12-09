@@ -10,6 +10,7 @@ on:
 jobs:
   swarmx:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: packages/swarmx
@@ -40,6 +41,17 @@ jobs:
 
       - name: Build
         run: bun run build
+
+      - name: Doctor
+        run: |
+          set -euo pipefail
+          target="$(mktemp -d)/.opencode"
+          node dist/bin/swarmx.js install --target "$target"
+          # The plugin bundle keeps @libsql/client external; a real .opencode has it.
+          mkdir -p "$target/node_modules/@libsql/client"
+          printf '{"name":"@libsql/client","version":"0.0.0","main":"index.js"}' > "$target/node_modules/@libsql/client/package.json"
+          printf 'module.exports = {};\n' > "$target/node_modules/@libsql/client/index.js"
+          node dist/bin/swarmx.js doctor --target "$target" --json
 
       - name: Pack
         run: bun pm pack
