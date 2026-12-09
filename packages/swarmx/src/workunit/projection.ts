@@ -21,7 +21,7 @@ function parsePolicy(mission: Mission): MissionBudgetPolicy {
         return parsed;
       }
     } catch {
-      // Older and partially migrated missions use the persisted budget limit below.
+      // Older and partially migrated missions use the persisted budget limit below. swarmx: intentional-swallow fallback budget
     }
   }
   return { total: mission.budget_limit ?? 0, perCellIterations: 0, workerShare: null, version: 1 };

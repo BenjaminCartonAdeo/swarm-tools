@@ -53,6 +53,7 @@ import type { DispatchAgentInfo, DispatchAgentList, SwarmxRuntime, ToolContextLi
 import { getSwarmMailDatabaseAdapter, type DatabaseAdapter } from "swarm-mail";
 import { consumePendingDowngrade, setupWorkUnitRuntime, type WorkUnitRuntime } from "./workunit/ports";
 import { getMission } from "./workunit/mission";
+import { logSwallowed } from "./log";
 import { acquireWorkUnitLock, BUILD_LOCK_STALE_MS, buildLockName, releaseWorkUnitLock } from "./workunit/locks";
 import { listUnits } from "./workunit/mission";
 import { projectMission, selectMissionOrphanCandidates } from "./workunit/projection";
@@ -434,7 +435,10 @@ export function createSwarmxPlugin(overrides: SwarmxPluginOverrides = {}) {
         // Raw storage: the tombstone guard would refuse lifecycle removals.
         await consumePendingDowngrade(db, ctx.storage as unknown as MissionStorageLike, projectID);
       }
-      const skills = await ctx.skill.list().catch(() => undefined);
+      const skills = await ctx.skill.list().catch((error) => {
+        logSwallowed("swarmx:setup:skill-list", error);
+        return undefined;
+      });
       const catalogProtocol = skills?.data.find((skill) => skill.id === "swarm-worker-protocol")?.content;
       // Fall back to the bundled protocol so workers always receive the survival
       // checklist even when the host does not expose the skill via ctx.skill.list().
@@ -565,7 +569,9 @@ export function createSwarmxPlugin(overrides: SwarmxPluginOverrides = {}) {
 
       await ctx.tool.hook("execute.after", async (event) => {
         if (event.tool === "shell") {
-          await releaseShellBuildLock(event.id).catch(() => undefined);
+          await releaseShellBuildLock(event.id).catch((error) =>
+            logSwallowed("swarmx:permission:release-build-lock", error, { call: event.id }),
+          );
         }
         const base = before(event);
         const settled: DispatchAfterEvent =
@@ -592,8 +598,9 @@ export function createSwarmxPlugin(overrides: SwarmxPluginOverrides = {}) {
           const notice = tokenWatchdog.evaluate(event.sessionID, inputTokens);
           if (notice === undefined) return;
           event.system.push({ type: "text", text: notice.text });
-        } catch {
+        } catch (error) {
           // A watchdog must never fail the host request.
+          logSwallowed("swarmx:token-watchdog", error);
         }
       });
 
@@ -635,7 +642,7 @@ export function createSwarmxPlugin(overrides: SwarmxPluginOverrides = {}) {
           if (contribution === undefined) return;
           event.system.push({ type: "text", text: contribution.text });
         } catch {
-          // A compaction hook must never fail the host request.
+          // swarmx: intentional-swallow a compaction hook must never fail the host request, and the projection may contain user data.
         }
       });
     },

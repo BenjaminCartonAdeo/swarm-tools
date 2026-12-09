@@ -6,10 +6,12 @@
  * readable without adding a logging dependency.
  */
 export function logSwallowed(scope: string, error: unknown, data: Record<string, unknown> = {}): void {
+  const name = error instanceof Error ? error.name : typeof error;
   const message = error instanceof Error ? error.message : String(error);
   const line = JSON.stringify({
     level: "warn",
     scope,
+    name,
     message,
     ...data,
     at: new Date().toISOString(),

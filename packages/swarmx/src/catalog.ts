@@ -2504,7 +2504,7 @@ async function resolveProjectRoot(tool: string, runtime: SwarmxRuntime): Promise
   }
   const declared = runtime.projectPath.trim();
   assertProjectKeyShape(tool, declared);
-  const projectRoot = await realpath(declared).catch(() => undefined);
+  const projectRoot = await realpath(declared).catch(() => undefined); // swarmx: intentional-swallow absence is the expected probe result
   if (projectRoot === undefined) return undefined;
   assertProjectKeyShape(tool, projectRoot);
   return projectRoot;
@@ -2583,7 +2583,7 @@ async function resolveCanonicalProjectKey(
     }
   }
 
-  const requestedRoot = await realpath(resolve(projectRoot, requested)).catch(() => undefined);
+  const requestedRoot = await realpath(resolve(projectRoot, requested)).catch(() => undefined); // swarmx: intentional-swallow absence is the expected probe result
   if (requestedRoot === undefined) {
     throw new LocalToolError(tool, "not_found", "project_key must name the active project root");
   }
@@ -2593,7 +2593,7 @@ async function resolveCanonicalProjectKey(
   if (requestedRoot !== projectRoot) {
     const isNestedRepo =
       requestedRoot.startsWith(projectRoot + sep) &&
-      (await stat(resolve(requestedRoot, ".git")).catch(() => undefined)) !== undefined;
+      (await stat(resolve(requestedRoot, ".git")).catch(() => undefined)) !== undefined; // swarmx: intentional-swallow absence is the expected probe result
     if (!isNestedRepo) {
       throw new LocalToolError(tool, "conflict", "project_key must name the active project root");
     }
@@ -2642,7 +2642,7 @@ async function validateProjectFiles(
     try {
       target = await realpath(targetPath);
     } catch (error) {
-      const directoryEntry = await lstat(targetPath).catch(() => undefined);
+      const directoryEntry = await lstat(targetPath).catch(() => undefined); // swarmx: intentional-swallow absence is the expected probe result
       if (directoryEntry !== undefined || !hasNodeErrorCode(error, "ENOENT")) {
         throw new LocalToolError(
           tool,
@@ -2650,7 +2650,7 @@ async function validateProjectFiles(
           "files_touched must not resolve through symlinks or outside the active project",
         );
       }
-      const parent = await realpath(dirname(targetPath)).catch(() => undefined);
+      const parent = await realpath(dirname(targetPath)).catch(() => undefined); // swarmx: intentional-swallow absence is the expected probe result
       if (parent === undefined || (parent !== projectRoot && !isWithinProject(projectRoot, parent))) {
         throw new LocalToolError(tool, "not_found", "files_touched entries must stay inside the active project");
       }
@@ -3289,7 +3289,7 @@ async function prepareConsolidationCell(
   try {
     await runToolForSession(runtime, "hive_start", { id: cellID }, scope.sessionID, 60_000);
   } catch {
-    // Best effort: the coordinator can start the cell before dispatching it.
+    // Best effort: the coordinator can start the cell before dispatching it. swarmx: intentional-swallow optional hive_start
   }
 
   const prompt = renderSubtaskPrompt({
@@ -3636,7 +3636,7 @@ function parseNativeConsolidation(json: string | null): ConsolidationState | und
       return record as unknown as ConsolidationState;
     }
   } catch {
-    // Malformed consolidation is treated as absent.
+    // Malformed consolidation is treated as absent. swarmx: intentional-swallow malformed stored state
   }
   return undefined;
 }

@@ -521,6 +521,6 @@ async function settleAfterWorkUnit(
       workerAgent: unit.worker_agent,
     });
   } catch {
-    // execute.after must never reject; a missing/contended WorkUnit leaves the reservation auditable.
+    // execute.after must never reject; a missing/contended WorkUnit leaves the reservation auditable. swarmx: intentional-swallow after-hook boundary
   }
 }

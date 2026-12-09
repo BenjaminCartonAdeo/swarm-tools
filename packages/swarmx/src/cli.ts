@@ -372,7 +372,7 @@ function execSwarm(
       try {
         child.kill("SIGKILL");
       } catch {
-        // The child already exited; nothing left to kill.
+        // The child already exited; nothing left to kill. swarmx: intentional-swallow child already exited
       }
     }
 
