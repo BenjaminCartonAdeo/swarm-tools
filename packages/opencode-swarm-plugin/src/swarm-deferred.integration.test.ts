@@ -23,7 +23,7 @@ import { swarm_complete } from "./swarm-orchestrate";
 import { getHiveAdapter } from "./hive";
 import { resetToolCache } from "./tool-availability";
 
-describe("swarm_complete DurableDeferred integration", () => {
+describe.serial("swarm_complete DurableDeferred integration", () => {
   let swarmMail: SwarmMailAdapter;
   let hive: HiveAdapter;
   let db: DatabaseAdapter;
