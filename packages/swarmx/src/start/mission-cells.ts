@@ -79,14 +79,11 @@ function buildCell(
   };
 }
 
-/**
- * One seed to one cell or one violation. The defect order is the contract:
- * identity, then dependencies, then kind, then the optional scalar fields.
- */
-export function parseCellSeed(raw: unknown, index: number): { cell: CellSpec } | { violations: Violation[] } {
-  const prefix = `cells[${index}]`;
-  const entry = asRecord(raw);
-  if (entry === null) return { violations: [invalid(`${prefix} must be an object`)] };
+/** Identity fields, checked first: key, then title, then description. */
+function parseCellIdentity(
+  entry: Record<string, unknown>,
+  prefix: string,
+): { key: string; title: string; description: string } | { violations: Violation[] } {
   const key = entry["key"];
   const title = entry["title"];
   const description = entry["description"];
@@ -99,11 +96,15 @@ export function parseCellSeed(raw: unknown, index: number): { cell: CellSpec } |
   if (typeof description !== "string") {
     return { violations: [invalid(`${prefix}.description must be a string`, [key])] };
   }
-  const dependencies = parseDependencies(entry, prefix, key);
-  if ("violations" in dependencies) return dependencies;
-  const kind = parseCellKind(entry, prefix, key);
-  if ("violations" in kind) return kind;
+  return { key, title, description };
+}
 
+/** Optional scalar fields, in the historical order: agent, tier, complexity, verification. */
+function parseCellOptions(
+  entry: Record<string, unknown>,
+  prefix: string,
+  key: string,
+): { agent: unknown; tier: unknown; complexity: unknown; verification: unknown } | { violations: Violation[] } {
   const agent = entry["agent"];
   if (agent !== undefined && (typeof agent !== "string" || agent.trim().length === 0)) {
     return { violations: [invalid(`${prefix}.agent must be a non-empty string when provided`, [key])] };
@@ -120,19 +121,38 @@ export function parseCellSeed(raw: unknown, index: number): { cell: CellSpec } |
   if (verification !== undefined && verification !== "trust-receipt" && verification !== "rerun") {
     return { violations: [invalid(`${prefix}.verification must be trust-receipt or rerun`, [key])] };
   }
+  return { agent, tier, complexity, verification };
+}
+
+/**
+ * One seed to one cell or one violation. The defect order is the contract:
+ * identity, then dependencies, then kind, then the optional scalar fields.
+ */
+export function parseCellSeed(raw: unknown, index: number): { cell: CellSpec } | { violations: Violation[] } {
+  const prefix = `cells[${index}]`;
+  const entry = asRecord(raw);
+  if (entry === null) return { violations: [invalid(`${prefix} must be an object`)] };
+  const identity = parseCellIdentity(entry, prefix);
+  if ("violations" in identity) return identity;
+  const dependencies = parseDependencies(entry, prefix, identity.key);
+  if ("violations" in dependencies) return dependencies;
+  const kind = parseCellKind(entry, prefix, identity.key);
+  if ("violations" in kind) return kind;
+  const options = parseCellOptions(entry, prefix, identity.key);
+  if ("violations" in options) return options;
 
   return {
     cell: buildCell(entry, {
-      key,
-      title,
-      description,
+      key: identity.key,
+      title: identity.title,
+      description: identity.description,
       files: dependencies.files,
       dependsOn: dependencies.dependsOn,
       kind: kind.kind,
-      agent,
-      tier,
-      complexity,
-      verification,
+      agent: options.agent,
+      tier: options.tier,
+      complexity: options.complexity,
+      verification: options.verification,
     }),
   };
 }
