@@ -159,6 +159,15 @@ jobs:
             https://api.repowise.dev/ci/coverage \
             || echo "::warning::Repowise: coverage upload failed; see the message above."
 
+      - name: Run deferred integration tests
+        # The suite needs exclusive access to the adapter cache and SWARM_DB_PATH;
+        # it is skipped in the parallel run and executed alone here.
+        run: cd packages/opencode-swarm-plugin && bun run test:deferred
+        timeout-minutes: 5
+        env:
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+          RUN_LLM_TESTS: "false"
+
       - name: Run eval gates
         id: evals
         run: bun run eval:ci

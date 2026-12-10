@@ -23,7 +23,13 @@ import { swarm_complete } from "./swarm-orchestrate";
 import { getHiveAdapter } from "./hive";
 import { resetToolCache } from "./tool-availability";
 
-describe.serial("swarm_complete DurableDeferred integration", () => {
+// This suite needs exclusive access to the process-global adapter cache and
+// SWARM_DB_PATH. Running it beside 95 other test files removes that exclusivity
+// and makes it flake in CI, so it is opt-in and gets its own CI step:
+// `bun run test:deferred` (SWARMX_DEFERRED_SOLO=1).
+const deferredSolo = process.env.SWARMX_DEFERRED_SOLO === "1";
+
+describe.skipIf(!deferredSolo).serial("swarm_complete DurableDeferred integration", () => {
   let swarmMail: SwarmMailAdapter;
   let hive: HiveAdapter;
   let db: DatabaseAdapter;
