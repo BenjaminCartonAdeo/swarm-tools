@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "bun build bin/mcp-server.ts --outfile bin/mcp-server.js --target node --minify",
+    "prepack": "{ test -f bin/mcp-server.js && ! find . -name node_modules -prune -o -name '*.ts' -newer bin/mcp-server.js -print -quit | grep -q . ; } || bun run build",
     "test": "bun test --timeout 60000",
     "typecheck": "tsc --noEmit",
     "version": "bun run ../opencode-swarm-plugin/scripts/sync-plugin-versions.ts"
