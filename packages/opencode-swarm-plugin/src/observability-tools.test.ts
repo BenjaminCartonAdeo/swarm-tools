@@ -14,22 +14,32 @@ import {
 } from "./observability-tools";
 import type { ToolContext } from "@opencode-ai/plugin";
 import {
-	closeSwarmMailLibSQL,
-	createInMemorySwarmMailLibSQL,
+	closeAllSwarmMailLibSQL,
 	initSwarmAgent,
 	reserveSwarmFiles,
 	sendSwarmMessage,
-	type SwarmMailAdapter,
 } from "swarm-mail";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 describe("observability-tools", () => {
-	let swarmMail: SwarmMailAdapter;
-	const projectPath = "/tmp/test-observability-" + Date.now();
+	let previousDbPath: string | undefined;
+	let testDirectory: string;
+	// The analytics tool filters on `project_key = process.cwd()`; seed that key
+	// so the query matches the same project it reads.
+	const projectPath = process.cwd();
 	const mockContext: ToolContext = { sessionID: "test-session" };
 
 	beforeAll(async () => {
-		// Create in-memory database with test data
-		swarmMail = await createInMemorySwarmMailLibSQL(projectPath);
+		// The tools read the shared adapter; point it at a temp file so the same
+		// database is seeded and queried. The previous in-memory adapter was
+		// never read by the tools, which made the test depend on the developer's
+		// global database.
+		previousDbPath = process.env.SWARM_DB_PATH;
+		testDirectory = mkdtempSync(join(tmpdir(), "swarm-observability-"));
+		process.env.SWARM_DB_PATH = join(testDirectory, "swarm.db");
+		await closeAllSwarmMailLibSQL();
 
 		// Populate with test events using high-level API
 		const agentName = "TestAgent";
@@ -64,7 +74,10 @@ describe("observability-tools", () => {
 	});
 
 	afterAll(async () => {
-		await closeSwarmMailLibSQL(projectPath);
+		await closeAllSwarmMailLibSQL();
+		if (previousDbPath === undefined) delete process.env.SWARM_DB_PATH;
+		else process.env.SWARM_DB_PATH = previousDbPath;
+		rmSync(testDirectory, { recursive: true, force: true });
 	});
 
 	describe("swarm_analytics", () => {
