@@ -122,27 +122,18 @@ async function importedCells(deps: DraftToolDeps, input: StartMissionInput, viol
   }
 }
 
-export async function buildDraft(deps: DraftToolDeps, input: StartMissionInput): Promise<DraftBuild> {
-  const parsed = parseStartFlags(typeof input.raw_args === "string" ? input.raw_args : "");
-  const violations: Violation[] = [];
-  for (const error of parsed.errors) violations.push(invalid(error));
-
-  if (parsed.flags.grill) {
-    return {
-      status: "needs_confirmation",
-      violations: [],
-      warnings: [],
-      summary: "--grill: interview the user one question at a time before drafting",
-      next_actions: [
-        { tool: "question", args: { question: "What outcome tells you this mission succeeded?" }, why: "--grill runs the interview before the draft." },
-        { tool: TOOL, why: "Call again without --grill once the interview is done." },
-      ],
-    };
-  }
-
+/**
+ * Reads the coordinator's inputs into a task and cells, or violations.
+ * Plan import and normalization live here so `buildDraft` stays a sequence.
+ */
+async function collectDraftInputs(
+  deps: DraftToolDeps,
+  input: StartMissionInput,
+  parsed: ReturnType<typeof parseStartFlags>,
+  violations: Violation[],
+): Promise<{ task: string; cells: CellSpec[] }> {
   let task = typeof input.task === "string" ? input.task.trim() : "";
   let rawCells: readonly unknown[] | undefined = input.cells;
-
   if (rawCells === undefined) {
     const imported = await importedCells(deps, input, violations);
     rawCells = imported.rawCells;
@@ -156,21 +147,37 @@ export async function buildDraft(deps: DraftToolDeps, input: StartMissionInput):
     if ("violations" in normalized) violations.push(...normalized.violations);
     else cells = normalized.cells;
   }
-
   if (cells.length === 0 && !violations.some((violation) => violation.code === "plan_import")) {
     violations.push({ code: "no_cells", cells: [], message: "the mission has no cells" });
   }
+  return { task, cells };
+}
 
+interface DraftAssessment {
+  readonly mode: MissionDraft["mode"];
+  readonly agents: Awaited<ReturnType<typeof resolveAgents>>["agents"];
+  readonly unresolved: string[];
+  readonly budget: BudgetPlan;
+  readonly warnings: string[];
+  readonly preflight: PreflightCheck[];
+  readonly blocking: PreflightCheck[];
+}
+
+/** Validation, mode, roster, budget and preflight: everything the refusals need. */
+async function assessDraft(
+  deps: DraftToolDeps,
+  input: StartMissionInput,
+  parsed: ReturnType<typeof parseStartFlags>,
+  cells: CellSpec[],
+  violations: Violation[],
+): Promise<DraftAssessment> {
   violations.push(...validateCellSpecs(cells));
-
   if (input.mode !== undefined && input.mode !== "audit" && input.mode !== "dev") {
     violations.push(invalid("mode must be audit or dev"));
   }
   const mode = deriveMode(input.mode, cells, violations);
-
   const roster = await loadRoster(deps.runtime);
   const { agents, unresolved } = resolveAgents(cells, roster, undefined);
-
   const acceptRisk = parsed.flags.auto ? parsed.flags.acceptRisk : input.accept_risk === true || parsed.flags.acceptRisk;
   const { plan: budget, violations: budgetViolations } = planBudget({
     cells,
@@ -196,38 +203,50 @@ export async function buildDraft(deps: DraftToolDeps, input: StartMissionInput):
   for (const check of preflight) {
     if (!check.ok && check.severity === "warn") warnings.push(`${check.name}: ${check.detail}`);
   }
+  return { mode, agents, unresolved, budget, warnings, preflight, blocking };
+}
 
-  if (blocking.length > 0 || violations.length > 0) {
-    return {
-      status: "invalid",
-      violations,
-      warnings,
-      budget,
-      preflight,
-      summary:
-        blocking.length > 0
-          ? `invalid: ${blocking.map((check) => check.name).join(", ")} blocked the draft; nothing was stored.`
-          : `invalid: ${violations.length} violation(s); nothing was stored.`,
-      next_actions: [],
-    };
-  }
+function invalidRefusal(violations: Violation[], assessed: DraftAssessment): DraftRefusal | null {
+  if (assessed.blocking.length === 0 && violations.length === 0) return null;
+  return {
+    status: "invalid",
+    violations,
+    warnings: assessed.warnings,
+    budget: assessed.budget,
+    preflight: assessed.preflight,
+    summary:
+      assessed.blocking.length > 0
+        ? `invalid: ${assessed.blocking.map((check) => check.name).join(", ")} blocked the draft; nothing was stored.`
+        : `invalid: ${violations.length} violation(s); nothing was stored.`,
+    next_actions: [],
+  };
+}
 
+async function openMissionRefusal(deps: DraftToolDeps, assessed: DraftAssessment): Promise<DraftRefusal | null> {
   const openMission = await getMission(deps.db, deps.project, deps.sessionId);
-  if (openMission !== null && (openMission.state === "OPEN" || openMission.state === "CLOSING")) {
-    return {
-      status: "invalid",
-      violations: [],
-      warnings,
-      budget,
-      preflight,
-      summary: `the session already has an ${openMission.state} mission (${openMission.mission_id}); finish it before starting another.`,
-      next_actions: [
-        { tool: "swarm_mission_status", why: "Inspect the live mission before replacing it." },
-        { tool: "swarm_finish", args: { abandon: true }, why: "Abandon the live mission, then start the new one." },
-      ],
-    };
-  }
+  if (openMission === null || (openMission.state !== "OPEN" && openMission.state !== "CLOSING")) return null;
+  return {
+    status: "invalid",
+    violations: [],
+    warnings: assessed.warnings,
+    budget: assessed.budget,
+    preflight: assessed.preflight,
+    summary: `the session already has an ${openMission.state} mission (${openMission.mission_id}); finish it before starting another.`,
+    next_actions: [
+      { tool: "swarm_mission_status", why: "Inspect the live mission before replacing it." },
+      { tool: "swarm_finish", args: { abandon: true }, why: "Abandon the live mission, then start the new one." },
+    ],
+  };
+}
 
+async function finalizeDraft(
+  deps: DraftToolDeps,
+  input: StartMissionInput,
+  parsed: ReturnType<typeof parseStartFlags>,
+  task: string,
+  cells: CellSpec[],
+  assessed: DraftAssessment,
+): Promise<DraftBuild> {
   const flags: StartFlags = {
     ...parsed.flags,
     ...(parsed.flags.jiraKey === undefined && typeof input.jira_key === "string"
@@ -236,28 +255,28 @@ export async function buildDraft(deps: DraftToolDeps, input: StartMissionInput):
   };
   const draft: MissionDraft = {
     task,
-    mode,
+    mode: assessed.mode,
     flags,
     ...(flags.jiraKey === undefined ? {} : { jiraKey: flags.jiraKey }),
     cells,
-    maxSpawns: budget.maxSpawns,
-    perCellIterations: budget.perCellIterations,
+    maxSpawns: assessed.budget.maxSpawns,
+    perCellIterations: assessed.budget.perCellIterations,
   };
   const hash = missionDraftHash(draft);
   const createdAt = deps.now();
-  const cellView = cells.map((cell) => ({ key: cell.key, agent: agents[cell.key] ?? null, kind: cell.kind }));
+  const cellView = cells.map((cell) => ({ key: cell.key, agent: assessed.agents[cell.key] ?? null, kind: cell.kind }));
 
-  if (unresolved.length > 0) {
+  if (assessed.unresolved.length > 0) {
     await saveDraft(deps.db, { project: deps.project, sessionId: deps.sessionId, hash, draft, createdAt });
     return {
       status: "needs_decisions",
       hash,
       violations: [],
-      warnings,
-      budget,
-      preflight,
+      warnings: assessed.warnings,
+      budget: assessed.budget,
+      preflight: assessed.preflight,
       cells: cellView,
-      summary: `cannot resolve an agent for ${unresolved.join(", ")}; decide each before confirming ${hash}.`,
+      summary: `cannot resolve an agent for ${assessed.unresolved.join(", ")}; decide each before confirming ${hash}.`,
       next_actions: [
         {
           tool: TOOL,
@@ -274,12 +293,38 @@ export async function buildDraft(deps: DraftToolDeps, input: StartMissionInput):
     flags,
     hash,
     createdAt,
-    agents,
+    agents: assessed.agents,
     cells: cellView,
-    warnings,
-    budget,
-    preflight,
+    warnings: assessed.warnings,
+    budget: assessed.budget,
+    preflight: assessed.preflight,
   };
+}
+
+export async function buildDraft(deps: DraftToolDeps, input: StartMissionInput): Promise<DraftBuild> {
+  const parsed = parseStartFlags(typeof input.raw_args === "string" ? input.raw_args : "");
+  const violations: Violation[] = parsed.errors.map((error) => invalid(error));
+
+  if (parsed.flags.grill) {
+    return {
+      status: "needs_confirmation",
+      violations: [],
+      warnings: [],
+      summary: "--grill: interview the user one question at a time before drafting",
+      next_actions: [
+        { tool: "question", args: { question: "What outcome tells you this mission succeeded?" }, why: "--grill runs the interview before the draft." },
+        { tool: TOOL, why: "Call again without --grill once the interview is done." },
+      ],
+    };
+  }
+
+  const { task, cells } = await collectDraftInputs(deps, input, parsed, violations);
+  const assessed = await assessDraft(deps, input, parsed, cells, violations);
+  const refused = invalidRefusal(violations, assessed);
+  if (refused !== null) return refused;
+  const blocked = await openMissionRefusal(deps, assessed);
+  if (blocked !== null) return blocked;
+  return finalizeDraft(deps, input, parsed, task, cells, assessed);
 }
 
 /** Persists a ready draft: `--auto` creates it, anything else asks first. */
