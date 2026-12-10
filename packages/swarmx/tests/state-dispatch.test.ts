@@ -572,7 +572,12 @@ describe("Task 13d3e: split lifecycle state is removed", () => {
   });
 
   test("raw: no lifecycle set/remove outside the migration tombstone and the guarded proxy", () => {
-    const state = source("state.ts");
+    const state = [
+      source("state.ts"),
+      ...["storage.ts", "tombstone.ts", "missions.ts", "attempts.ts", "assignments.ts", "legacy.ts"].map(
+        (file) => source(`state/${file}`),
+      ),
+    ].join("\n");
     expect(state.match(/storage\.(set|remove)\(/g) ?? []).toEqual(["storage.set("]);
     expect(state).toContain("await store.storage.set(legacyTombstoneKey(project, session), value)");
     for (const file of ["dispatch.ts", "index.ts", "catalog.ts"]) {
