@@ -38,6 +38,19 @@ function crash(): never {
   process.exit(CRASH_EXIT_CODE);
 }
 
+/** SQLITE_BUSY is transient when the parent closes its seed adapter: retry, bounded. */
+async function retryBusy<T>(operation: () => Promise<T>, attempts = 40): Promise<T> {
+  for (let index = 0; ; index += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      const busy = String(error).includes("SQLITE_BUSY");
+      if (!busy || index >= attempts) throw error;
+      await Bun.sleep(50);
+    }
+  }
+}
+
 async function main(): Promise<void> {
   const dbPath = requiredEnv("SWARM_DB_PATH");
   const at = requiredEnv("SWARMX_CRASH_AT") as CrashBoundary;
@@ -46,14 +59,14 @@ async function main(): Promise<void> {
   const tokenPath = requiredEnv("SWARMX_TOKEN_PATH");
   const db = await createLibSQLAdapter({ url: `file:${dbPath}` });
 
-  const row = (await db.query("SELECT * FROM swarmx_effects WHERE effect_id = ?", [effectId])).rows[0] as
+  const row = (await retryBusy(() => db.query("SELECT * FROM swarmx_effects WHERE effect_id = ?", [effectId]))).rows[0] as
     | { unit_id: string; kind: string; unit_fence: number; operation_id: string; request_json: string }
     | undefined;
   if (row === undefined) throw new Error(`effect ${effectId} not seeded`);
   if (at === "before_claim") crash();
 
   const expectedUnitState = row.kind === "backend_feedback" ? "RETURNING" : "PUBLISHING";
-  const claim = await claimEffect(db, {
+  const claim = await retryBusy(() => claimEffect(db, {
     effectId,
     unitId: row.unit_id,
     expectedUnitState,
@@ -61,7 +74,7 @@ async function main(): Promise<void> {
     hostInstanceId: requiredEnv("SWARMX_HOST_INSTANCE_ID"),
     hostname: requiredEnv("SWARMX_HOSTNAME"),
     pid: process.pid,
-  });
+  }));
   if (claim === null) throw new Error("claim failed");
   writeFileSync(tokenPath, claim.claimToken);
   if (at === "after_claim") crash();
@@ -76,7 +89,7 @@ async function main(): Promise<void> {
   const result = port(tool, args);
   if (at === "before_result_write") crash();
 
-  await recordEffectResult(db, { effectId, claimToken: claim.claimToken, state: "succeeded", result });
+  await retryBusy(() => recordEffectResult(db, { effectId, claimToken: claim.claimToken, state: "succeeded", result }));
   crash(); // after_result_write: result is durably committed before exit
 }
 

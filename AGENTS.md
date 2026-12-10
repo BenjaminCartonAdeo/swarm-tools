@@ -1,5 +1,7 @@
 # Monorepo Guide: Bun + Turborepo
 
+> **Repowise:** For any question about this codebase, call a Repowise tool first (`get_answer` for how/where/why questions, `search_codebase` for an identifier, `get_context` for callers or a file). The hosted index is per repository: check `setup_status` before trusting an answer.
+
 ## CRITICAL: Plugin Wrapper Must Be Self-Contained
 
 **The plugin wrapper at `~/.config/opencode/plugin/swarm.ts` must have ZERO imports from `opencode-swarm-plugin`.**

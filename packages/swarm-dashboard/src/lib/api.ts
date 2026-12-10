@@ -140,22 +140,6 @@ export async function getCells(baseUrl = "http://localhost:4483"): Promise<Cell[
 }
 
 /**
- * Fetch active swarms
- */
-export async function getActiveSwarms(): Promise<SwarmSummary[]> {
-  // TODO: Query swarm-mail database
-  return [
-    {
-      id: "epic-001",
-      title: "Dashboard Implementation",
-      status: "in_progress",
-      workers: 3,
-      progress: 65,
-    },
-  ];
-}
-
-/**
  * Fetch swarm statistics
  */
 export async function getStats(): Promise<SwarmStats> {
@@ -166,12 +150,4 @@ export async function getStats(): Promise<SwarmStats> {
     completedToday: 5,
     successRate: "94%",
   };
-}
-
-/**
- * Fetch swarm history
- */
-export async function getSwarmHistory(): Promise<SwarmSummary[]> {
-  // TODO: Query swarm-mail database
-  return [];
 }
