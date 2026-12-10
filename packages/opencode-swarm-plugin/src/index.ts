@@ -55,21 +55,19 @@ import { queueTools } from "./queue-tools";
 // import { evalTools } from "./eval-runner";
 import { contributorTools } from "./contributor-tools";
 import {
-  guardrailOutput,
-  DEFAULT_GUARDRAIL_CONFIG,
-  type GuardrailResult,
-} from "./output-guardrails";
-import {
   analyzeTodoWrite,
   shouldAnalyzeTool,
   detectCoordinatorViolation,
   isInCoordinatorContext,
   getCoordinatorContext,
   setCoordinatorContext,
-  clearCoordinatorContext,
 } from "./planning-guardrails";
 import { checkCoordinatorGuard } from "./coordinator-guard";
 import { createCompactionHook } from "./compaction-hook";
+import {
+  runToolExecuteAfter,
+  type AgentMailTracking,
+} from "./plugin/after";
 
 /**
  * OpenCode Swarm Plugin
@@ -155,6 +153,20 @@ const SwarmPlugin: Plugin = async (
       );
     }
   }
+
+  /**
+   * Agent Mail tracking handle for the after hook
+   *
+   * The session state stays in this closure; `./plugin/after` only reads it
+   * through these callbacks so the release path is unchanged.
+   */
+  const agentMailTracking: AgentMailTracking = {
+    getState: () => activeAgentMailState,
+    setState: (state) => {
+      activeAgentMailState = state;
+    },
+    releaseReservations,
+  };
 
   return {
      /**
@@ -283,220 +295,13 @@ const SwarmPlugin: Plugin = async (
      * - Applies output guardrails to prevent context blowout from MCP tools
      * - Auto-releases file reservations after swarm:complete or hive:close
      * - Auto-syncs cells after closing
+     *
+     * The side effects live in `./plugin/after`, split by kind (tracking,
+     * completion/verification, notification/skill). This hook only wires the
+     * Agent Mail session state and the release callback into that chain.
      */
     "tool.execute.after": async (input, output) => {
-      const toolName = input.tool;
-
-      // Apply output guardrails to prevent context blowout
-      // Skip if output is empty or tool is in skip list
-      if (output.output && typeof output.output === "string") {
-        const guardrailResult = guardrailOutput(toolName, output.output);
-        if (guardrailResult.truncated) {
-          output.output = guardrailResult.output;
-        }
-      }
-
-      // Track Agent Mail state for cleanup
-      if (toolName === "agentmail_init" && output.output) {
-        try {
-          const result = JSON.parse(output.output);
-          if (result.agent) {
-            activeAgentMailState = {
-              projectKey: result.project?.human_key || "",
-              agentName: result.agent.name,
-              reservations: [],
-              startedAt: new Date().toISOString(),
-            };
-          }
-        } catch {
-          // Parsing failed - ignore
-        }
-      }
-
-      // Track reservations from output
-      if (
-        toolName === "agentmail_reserve" &&
-        output.output &&
-        activeAgentMailState
-      ) {
-        // Extract reservation count from output if present
-        const match = output.output.match(/Reserved (\d+) path/);
-        if (match) {
-          // Track reservation for cleanup
-          activeAgentMailState.reservations.push(Date.now());
-        }
-      }
-
-      // Auto-release after swarm:complete
-      if (toolName === "swarm_complete" && activeAgentMailState) {
-        await releaseReservations();
-      }
-
-      // Capture epic ID when epic is created (for coordinator context)
-      if (toolName === "hive_create_epic" && output.output) {
-        try {
-          const result = JSON.parse(output.output);
-          if (result.epic?.id) {
-            setCoordinatorContext({
-              isCoordinator: true,
-              epicId: result.epic.id,
-              sessionId: input.sessionID,
-            });
-          }
-        } catch {
-          // Parsing failed - ignore
-        }
-      }
-
-      // Clear coordinator context when epic is closed
-      const sessionId = input.sessionID || "unknown";
-      if (toolName === "hive_close" && output.output && isInCoordinatorContext(sessionId)) {
-        const ctx = getCoordinatorContext(sessionId);
-        try {
-          // Check if the closed cell is the active epic
-          const result = JSON.parse(output.output);
-          if (result.id === ctx.epicId) {
-            clearCoordinatorContext(sessionId);
-          }
-        } catch {
-          // Parsing failed - ignore
-        }
-      }
-
-      // Note: hive_sync should be called explicitly at session end
-      // Auto-sync was removed because bd CLI is deprecated
-      // The hive_sync tool handles flushing to JSONL and git commit/push
-
-      // ===== EVAL CAPTURE WIRING =====
-      // Wire orphaned capture functions to tool execution
-      // Pattern: dynamic import + try-catch + non-fatal (eval capture never blocks tool execution)
-
-      const ctx = getCoordinatorContext();
-      const epicId = ctx.epicId || "unknown";
-
-      // captureResearcherSpawned - Task tool with researcher subagent
-      // Note: In after hook, we only have output - args are not available
-      // We detect researcher tasks by checking the output for researcher-related content
-      if (toolName === "task") {
-        try {
-          const result = output.output ? JSON.parse(output.output) : {};
-          // Check if this was a researcher task by looking at the result
-          if (result.researcher_id || result.research_topic || result.tools_used) {
-            const { captureResearcherSpawned } = await import("./eval-capture.js");
-            await captureResearcherSpawned({
-              session_id: input.sessionID,
-              epic_id: epicId,
-              researcher_id: result.researcher_id || "unknown",
-              research_topic: result.research_topic || "unknown",
-              tools_used: result.tools_used || [],
-            });
-          }
-        } catch (err) {
-          // Non-fatal - eval capture should never block tool execution
-          // Also catches JSON parse errors for non-JSON output
-        }
-      }
-
-      // captureSkillLoaded - skills_use tool
-      // Note: In after hook, we extract skill info from the output
-      if (toolName === "skills_use") {
-        try {
-          const { captureSkillLoaded } = await import("./eval-capture.js");
-          const result = output.output ? JSON.parse(output.output) : {};
-          const skillName = result.skill_name || result.name || "unknown";
-          const context = result.context;
-          await captureSkillLoaded({
-            session_id: input.sessionID,
-            epic_id: epicId,
-            skill_name: skillName,
-            context: context,
-          });
-        } catch (err) {
-          // Non-fatal - eval capture should never block tool execution
-        }
-      }
-
-      // captureInboxChecked - swarmmail_inbox tool
-      if (toolName === "swarmmail_inbox") {
-        try {
-          const { captureInboxChecked } = await import("./eval-capture.js");
-          const result = output.output ? JSON.parse(output.output) : {};
-          await captureInboxChecked({
-            session_id: input.sessionID,
-            epic_id: epicId,
-            message_count: result.message_count || 0,
-            urgent_count: result.urgent_count || 0,
-          });
-        } catch (err) {
-          console.warn("[eval-capture] captureInboxChecked failed:", err);
-        }
-      }
-
-      // captureBlockerResolved + captureBlockerDetected - hive_update tool
-      // Note: In after hook, we extract all info from the output result
-      if (toolName === "hive_update") {
-        try {
-          const result = output.output ? JSON.parse(output.output) : {};
-          const newStatus = result.status;
-          const previousStatus = result.previous_status;
-
-          // captureBlockerResolved - status changed FROM blocked
-          if (previousStatus === "blocked" && newStatus !== "blocked") {
-            const { captureBlockerResolved } = await import("./eval-capture.js");
-            await captureBlockerResolved({
-              session_id: input.sessionID,
-              epic_id: epicId,
-              worker_id: result.worker_id || "unknown",
-              subtask_id: result.id || "unknown",
-              blocker_type: result.blocker_type || "unknown",
-              resolution: result.resolution || "Status changed to " + newStatus,
-            });
-          }
-
-          // captureBlockerDetected - status changed TO blocked
-          if (newStatus === "blocked" && previousStatus !== "blocked") {
-            const { captureBlockerDetected } = await import("./eval-capture.js");
-            await captureBlockerDetected({
-              session_id: input.sessionID,
-              epic_id: epicId,
-              worker_id: result.worker_id || "unknown",
-              subtask_id: result.id || "unknown",
-              blocker_type: result.blocker_type || "unknown",
-              blocker_description: result.blocker_description || result.description || "No description provided",
-            });
-          }
-        } catch (err) {
-          // Non-fatal - eval capture should never block tool execution
-        }
-      }
-
-      // captureScopeChangeDecision - swarmmail_send with "Scope Change" in subject
-      // Note: In after hook, we detect scope change from the output
-      if (toolName === "swarmmail_send") {
-        try {
-          const result = output.output ? JSON.parse(output.output) : {};
-          // Check if this was a scope change message by looking at the result
-          if (result.scope_change || result.original_scope || result.new_scope) {
-            const { captureScopeChangeDecision } = await import("./eval-capture.js");
-            const threadId = result.thread_id || epicId;
-            
-            await captureScopeChangeDecision({
-              session_id: input.sessionID,
-              epic_id: threadId,
-              worker_id: result.worker_id || "unknown",
-              subtask_id: result.subtask_id || "unknown",
-              approved: result.approved ?? false,
-              original_scope: result.original_scope,
-              new_scope: result.new_scope,
-              requested_scope: result.requested_scope,
-              rejection_reason: result.rejection_reason,
-              estimated_time_add: result.estimated_time_add,
-            });
-          }
-        } catch (err) {
-          // Non-fatal - eval capture should never block tool execution
-        }
-      }
+      await runToolExecuteAfter(input, output, agentMailTracking);
     },
 
     /**
