@@ -46,6 +46,7 @@
     "dev": "bun --watch src/index.ts",
     "test": "bun test --timeout 60000",
     "test:coverage": "bun test --timeout 60000 --coverage --coverage-reporter=lcov",
+    "test:deferred": "SWARMX_DEFERRED_SOLO=1 bun test src/swarm-deferred.integration.test.ts --timeout 60000",
     "test:integration": "bun test --timeout 60000 src/*.integration.test.ts",
     "test:all": "bun test --timeout 60000 src/",
     "test:isolated": "bun test ./src/zz-compaction-hook.test.ts && bun test ./src/zz-compaction-observability.integration.test.ts && bun test ./src/zz-eval-runner.test.ts",
