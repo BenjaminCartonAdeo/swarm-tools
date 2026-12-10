@@ -189,29 +189,26 @@ describe("swarm-mail integration (embedded)", () => {
       clearSessionState(ctx.sessionID);
     });
 
-    it("generates unique agent name when not provided", async () => {
-      const ctx1 = createTestContext();
-      const ctx2 = createTestContext();
+    it("generates varying agent names when not provided", async () => {
+      // The generator picks adjective+noun at random and does not dedupe; two
+      // draws can legally collide (~1/500). Assert variability over four
+      // sessions instead of a uniqueness guarantee the code never made.
+      const contexts = [createTestContext(), createTestContext(), createTestContext(), createTestContext()];
 
-      const result1 = await executeTool<{ agent_name: string }>(
-        swarmmail_init,
-        { project_path: TEST_DB_PATH },
-        ctx1,
-      );
+      const names: string[] = [];
+      for (const ctx of contexts) {
+        const result = await executeTool<{ agent_name: string }>(
+          swarmmail_init,
+          { project_path: TEST_DB_PATH },
+          ctx,
+        );
+        names.push(result.agent_name);
+      }
 
-      const result2 = await executeTool<{ agent_name: string }>(
-        swarmmail_init,
-        { project_path: TEST_DB_PATH },
-        ctx2,
-      );
+      for (const name of names) expect(name).toMatch(/^[A-Z][a-z]+[A-Z][a-z]+$/);
+      expect(new Set(names).size).toBeGreaterThanOrEqual(2);
 
-      // Both should have adjective+noun style names
-      expect(result1.agent_name).toMatch(/^[A-Z][a-z]+[A-Z][a-z]+$/);
-      expect(result2.agent_name).toMatch(/^[A-Z][a-z]+[A-Z][a-z]+$/);
-      expect(result1.agent_name).not.toBe(result2.agent_name);
-
-      clearSessionState(ctx1.sessionID);
-      clearSessionState(ctx2.sessionID);
+      for (const ctx of contexts) clearSessionState(ctx.sessionID);
     });
 
     it("uses provided agent name when specified", async () => {
