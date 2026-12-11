@@ -106,7 +106,10 @@ export async function runDecomposition(
 /**
  * Reads the failed attempt's review feedback and renders it for the retry
  * prompt. Absent feedback, a missing WorkUnit runtime or an unknown cell all
- * yield `""`: the retry still runs, without a feedback section.
+ * yield `""`: the retry still runs, without a feedback section. Each empty
+ * branch carries a `swarmx:` comment so a reader can tell "no feedback was
+ * stored" from "the feedback could not be resolved" — silent degradation on
+ * this path is the very bug the section exists to fix.
  */
 async function retryFeedbackSection(
   runtime: SwarmxRuntime,
@@ -115,13 +118,17 @@ async function retryFeedbackSection(
 ): Promise<string> {
   const nativeRuntime = runtime.workUnit;
   const projectID = resolveProjectID(runtime);
+  // swarmx: unresolved scope — no WorkUnit runtime/project, so the feedback was never read.
   if (nativeRuntime === undefined || projectID === undefined) return "";
   const mission = await getMission(nativeRuntime.db, projectID, sessionID);
+  // swarmx: unresolved scope — no mission for this session, so no unit can be located.
   if (mission === null) return "";
   const units = await listUnits(nativeRuntime.db, mission.id);
   const unit = [...units].reverse().find((entry) => entry.cell_id === cellID);
+  // swarmx: unresolved scope — the cell has no recorded work unit, so no feedback exists to carry.
   if (unit === undefined) return "";
   const feedback = readReviewFeedback(unit);
+  // swarmx: resolved scope with no feedback stored — an empty section is the correct prompt.
   return feedback === null ? "" : renderReviewFeedbackSection(feedback);
 }
 
