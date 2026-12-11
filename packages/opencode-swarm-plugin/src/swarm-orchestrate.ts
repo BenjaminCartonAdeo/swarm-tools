@@ -85,6 +85,7 @@ import {
 import { getGitCommitInfo } from "./utils/git-commit-info";
 import { classifyCompletionFailure } from "./orchestrate/completion-failure.js";
 import { resolveCompletionDeferred } from "./orchestrate/completion-deferred.js";
+import { recordCompletionPatterns } from "./orchestrate/completion-patterns.js";
 import { captureCoordinatorEvent, type EvalRecord } from "./eval-capture.js";
 import { formatResearcherPrompt } from "./swarm-prompts";
 import {
@@ -1602,77 +1603,12 @@ This will be recorded as a negative learning signal.`;
       }
 
       // Record pattern observations for anti-pattern auto-deprecation
-      const patternObservations = {
-        extracted_patterns: [] as string[],
-        recorded_count: 0,
-        inversions: [] as any[],
-      };
-      
-      try {
-        const {
-          extractPatternsFromDescription,
-          recordPatternObservation,
-          createPattern,
-          InMemoryPatternStorage,
-        } = await import("./anti-patterns");
-        
-        // Determine epic ID: use parent_id if available, otherwise fall back to extracting from bead_id
-        // The cell was already fetched earlier, so we can reuse it
-        const epicIdForPattern = cell.parent_id || (args.bead_id.includes(".")
-          ? args.bead_id.split(".")[0]
-          : args.bead_id);
-        
-        // Get epic to extract patterns from description
-        const epicCell = await adapter.getCell(args.project_key, epicIdForPattern);
-        if (epicCell?.description) {
-          const patterns = extractPatternsFromDescription(epicCell.description);
-          patternObservations.extracted_patterns = patterns;
-          
-          if (patterns.length > 0) {
-            // Initialize storage (in-memory for now, can integrate with persistent storage later)
-            const patternStorage = new InMemoryPatternStorage();
-            
-            // Record observation for each pattern (success=true since swarm_complete only runs on success)
-            for (const patternContent of patterns) {
-              // Find or create pattern
-              const existingPatterns = await patternStorage.findByContent(patternContent);
-              let pattern = existingPatterns[0];
-              
-              if (!pattern) {
-                // Create new pattern
-                pattern = createPattern(patternContent, ["decomposition", "auto-detected"]);
-                await patternStorage.store(pattern);
-              }
-              
-              // Record successful observation
-              const result = recordPatternObservation(
-                pattern,
-                true, // success=true (swarm_complete only runs on success)
-                args.bead_id,
-              );
-              
-              // Update storage with new counts
-              await patternStorage.store(result.pattern);
-              patternObservations.recorded_count++;
-              
-              // If pattern was inverted, store the anti-pattern
-              if (result.inversion) {
-                await patternStorage.store(result.inversion.inverted);
-                patternObservations.inversions.push({
-                  original: result.inversion.original.content,
-                  inverted: result.inversion.inverted.content,
-                  reason: result.inversion.reason,
-                });
-              }
-            }
-          }
-        }
-      } catch (error) {
-        // Non-fatal - don't block completion if pattern observation fails
-        console.warn(
-          `[swarm_complete] Failed to record pattern observations (non-fatal): ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
+      const patternObservations = await recordCompletionPatterns({
+        projectKey: args.project_key,
+        beadId: args.bead_id,
+        parentId: cell.parent_id,
+        getCell: (projectKey, cellId) => adapter.getCell(projectKey, cellId),
+      });
 
       // Extract epic ID (for message sending)
       const epicId = args.bead_id.includes(".")
