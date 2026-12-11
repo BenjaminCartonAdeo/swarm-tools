@@ -8,8 +8,9 @@
  * - Event count display
  */
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { EventRow } from "./EventRow";
+import { useFilteredEvents, type EventFilter } from "../hooks/useFilteredEvents";
 import type { AgentEvent } from "../lib/types";
 
 interface EventsPaneProps {
@@ -19,26 +20,11 @@ interface EventsPaneProps {
   initialFilter?: AgentEvent["type"] | "all";
 }
 
-type EventFilter = AgentEvent["type"] | "all";
-
 export function EventsPane({ events, initialFilter = "all" }: EventsPaneProps) {
   const [filter, setFilter] = useState<EventFilter>(initialFilter);
 
   // Filter and reverse events (newest first)
-  const filteredEvents = useMemo(() => {
-    const filtered = events.filter((event) => {
-      if (filter === "all") return true;
-      if (filter === event.type) return true;
-      // Category prefix matching
-      if (filter.startsWith("agent_") && event.type.startsWith("agent_")) return true;
-      if (filter.startsWith("task_") && event.type.startsWith("task_")) return true;
-      if (filter.startsWith("message_") && event.type.startsWith("message_")) return true;
-      if (filter.startsWith("file_") && event.type.startsWith("file_")) return true;
-      return false;
-    });
-    // Reverse to show newest first
-    return [...filtered].reverse();
-  }, [events, filter]);
+  const filteredEvents = useFilteredEvents(events, filter);
 
   const eventCount = filteredEvents.length;
 
