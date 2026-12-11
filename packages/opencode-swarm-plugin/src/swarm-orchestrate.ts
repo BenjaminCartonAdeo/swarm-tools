@@ -84,6 +84,7 @@ import {
   getDurableReviewApproval,
 } from "./swarm-review";
 import { getGitCommitInfo } from "./utils/git-commit-info";
+import { classifyCompletionFailure } from "./orchestrate/completion-failure.js";
 import { captureCoordinatorEvent, type EvalRecord } from "./eval-capture.js";
 import { formatResearcherPrompt } from "./swarm-prompts";
 import {
@@ -1893,32 +1894,7 @@ Files touched: ${args.files_touched?.join(", ") || "none recorded"}`,
       const errorStack = error instanceof Error ? error.stack : undefined;
 
       // Determine which step failed
-      let failedStep = "unknown";
-      if (errorMessage.includes("verification")) {
-        failedStep = "Verification Gate (typecheck/tests)";
-      } else if (errorMessage.includes("evaluation")) {
-        failedStep = "Self-evaluation parsing";
-      } else if (
-        errorMessage.includes("bead") ||
-        errorMessage.includes("close")
-      ) {
-        failedStep = "Bead close";
-      } else if (
-        errorMessage.includes("memory") ||
-        errorMessage.includes("semantic")
-      ) {
-        failedStep = "Memory storage (non-fatal)";
-      } else if (
-        errorMessage.includes("reservation") ||
-        errorMessage.includes("release")
-      ) {
-        failedStep = "File reservation release";
-      } else if (
-        errorMessage.includes("message") ||
-        errorMessage.includes("mail")
-      ) {
-        failedStep = "Swarm mail notification";
-      }
+      const failedStep = classifyCompletionFailure(errorMessage);
 
       // Build error notification body
       const errorBody = [
