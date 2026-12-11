@@ -15,7 +15,10 @@ import { createInMemorySwarmMailLibSQL, type DatabaseAdapter } from "swarm-mail"
 import { hiveFor } from "../src/hive-access";
 import { asProjectPath } from "../src/project-path";
 import { createMissionFromDraft, missionDraftHash, type MissionDraft } from "../src/start/create";
-import type { SwarmxRuntime } from "../src/types";
+import { confirmDraft } from "../src/start/mission-confirm";
+import type { MissionToolDeps } from "../src/start/mission-create";
+import { LocalToolError, type SwarmxRuntime } from "../src/types";
+import { saveDraft } from "../src/workunit/drafts";
 import { getMissionByPk } from "../src/workunit/mission";
 import { setupWorkUnitRuntime } from "../src/workunit/ports";
 import { listCellSpecs } from "../src/workunit/specs";
@@ -239,5 +242,98 @@ describe("createMissionFromDraft", () => {
       [mission!.id],
     );
     expect(assignments.rows).toHaveLength(3);
+  });
+});
+
+describe("confirmDraft mission conflict guard", () => {
+  // The roster is empty in this rig, so the confirm path resolves the two
+  // agent-less cells through explicit decisions.
+  const DECISIONS = {
+    ui: { agent: "worker-ui", reason: "ui work" },
+    docs: { agent: "worker-docs", reason: "docs work" },
+  } as const;
+
+  function deps(db: DatabaseAdapter, runtime: SwarmxRuntime): MissionToolDeps {
+    return { runtime, db, project: PROJECT, sessionId: SESSION, projectPath: PROJECT_PATH, referenceMode: true };
+  }
+
+  async function draftHashOf(db: DatabaseAdapter, parsed: MissionDraft): Promise<string> {
+    const hash = missionDraftHash(parsed);
+    await saveDraft(db, { project: PROJECT, sessionId: SESSION, hash, draft: parsed, createdAt: 1 });
+    return hash;
+  }
+
+  async function openMissions(db: DatabaseAdapter) {
+    const result = await db.query<{ mission_id: string; epic_id: string | null }>(
+      "SELECT mission_id, epic_id FROM swarmx_missions WHERE project = ? AND session_id = ? AND state IN ('OPEN', 'CLOSING')",
+      [PROJECT, SESSION],
+    );
+    return result.rows;
+  }
+
+  test("starting a second mission while one is open is refused", async () => {
+    const { db, runtime } = await seedRuntime();
+    const first = await createMissionFromDraft(runtime, {
+      project: PROJECT,
+      sessionId: SESSION,
+      projectPath: PROJECT_PATH,
+      draft: draft(),
+      agents: AGENTS,
+    });
+    const secondHash = await draftHashOf(db, draft({ task: "A different plan" }));
+
+    const failure = await confirmDraft(deps(db, runtime), { confirm: secondHash, decisions: DECISIONS }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(LocalToolError);
+    const conflict = failure as LocalToolError;
+    expect(conflict.code).toBe("conflict");
+    expect(conflict.message).toContain(first.missionId);
+    expect(conflict.message).toContain("swarm_finish");
+    expect(await openMissions(db)).toHaveLength(1);
+  });
+
+  test("confirming the same draft again stays idempotent", async () => {
+    const { db, runtime } = await seedRuntime();
+    const parsed = draft();
+    const first = await createMissionFromDraft(runtime, {
+      project: PROJECT,
+      sessionId: SESSION,
+      projectPath: PROJECT_PATH,
+      draft: parsed,
+      agents: AGENTS,
+    });
+    const hash = await draftHashOf(db, parsed);
+
+    const confirmed = await confirmDraft(deps(db, runtime), { confirm: hash, decisions: DECISIONS });
+
+    expect(confirmed?.status).toBe("created");
+    expect(confirmed?.mission?.mission_id).toBe(first.missionId);
+    expect(await openMissions(db)).toHaveLength(1);
+  });
+
+  test("after abandoning a mission a different draft starts and leaves one open row", async () => {
+    const { db, runtime } = await seedRuntime();
+    const first = await createMissionFromDraft(runtime, {
+      project: PROJECT,
+      sessionId: SESSION,
+      projectPath: PROJECT_PATH,
+      draft: draft(),
+      agents: AGENTS,
+    });
+    await db.query("UPDATE swarmx_missions SET state = 'ABANDONED' WHERE id = ?", [
+      `mission:${PROJECT}:${SESSION}:${first.missionId}`,
+    ]);
+    const secondHash = await draftHashOf(db, draft({ task: "A different plan" }));
+
+    const confirmed = await confirmDraft(deps(db, runtime), { confirm: secondHash, decisions: DECISIONS });
+
+    expect(confirmed?.status).toBe("created");
+    expect(confirmed?.mission?.epic_id).not.toBe(first.epicId);
+    const open = await openMissions(db);
+    expect(open).toHaveLength(1);
+    expect(open[0]?.epic_id).toBe(confirmed?.mission?.epic_id ?? "");
   });
 });

@@ -7,9 +7,10 @@
  */
 import { loadDraft } from "../workunit/drafts.js";
 import { getMission } from "../workunit/mission.js";
-import type { MissionDraft } from "./create.js";
+import { missionDraftHash, type MissionDraft } from "./create.js";
 import {
   TOOL,
+  assertNoOtherActiveMission,
   createFromDraft,
   createdFromExisting,
   emptyOutput,
@@ -90,6 +91,7 @@ export async function confirmDraft(deps: MissionToolDeps, input: StartMissionInp
       ],
     };
   }
+  await assertNoOtherActiveMission(deps.db, deps.project, deps.sessionId, `swarmx-${missionDraftHash(draft)}`);
   return createFromDraft(
     deps.runtime,
     deps.projectPath,
