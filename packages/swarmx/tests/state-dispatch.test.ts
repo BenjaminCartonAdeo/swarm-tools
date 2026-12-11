@@ -398,7 +398,7 @@ describe("WorkUnit actor-checked mission commands", () => {
     const r = await rig();
     const unit = await submitted(r);
     await expect(r.commands.review(owner, { projectPath: "/proj/p", unitId: unit.id, status: "approved", summary: "done" })).rejects.toThrow(ReviewReceiptRequiredError);
-    await expect(r.commands.review(owner, { projectPath: "/proj/p", unitId: unit.id, status: "unverifiable", summary: "done" })).rejects.toThrow(ReviewReceiptRequiredError);
+    await expect(r.commands.review(owner, { projectPath: "/proj/p", unitId: unit.id, status: "unverifiable", verdict: "approved", summary: "done" })).rejects.toThrow(ReviewReceiptRequiredError);
     await expect(r.commands.review({ kind: "coordinator", sessionId: "other" }, { projectPath: "/proj/p", unitId: unit.id, status: "approved", summary: "done", receipt: { filesTouched: [] } })).rejects.toThrow(MissionActorError);
     expect((await getWorkUnit(r.db, unit.id))?.state).toBe("SUBMITTED");
     const result = await r.commands.review(owner, { projectPath: "/proj/p", unitId: unit.id, status: "approved", summary: "done", receipt: { filesTouched: ["src/a.ts"], passed: true } });
@@ -424,9 +424,18 @@ describe("WorkUnit actor-checked mission commands", () => {
   test("review unverifiable approves doc-only and empty-file work with an explicit verdict", async () => {
     const r = await rig();
     const docs = await submitted(r, "c-doc", { filesTouched: ["README.md", "docs/guide.txt", "assets/logo.svg"] });
-    expect((await r.commands.review(owner, { projectPath: "/proj/p", unitId: docs.id, status: "unverifiable", verdict: "approved", summary: "done" })).unit).toMatchObject({ state: "DONE", review_verdict: "unverifiable", verification_receipt_json: null });
+    expect((await r.commands.review(owner, { projectPath: "/proj/p", unitId: docs.id, status: "unverifiable", verdict: "approved", summary: "done" })).unit).toMatchObject({ state: "DONE", review_verdict: "approved", verification_receipt_json: null });
     const empty = await submitted(r, "c-empty", { filesTouched: [] });
     expect((await r.commands.review(owner, { projectPath: "/proj/p", unitId: empty.id, status: "unverifiable", verdict: "approved", summary: "done" })).unit.state).toBe("DONE");
+  });
+
+  test("review unverifiable without a verdict requests changes with feedback", async () => {
+    const r = await rig();
+    const docs = await submitted(r, "c-doc", { filesTouched: ["README.md", "docs/guide.txt"] });
+    const result = await r.commands.review(owner, { projectPath: "/proj/p", unitId: docs.id, status: "unverifiable", summary: "done" });
+    expect(result.unit).toMatchObject({ state: "CHANGES_REQUESTED", review_verdict: "needs_changes" });
+    expect(result.unit.review_feedback_json).not.toBeNull();
+    expect(result.effects).toEqual([expect.objectContaining({ kind: "backend_feedback", state: "succeeded" })]);
   });
 
   test("review needs_changes revokes the worker, drains feedback at reviewFence + 1, then CHANGES_REQUESTED", async () => {

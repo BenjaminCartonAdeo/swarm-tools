@@ -101,7 +101,6 @@ export async function executeNativeReviewFeedback(
     throw new LocalToolError(tool, "conflict", "a completion verification receipt is required before review approval");
   }
   const unverifiable = approval && verification === undefined;
-  const reviewStatus = unverifiable ? "unverifiable" : verdict;
   const workerSessionID = unit.worker_session ?? undefined;
   scope.runtime.createEffectPorts({
     runTool: (name, toolArgs) =>
@@ -113,7 +112,7 @@ export async function executeNativeReviewFeedback(
   try {
     result = await scope.runtime.commands.review({ kind: "coordinator", sessionId: scope.sessionID }, {
       unitId: unit.id,
-      status: reviewStatus,
+      status: verdict,
       verdict,
       ...(approval && verification !== undefined
         ? { receipt: { verification, diff_hash: diffHash, files_touched: files } }
@@ -135,13 +134,13 @@ export async function executeNativeReviewFeedback(
   const effect = result.effects.find((candidate) =>
     candidate.kind === (approval ? "backend_complete" : "backend_feedback"));
   const approvalWarning = unverifiable
-    ? "Verification receipt unavailable; approved as unverifiable (documentation/assets only)."
+    ? "Verification receipt unavailable; approved without a verification receipt (documentation/assets only)."
     : undefined;
   emitDecision(runtime.sessionEvents, {
     sessionID: scope.sessionID,
     epicID: evidence.epicID,
     decisionType: decisionTypeFor(verdict),
-    payload: { task_id: taskID, status: reviewStatus, verdict, unverifiable, diff_hash: diffHash },
+    payload: { task_id: taskID, status: verdict, verdict, unverifiable, diff_hash: diffHash },
   });
   let consolidation: ConsolidationState | undefined;
   let consolidationError: string | undefined;
@@ -176,7 +175,7 @@ export async function executeNativeReviewFeedback(
             approval_evidence: {
               diff_hash: diffHash,
               ...(verification === undefined ? {} : { verification }),
-              status: reviewStatus,
+              status: verdict,
               ...(approvalWarning === undefined ? {} : { warning: approvalWarning }),
             },
           }
@@ -191,11 +190,11 @@ export async function executeNativeReviewFeedback(
             },
           }),
       ...(consolidationError === undefined ? {} : { consolidation_error: consolidationError }),
-      ...(unverifiable ? { status: "unverifiable", warning: approvalWarning } : {}),
+      ...(unverifiable ? { warning: approvalWarning } : {}),
     },
     content: approval
       ? result.unit.state === "DONE"
-        ? `Cell ${taskID} approved and finalized.${unverifiable ? " Warning: verification receipt unavailable; marked unverifiable." : ""}`
+        ? `Cell ${taskID} approved and finalized.${unverifiable ? " Warning: verification receipt unavailable." : ""}`
         : `Cell ${taskID} approved; completion effect is ${effect?.state ?? "pending"}.`
       : `Review feedback recorded for ${taskID}.`,
   };
