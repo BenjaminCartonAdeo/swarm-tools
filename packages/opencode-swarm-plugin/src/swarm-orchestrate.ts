@@ -81,7 +81,7 @@ import {
   getDurableReviewApproval,
 } from "./swarm-review";
 import { getGitCommitInfo } from "./utils/git-commit-info";
-import { classifyCompletionFailure } from "./orchestrate/completion-failure.js";
+import { handleCompletionFailure } from "./orchestrate/completion-errors.js";
 import { resolveCompletionDeferred } from "./orchestrate/completion-deferred.js";
 import { recordCompletionPatterns } from "./orchestrate/completion-patterns.js";
 import { evaluateCompletionGates } from "./orchestrate/completion-gates.js";
@@ -1507,118 +1507,19 @@ Continuing with completion, but this should be fixed for future subtasks.`;
 
       return JSON.stringify(response, null, 2);
     } catch (error) {
-      // CRITICAL: Notify coordinator of failure via swarm mail
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      const errorStack = error instanceof Error ? error.stack : undefined;
-
-      // Determine which step failed
-      const failedStep = classifyCompletionFailure(errorMessage);
-
-      // Build error notification body
-      const errorBody = [
-        `## ⚠️ SWARM_COMPLETE FAILED`,
-        "",
-        `**Bead**: ${args.bead_id}`,
-        `**Agent**: ${args.agent_name}`,
-        `**Failed Step**: ${failedStep}`,
-        "",
-        `### Error Message`,
-        "```",
-        errorMessage,
-        "```",
-        "",
-        errorStack
-          ? `### Stack Trace\n\`\`\`\n${errorStack.slice(0, 1000)}\n\`\`\`\n`
-          : "",
-         `### Context`,
-        `- **Summary**: ${args.summary}`,
-        `- **Files touched**: ${args.files_touched?.length ? args.files_touched.join(", ") : "none"}`,
-        `- **Skip verification**: ${args.skip_verification ?? false}`,
-        "",
-        `### Recovery Actions`,
-        "1. Check error message for specific issue",
-        "2. Review failed step (typecheck, tests, cell close, etc.)",
-        "3. Fix underlying issue or use skip flags if appropriate",
-        "4. Retry swarm_complete after fixing",
-      ]
-        .filter(Boolean)
-        .join("\n");
-
-      // Send urgent notification to coordinator
-      let notificationSent = false;
-      try {
-        await sendSwarmMessage({
-          projectPath: args.project_key,
-          fromAgent: args.agent_name,
-          toAgents: [], // Thread broadcast to coordinator
-          subject: `FAILED: swarm_complete for ${args.bead_id}`,
-          body: errorBody,
-          threadId: epicId,
-          importance: "urgent",
-        });
-        notificationSent = true;
-      } catch (mailError) {
-        // Even swarm mail failed - log to console as last resort
-        console.error(
-          `[swarm_complete] CRITICAL: Failed to notify coordinator of failure for ${args.bead_id}:`,
-          mailError,
-        );
-        console.error(`[swarm_complete] Original error:`, error);
-      }
-
-      // Capture subtask failure outcome
-      try {
-        const durationMs = args.start_time ? Date.now() - args.start_time : 0;
-        captureCoordinatorEvent({
-          session_id: _ctx.sessionID || "unknown",
-          epic_id: epicId,
-          timestamp: new Date().toISOString(),
-          event_type: "OUTCOME",
-          outcome_type: "subtask_failed",
-          payload: {
-            bead_id: args.bead_id,
-            duration_ms: durationMs,
-            failed_step: failedStep,
-            error_message: errorMessage.slice(0, 500),
-          },
-        });
-      } catch (captureError) {
-        // Non-fatal - don't block error return if capture fails
-        console.warn("[swarm_complete] Failed to capture subtask_failed:", captureError);
-      }
-
-      // Return structured error instead of throwing
-      // This ensures the agent sees the actual error message
       return JSON.stringify(
-        {
-          success: false,
-          error: `swarm_complete failed: ${errorMessage}`,
-          failed_step: failedStep,
-          bead_id: args.bead_id,
-          agent_name: args.agent_name,
-          coordinator_notified: notificationSent,
-          stack_trace: errorStack?.slice(0, 500),
-          hint: "Check the error message above. Common issues: bead not found, session not initialized.",
-           context: {
-            summary: args.summary,
-            files_touched: args.files_touched || [],
-            skip_verification: args.skip_verification ?? false,
-          },
-          recovery: {
-            steps: [
-              "1. Check the error message above for specific issue",
-              `2. Review failed step: ${failedStep}`,
-              "3. Fix underlying issue or use skip flags if appropriate",
-              "4. Retry swarm_complete after fixing",
-            ],
-            common_fixes: {
-              "Verification Gate": "Use skip_verification=true to bypass (not recommended)",
-              "Cell close": "Check cell status with hive_query(), may need hive_update() first",
-              "Self-evaluation": "Check evaluation JSON format matches EvaluationSchema",
-            },
-          },
-        },
+        await handleCompletionFailure({
+          error,
+          projectKey: args.project_key,
+          beadId: args.bead_id,
+          agentName: args.agent_name,
+          summary: args.summary,
+          filesTouched: args.files_touched,
+          skipVerification: args.skip_verification,
+          epicId,
+          startTime: args.start_time,
+          sessionId: _ctx?.sessionID,
+        }),
         null,
         2,
       );
