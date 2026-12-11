@@ -41,6 +41,11 @@ export interface AttributeCommitInput {
   branch?: string;
   /** Repository directory used to look up an explicit foreign SHA's message. */
   cwd?: string;
+  /**
+   * Resolves a foreign commit's subject line. Defaults to a git lookup;
+   * tests and offline callers can inject a deterministic implementation.
+   */
+  lookupMessage?: (sha: string, cwd?: string) => string;
 }
 
 const SHA_PATTERN = /^[0-9a-f]{4,64}$/i;
@@ -83,9 +88,10 @@ export function attributeCommit(
     if (input.head && input.head.sha === explicit) {
       return input.head;
     }
+    const lookup = input.lookupMessage ?? lookupCommitMessage;
     return {
       sha: explicit,
-      message: lookupCommitMessage(explicit, input.cwd),
+      message: lookup(explicit, input.cwd),
       branch: input.branch?.trim() ?? "",
       committedAt: 0,
     };

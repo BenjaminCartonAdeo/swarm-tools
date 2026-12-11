@@ -6,7 +6,6 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { execSync } from "node:child_process";
 import {
   attributeCommit,
   getGitCommitInfo,
@@ -112,29 +111,40 @@ describe("attributeCommit", () => {
   });
 
   test("an explicit foreign SHA keeps its own message and never HEAD's branch", () => {
-    const repoRoot = import.meta.dir + "/../../../..";
-    const sha = execSync("git rev-parse HEAD~1", {
-      cwd: repoRoot,
-      encoding: "utf-8",
-    }).trim();
-    const subject = execSync(`git log -1 --format=%s ${sha}`, {
-      cwd: repoRoot,
-      encoding: "utf-8",
-    }).trim();
+    const seen: Array<{ sha: string; cwd?: string }> = [];
 
     const attributed = attributeCommit({
-      explicit: sha,
+      explicit: "abc123",
       head,
       startTime: 2_000,
-      cwd: repoRoot,
+      cwd: "/repo/project",
+      lookupMessage: (sha, cwd) => {
+        seen.push({ sha, cwd });
+        return "feat: foreign subject";
+      },
     });
 
-    expect(attributed?.sha).toBe(sha);
-    expect(attributed?.message).toBe(subject);
-    expect(attributed?.message.length).toBeGreaterThan(0);
+    // The lookup receives the explicit SHA and the caller's cwd.
+    expect(seen).toEqual([{ sha: "abc123", cwd: "/repo/project" }]);
+    expect(attributed?.sha).toBe("abc123");
+    expect(attributed?.message).toBe("feat: foreign subject");
     // HEAD's branch ("main") must never be attributed to a foreign commit.
     expect(attributed?.branch).toBe("");
     expect(attributed?.committedAt).toBe(0);
+  });
+
+  test("an unresolvable foreign SHA message stays empty and never inherits HEAD's branch", () => {
+    const attributed = attributeCommit({
+      explicit: "abc123",
+      head,
+      startTime: 2_000,
+      lookupMessage: () => "",
+    });
+
+    expect(attributed?.sha).toBe("abc123");
+    expect(attributed?.message).toBe("");
+    expect(attributed?.branch).toBe("");
+    expect(attributed?.branch).not.toBe(head.branch);
   });
 
   test("an explicitly supplied branch is kept for a foreign SHA", () => {

@@ -1000,6 +1000,7 @@ export const swarm_complete = tool({
       explicit: args.commit_sha,
       head: headCommit,
       startTime: args.start_time,
+      cwd: args.project_key,
     });
     const commitSha = attributedCommit?.sha;
     const commitMessage = args.commit_message || attributedCommit?.message;
