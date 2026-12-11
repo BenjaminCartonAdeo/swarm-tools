@@ -10,6 +10,6 @@
     "outDir": "dist",
     "rootDir": "."
   },
-  "include": ["*.ts", "bin/*.ts", "hooks/*.ts"],
+  "include": ["*.ts", "bin/*.ts", "hooks/*.ts", "src/**/*.ts"],
   "exclude": ["node_modules", "dist", "**/*.test.ts"]
 }
