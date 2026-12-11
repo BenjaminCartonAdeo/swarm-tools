@@ -11,7 +11,7 @@ import {
 import { derivedCellStatus } from "../workunit/derived-status";
 import { listEffects } from "../workunit/effects";
 import { listUnits } from "../workunit/mission";
-import { nextActionsForUnit, type NextAction } from "../workunit/next-actions";
+import { nextActionsForUnit, withFirstIssue, type NextAction } from "../workunit/next-actions";
 import { projectMission } from "../workunit/projection";
 import { firstIssueText, readReviewFeedback } from "../workunit/review-feedback";
 import type { Mission, WorkUnit } from "../workunit/schema";
@@ -149,7 +149,7 @@ async function missionStatusCellView(
       nextActions.push({
         tool: "swarm_spawn_retry",
         args: { cell_id: view.cell_id },
-        why: `Cell ${view.cell_id} was sent back; dispatch another attempt.${firstIssue === undefined ? "" : ` First issue: ${firstIssue}`}`,
+        why: withFirstIssue(`Cell ${view.cell_id} was sent back; dispatch another attempt.`, firstIssue),
       });
     }
   }

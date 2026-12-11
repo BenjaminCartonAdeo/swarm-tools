@@ -22,18 +22,6 @@ async function countLiveUnits(db: DatabaseAdapter, missionId: string): Promise<n
   return isRecord(row) ? Number(row.n ?? 0) : 0;
 }
 
-/** Parses a stored `meta_json` object, tolerating null and malformed payloads. */
-function parseMissionMeta(json: string | null | undefined): Record<string, unknown> {
-  if (json == null) return {};
-  try {
-    const parsed: unknown = JSON.parse(json);
-    return isRecord(parsed) ? { ...parsed } : {};
-  } catch {
-    // swarmx: intentional-swallow malformed stored state
-    return {};
-  }
-}
-
 /**
  * `meta_json` payload for a close that carries a reason:
  * `{ cancel: { reason, actor, at } }` for cancel/abandon and
@@ -46,9 +34,18 @@ async function cancelMetaJson(
 ): Promise<string | null> {
   if (input.intent === "finish" && (input.reason === undefined || input.reason.length === 0)) return null;
   const current = await getMissionByPk(db, input.missionPk);
+  let meta: Record<string, unknown> = {};
+  if (current?.meta_json != null) {
+    try {
+      const parsed: unknown = JSON.parse(current.meta_json);
+      if (isRecord(parsed)) meta = { ...parsed };
+    } catch {
+      // swarmx: intentional-swallow malformed stored state
+    }
+  }
   const entry = { reason: input.reason ?? "", actor: input.actor ?? null, at: Date.now() };
   return JSON.stringify({
-    ...parseMissionMeta(current?.meta_json),
+    ...meta,
     [input.intent === "finish" ? "finish" : "cancel"]: entry,
   });
 }

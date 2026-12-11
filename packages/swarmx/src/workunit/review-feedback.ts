@@ -54,19 +54,6 @@ function tryParse(text: string): { ok: true; value: unknown } | { ok: false } {
 }
 
 /**
- * Normalises an already-parsed payload: a bare array, `{ issues: [...] }`, or a
- * single issue. Returns `undefined` when the value does not describe issues.
- */
-function normalizeParsed(parsed: unknown): unknown[] | undefined {
-  if (Array.isArray(parsed)) return parsed;
-  if (isRecord(parsed)) {
-    const issues = parsed.issues;
-    return Array.isArray(issues) ? issues : undefined;
-  }
-  return undefined;
-}
-
-/**
  * Parses the stored shapes defensively; malformed text stays visible.
  *
  * A real production payload is double-encoded: the tool schema declares
@@ -98,8 +85,12 @@ function parseIssues(raw: string | null | undefined): unknown[] {
     // The double-encoded production shape: the string is itself the issues JSON.
     const inner = tryParse(parsed);
     if (inner.ok) {
-      const issues = normalizeParsed(inner.value);
-      if (issues !== undefined) return issues;
+      const unwrapped = Array.isArray(inner.value)
+        ? inner.value
+        : isRecord(inner.value) && Array.isArray(inner.value.issues)
+          ? inner.value.issues
+          : undefined;
+      if (unwrapped !== undefined) return unwrapped;
     }
     return [parsed];
   }

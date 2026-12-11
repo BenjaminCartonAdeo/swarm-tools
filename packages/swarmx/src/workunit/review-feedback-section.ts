@@ -21,12 +21,7 @@ const REVIEW_FEEDBACK_INSTRUCTION =
 
 function issueText(issue: unknown): string {
   if (typeof issue === "string") return issue;
-  try {
-    return JSON.stringify(issue) ?? String(issue);
-  } catch {
-    // swarmx: intentional-swallow unserializable issue (cyclic) — keep a stable text
-    return String(issue);
-  }
+  return JSON.stringify(issue) ?? String(issue);
 }
 
 /**

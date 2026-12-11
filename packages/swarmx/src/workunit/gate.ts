@@ -232,6 +232,8 @@ function attachDispatchToken(input: unknown, dispatchToken: string, cellID: stri
  * reference mode the prompt may be the cell marker alone; it is replaced with
  * the stored rendered prompt before the dispatch token is attached.
  */
+const PROMPT_MISMATCH_RUNBOOK = "swarmx-runbooks/references/prompt-mismatch.md";
+
 function enforcePromptIntegrity(input: unknown, marker: CellMarker, spec: CellSpecRow): void {
   const record = asRecord(input);
   if (record === undefined || typeof record.prompt !== "string") return;
@@ -251,17 +253,16 @@ function enforcePromptIntegrity(input: unknown, marker: CellMarker, spec: CellSp
   if (normalized === expected || addendumAccepted) return;
 
   const offset = firstDivergence(expected, normalized);
-  const runbook = "swarmx-runbooks/references/prompt-mismatch.md";
   throw new DispatchGateError(
     "prompt_mismatch",
     marker.cellID,
-    `prompt does not match the frozen cell spec (first divergence at byte ${offset}; expected ${expected.length} bytes, got ${normalized.length}). Recovery: resend the bare cell marker alone so the gate injects the stored prompt (SWARMX_PROMPT_REFERENCE=1), or copy the stored prompt verbatim from swarmx_cell_specs. Runbook: ${runbook}`,
+    `prompt does not match the frozen cell spec (first divergence at byte ${offset}; expected ${expected.length} bytes, got ${normalized.length}). Recovery: resend the bare cell marker alone so the gate injects the stored prompt (SWARMX_PROMPT_REFERENCE=1), or copy the stored prompt verbatim from swarmx_cell_specs. Runbook: ${PROMPT_MISMATCH_RUNBOOK}`,
     {
       divergence_offset: offset,
       expected_length: expected.length,
       got_length: normalized.length,
       recovery: "bare_marker",
-      runbook,
+      runbook: PROMPT_MISMATCH_RUNBOOK,
     },
   );
 }
@@ -396,17 +397,16 @@ async function assertPromptIntegrity(context: GateContext): Promise<void> {
   if (promptReferenceMode() && bareMarker(event.input, marker)) {
     const record = asRecord(event.input);
     const got = typeof record?.prompt === "string" ? normalizePrompt(record.prompt) : "";
-    const runbook = "swarmx-runbooks/references/prompt-mismatch.md";
     throw new DispatchGateError(
       "prompt_mismatch",
       marker.cellID,
-      `reference mode requires a stored cell spec for this cell. Recovery: copy the stored prompt verbatim from swarmx_cell_specs, or re-render the cell spec and dispatch again. Runbook: ${runbook}`,
+      `reference mode requires a stored cell spec for this cell. Recovery: copy the stored prompt verbatim from swarmx_cell_specs, or re-render the cell spec and dispatch again. Runbook: ${PROMPT_MISMATCH_RUNBOOK}`,
       {
         divergence_offset: 0,
         expected_length: 0,
         got_length: got.length,
         recovery: "provide_spec",
-        runbook,
+        runbook: PROMPT_MISMATCH_RUNBOOK,
       },
     );
   }

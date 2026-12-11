@@ -3,12 +3,6 @@ import type { ReviewVerdict } from "../../workunit/store/types";
 
 export type { ReviewVerdict };
 
-const VERDICTS: readonly ReviewVerdict[] = ["approved", "needs_changes", "rejected"];
-
-function isReviewVerdict(value: string): value is ReviewVerdict {
-  return (VERDICTS as readonly string[]).includes(value);
-}
-
 /**
  * Resolves the review verdict from the compatibility `status` and an optional
  * explicit `verdict`. An explicit, recognized verdict wins. Otherwise the
@@ -16,7 +10,9 @@ function isReviewVerdict(value: string): value is ReviewVerdict {
  * to `needs_changes`: a missing verification is not a pass.
  */
 export function resolveReviewVerdict(status: string, explicit?: string): ReviewVerdict {
-  if (explicit !== undefined && isReviewVerdict(explicit)) return explicit;
+  if (explicit === "approved" || explicit === "needs_changes" || explicit === "rejected") {
+    return explicit;
+  }
   if (status === "approved") return "approved";
   if (status === "rejected") return "rejected";
   return "needs_changes";

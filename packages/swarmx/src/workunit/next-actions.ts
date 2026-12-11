@@ -135,6 +135,11 @@ function withEffectActions(
   ];
 }
 
+/** Appends the reviewer's first issue to an advice line, when there is one. */
+export function withFirstIssue(why: string, issue: string | undefined): string {
+  return issue === undefined ? why : `${why} First issue: ${issue}`;
+}
+
 /**
  * Next actions for one unit: its state entry plus any effect-driven repair.
  *
@@ -155,9 +160,7 @@ export function nextActionsForUnit(
   const firstIssue = feedback === null ? undefined : firstIssueText(feedback.issues);
   if (firstIssue === undefined) return actions;
   return actions.map((action) =>
-    action.tool === "swarm_spawn_retry"
-      ? { ...action, why: `${action.why} First issue: ${firstIssue}` }
-      : action,
+    action.tool === "swarm_spawn_retry" ? { ...action, why: withFirstIssue(action.why, firstIssue) } : action,
   );
 }
 
