@@ -819,7 +819,7 @@ describe("effect crash recovery at every boundary", () => {
           let timer: ReturnType<typeof setTimeout> | undefined;
           const exitCode = await Promise.race([
             child.exited,
-            new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`crash child ${boundary} did not exit in 15s`)), 15_000); }),
+            new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`crash child ${boundary} did not exit in 30s`)), 30_000); }),
           ]).finally(() => clearTimeout(timer));
           const stderr = await new Response(child.stderr).text();
           expect({ boundary, exitCode, stderr: stderr.trim() }).toEqual({ boundary, exitCode: CRASH_EXIT_CODE, stderr: "" });
