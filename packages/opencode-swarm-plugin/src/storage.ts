@@ -72,6 +72,7 @@ async function resolveSemanticMemoryCommand(): Promise<string[]> {
  */
 async function execSemanticMemory(
   args: string[],
+  timeoutMs = 30_000,
 ): Promise<{ exitCode: number; stdout: Buffer; stderr: Buffer }> {
   try {
     const cmd = await resolveSemanticMemoryCommand();
@@ -83,20 +84,38 @@ async function execSemanticMemory(
       stderr: "pipe",
     });
 
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // The timeout must wrap the reads too: a hung child never closes stdout, and
+    // reading before the race blocked forever on CI. Kill the child and fail.
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        try {
+          proc.kill();
+        } catch {
+          // already gone
+        }
+        reject(new Error(`Process timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+    });
+
     try {
-      const TIMEOUT_MS = 30_000;
-      const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("Process timed out after 30s")), TIMEOUT_MS)
-      );
-
-      const stdout = Buffer.from(await new Response(proc.stdout).arrayBuffer());
-      const stderr = Buffer.from(await new Response(proc.stderr).arrayBuffer());
-      const exitCode = await Promise.race([proc.exited, timeoutPromise]);
-
-      return { exitCode, stdout, stderr };
+      const [stdout, stderr, exitCode] = await Promise.race([
+        Promise.all([
+          new Response(proc.stdout).arrayBuffer(),
+          new Response(proc.stderr).arrayBuffer(),
+          proc.exited,
+        ]),
+        timeout,
+      ]);
+      return { exitCode, stdout: Buffer.from(stdout), stderr: Buffer.from(stderr) };
     } finally {
+      if (timer !== undefined) clearTimeout(timer);
       // Ensure process cleanup
-      proc.kill();
+      try {
+        proc.kill();
+      } catch {
+        // already gone
+      }
     }
   } catch (error) {
     // Return structured error result on exceptions
@@ -819,7 +838,7 @@ export async function isSemanticMemoryAvailable(): Promise<boolean> {
 
   _availabilityPromise = (async () => {
     try {
-      const result = await execSemanticMemory(["stats"]);
+      const result = await execSemanticMemory(["stats"], 3_000);
       _availabilityCache = result.exitCode === 0;
     } catch {
       _availabilityCache = false;
