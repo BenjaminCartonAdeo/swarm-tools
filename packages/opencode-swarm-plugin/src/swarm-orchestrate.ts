@@ -85,6 +85,7 @@ import { classifyCompletionFailure } from "./orchestrate/completion-failure.js";
 import { resolveCompletionDeferred } from "./orchestrate/completion-deferred.js";
 import { recordCompletionPatterns } from "./orchestrate/completion-patterns.js";
 import { evaluateCompletionGates } from "./orchestrate/completion-gates.js";
+import { buildCompletionResponse } from "./orchestrate/completion-response.js";
 export { validateContract } from "./orchestrate/completion-gates.js";
 import { captureCoordinatorEvent, type EvalRecord } from "./eval-capture.js";
 import { formatResearcherPrompt } from "./swarm-prompts";
@@ -1425,93 +1426,37 @@ Continuing with completion, but this should be fixed for future subtasks.`;
       }
 
       // Build success response with hivemind integration
-      const response = {
-        success: true,
-        bead_id: args.bead_id,
-        closed: true,
-        result: resultText,
-        commit: commitSha ? { sha: commitSha, message: commitMessage, branch: commitBranch } : undefined,
-        reservations_released: reservationsReleased,
-        reservations_released_count: reservationsReleasedCount,
-        reservations_release_error: reservationsReleaseError,
+      const response = buildCompletionResponse({
+        beadId: args.bead_id,
+        resultText,
+        commitSha,
+        commitMessage,
+        commitBranch,
+        reservationsReleased,
+        reservationsReleasedCount,
+        reservationsReleaseError,
         synced: syncSuccess,
-        sync_error: syncError,
-        message_sent: messageSent,
-        message_error: messageError,
-        deferred_resolved: deferredResolved,
-        deferred_error: deferredError,
-        agent_registration: {
-          verified: agentRegistered,
-          warning: registrationWarning || undefined,
-        },
-        verification_gate: verificationResult
-          ? {
-              passed: true,
-              summary: verificationResult.summary,
-              steps: verificationResult.steps.map((s) => ({
-                name: s.name,
-                passed: s.passed,
-                skipped: s.skipped,
-                skipReason: s.skipReason,
-              })),
-            }
-          : args.skip_verification
-            ? { skipped: true, reason: "skip_verification=true" }
-            : { skipped: true, reason: "no files_touched provided" },
-        learning_prompt: `## Reflection
-
-Did you learn anything reusable during this subtask? Consider:
-
-1. **Patterns**: Any code patterns or approaches that worked well?
-2. **Gotchas**: Edge cases or pitfalls to warn future agents about?
-3. **Best Practices**: Domain-specific guidelines worth documenting?
-4. **Tool Usage**: Effective ways to use tools for this type of task?
-
-If you discovered something valuable, use \`swarm_learn\` or \`skills_create\` to preserve it as a skill for future swarms.
-
-Files touched: ${args.files_touched?.join(", ") || "none recorded"}`,
-        // Automatic memory capture (MANDATORY)
-        memory_capture: {
-          attempted: true,
-          stored: memoryStored,
-          error: memoryError,
-          information: memoryInfo.information,
-          metadata: memoryInfo.metadata,
-          note: memoryStored
-            ? "Learning automatically stored in hivemind"
-            : `Failed to store: ${memoryError}. Learning lost unless hivemind is available.`,
-        },
-        // Outcome scoring (learning system integration)
-        outcome_scoring: outcomeScored
-          ? {
-              scored: true,
-              feedback_type: outcomeFeedbackType,
-              score: outcomeScore,
-              reasoning: outcomeReasoning,
-              note: "Outcome scored and stored for pattern maturity tracking",
-            }
-          : {
-              scored: false,
-              note: "Outcome scoring failed (non-fatal)",
-            },
-        // Contract validation result
-        contract_validation: contractValidation
-          ? {
-              validated: true,
-              passed: contractValidation.valid,
-              violations: contractValidation.violations,
-              warning: contractWarning,
-              note: contractValidation.valid
-                ? "All files within owned scope"
-                : "Scope violation detected - recorded as negative learning signal",
-            }
-          : {
-              validated: false,
-              reason: "No files_owned contract found (non-epic subtask or decomposition event missing)",
-            },
-        // Pattern observations for anti-pattern auto-deprecation
-        pattern_observations: patternObservations,
-      };
+        syncError,
+        messageSent,
+        messageError,
+        deferredResolved,
+        deferredError,
+        agentRegistered,
+        registrationWarning,
+        verificationResult,
+        skipVerification: args.skip_verification,
+        filesTouched: args.files_touched,
+        memoryStored,
+        memoryError,
+        memoryInfo,
+        outcomeScored,
+        outcomeFeedbackType,
+        outcomeScore,
+        outcomeReasoning,
+        contractValidation,
+        contractWarning,
+        patternObservations,
+      });
 
       // Capture subtask completion outcome for eval data
       try {
