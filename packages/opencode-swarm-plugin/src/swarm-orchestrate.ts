@@ -44,7 +44,6 @@ import {
   getAgent,
   createEvent,
   appendEvent,
-  getSwarmMailLibSQL,
 } from "swarm-mail";
 import {
   addStrike,
@@ -85,6 +84,7 @@ import {
 } from "./swarm-review";
 import { getGitCommitInfo } from "./utils/git-commit-info";
 import { classifyCompletionFailure } from "./orchestrate/completion-failure.js";
+import { resolveCompletionDeferred } from "./orchestrate/completion-deferred.js";
 import { captureCoordinatorEvent, type EvalRecord } from "./eval-capture.js";
 import { formatResearcherPrompt } from "./swarm-prompts";
 import {
@@ -1380,44 +1380,13 @@ This will be recorded as a negative learning signal.`;
 
       // Resolve DurableDeferred for cross-agent task completion signaling
       // This allows coordinator to await worker completion without polling
-      let deferredResolved = false;
-      let deferredError: string | undefined;
-      try {
-        const swarmMail = await getSwarmMailLibSQL(args.project_key);
-        const db = await swarmMail.getDatabase();
-        
-        // Resolve deferred keyed by bead_id when the optional table exists.
-        const deferredUrl = `deferred:${args.bead_id}`;
-        const tableResult = await db.query<{ name: string }>(
-          `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'deferred'`,
-          [],
-        );
-
-        if (tableResult.rows.length > 0) {
-          const checkResult = await db.query<{ url: string; resolved: number }>(
-            `SELECT url, resolved FROM deferred WHERE url = ? AND resolved = 0`,
-            [deferredUrl],
-          );
-
-          if (checkResult.rows.length > 0) {
-            await db.query(
-              `UPDATE deferred SET resolved = 1, value = ? WHERE url = ? AND resolved = 0`,
-              [JSON.stringify({ completed: true, summary: args.summary }), deferredUrl],
-            );
-            deferredResolved = true;
-          } else {
-            console.info(
-              `[swarm_complete] No deferred found for ${args.bead_id} - task may not be part of active swarm`,
-            );
-          }
-        }
-      } catch (error) {
-        // Non-fatal - deferred resolution is optional for backward compatibility
-        deferredError = error instanceof Error ? error.message : String(error);
-        console.warn(
-          `[swarm_complete] Failed to resolve deferred (non-fatal): ${deferredError}`,
-        );
-      }
+      const deferredResolution = await resolveCompletionDeferred({
+        projectKey: args.project_key,
+        beadId: args.bead_id,
+        summary: args.summary,
+      });
+      const deferredResolved = deferredResolution.resolved;
+      const deferredError = deferredResolution.error;
 
       // Sync cell to .hive/issues.jsonl (auto-sync on complete)
       // This ensures the worker's completed work persists before process exits
