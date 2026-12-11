@@ -7,8 +7,8 @@ import {
 } from "../store.js";
 import { listUnits } from "../mission.js";
 import { nextActionsForUnit } from "../next-actions.js";
+import { listEffects } from "../effects/drain.js";
 import type { Mission, WorkUnit, WorkUnitEffect } from "../schema.js";
-import { isRecord } from "./json.js";
 import type {
   MissionActor,
   ReconcileEffectReport,
@@ -35,11 +35,6 @@ interface ReconcilerDeps {
   db: DatabaseAdapter;
   drain: (unitId: string) => Promise<void>;
   ownedMission: (actor: MissionActor, missionPk: string) => Promise<Mission>;
-}
-
-async function listEffects(db: DatabaseAdapter, unitId: string): Promise<WorkUnitEffect[]> {
-  const result = await db.query("SELECT * FROM swarmx_effects WHERE unit_id = ? ORDER BY effect_id", [unitId]);
-  return result.rows.flatMap((row) => (isRecord(row) ? [row as unknown as WorkUnitEffect] : []));
 }
 
 /**

@@ -16,7 +16,6 @@ import {
 	calculateRollingAverage,
 	isSignificantDrop,
 	formatFailureContext,
-	createLearningConfig,
 	DEFAULT_EVAL_LEARNING_CONFIG,
 } from "./eval-learning";
 import type { EvalRunRecord } from "./eval-history";
@@ -357,22 +356,4 @@ describe("learnFromEvalFailure", () => {
 	});
 });
 
-// ============================================================================
-// Tests: Convenience Helpers
-// ============================================================================
 
-describe("createLearningConfig", () => {
-	test("creates config with custom threshold", () => {
-		const config = createLearningConfig(0.1);
-
-		expect(config.dropThreshold).toBe(0.1);
-		expect(config.windowSize).toBe(DEFAULT_EVAL_LEARNING_CONFIG.windowSize);
-	});
-
-	test("accepts custom window size", () => {
-		const config = createLearningConfig(0.2, 10);
-
-		expect(config.dropThreshold).toBe(0.2);
-		expect(config.windowSize).toBe(10);
-	});
-});

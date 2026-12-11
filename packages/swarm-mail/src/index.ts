@@ -80,7 +80,7 @@ export {
 // ============================================================================
 
 // Re-export checkSwarmHealth from correct location
-export { checkHealth as checkSwarmHealth } from "./streams/agent-mail";
+export { checkSwarmHealth } from "./streams/swarm-mail";
 
 // Auto-migration (project DB → global DB)
 export {

@@ -18,17 +18,6 @@ export type JsonValue = string | number | boolean | null | JsonValue[] | { [key:
 /** ISO-8601 timestamp (e.g. `2026-11-12T09:00:00.000Z`). */
 export type IsoTimestamp = string;
 
-/** Thrown by scaffold stubs until the owning task implements them. */
-export class NotImplementedError extends Error {
-  /**
-   * @param area - module/feature that is not implemented yet (e.g. `"cli"`).
-   */
-  constructor(area: string) {
-    super(`swarmx: ${area} is not implemented yet`);
-    this.name = "NotImplementedError";
-  }
-}
-
 /**
  * Machine-readable CLI failure codes.
  *

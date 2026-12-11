@@ -16,10 +16,6 @@ export function setGlobalProjectKey(path: string | null): void {
   globalProjectKey = path;
 }
 
-export function getGlobalProjectKey(): string | null {
-  return globalProjectKey;
-}
-
 export function executeSwarmTool(name: string, args: Record<string, unknown>): string {
   try {
     const argsJson = JSON.stringify(args);

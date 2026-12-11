@@ -139,7 +139,6 @@ export function getOldProjectDbPaths(projectPath: string): {
 // Exports
 // ============================================================================
 
-export * from "./agent-mail";
 export * from "./events";
 export * from "./migrations";
 export type {

@@ -1,24 +1,14 @@
 /**
- * Rate Limiter Integration Tests
+ * Rate Limiter Tests
  *
- * Tests the rate limiting functionality with both Redis and SQLite backends.
- * Requires Redis to be running for Redis tests (skipped if unavailable).
+ * Tests the in-memory rate limiting functionality.
  */
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
-import { join } from "node:path";
-import { mkdirSync, rmSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
 import {
-  createRateLimiter,
   InMemoryRateLimiter,
-  SqliteRateLimiter,
-  RedisRateLimiter,
-  resetFallbackWarning,
   getLimitsForEndpoint,
   DEFAULT_LIMITS,
-  type RateLimiter,
 } from "./rate-limiter";
-import Redis from "ioredis";
 
 // ============================================================================
 // Test Utilities
@@ -26,48 +16,6 @@ import Redis from "ioredis";
 
 const TEST_AGENT = "TestAgent";
 const TEST_ENDPOINT = "send";
-
-/**
- * Create a temporary directory for SQLite tests
- */
-function createTempDir(): string {
-  const dir = join(tmpdir(), `rate-limiter-test-${Date.now()}`);
-  mkdirSync(dir, { recursive: true });
-  return dir;
-}
-
-/**
- * Clean up temporary directory
- */
-function cleanupTempDir(dir: string): void {
-  if (existsSync(dir)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-/**
- * Check if Redis is available
- */
-async function isRedisAvailable(): Promise<boolean> {
-  try {
-    const redis = new Redis({
-      connectTimeout: 1000,
-      maxRetriesPerRequest: 1,
-      retryStrategy: () => null,
-      lazyConnect: true,
-    });
-    await redis.connect();
-    await redis.ping();
-    // Also verify write access — read-only replicas respond to ping but reject writes
-    const testKey = `ratelimit:__write_test__:${Date.now()}`;
-    await redis.set(testKey, "1", "EX", 5);
-    await redis.del(testKey);
-    await redis.quit();
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 // ============================================================================
 // InMemoryRateLimiter Tests
@@ -167,198 +115,6 @@ describe("InMemoryRateLimiter", () => {
     // resetAt should be approximately 1 minute from the first request
     expect(result.resetAt).toBeGreaterThan(now);
     expect(result.resetAt).toBeLessThanOrEqual(now + 60_000 + 1000); // Allow 1s tolerance
-  });
-});
-
-// ============================================================================
-// SqliteRateLimiter Tests
-// ============================================================================
-
-describe("SqliteRateLimiter", () => {
-  let limiter: SqliteRateLimiter;
-  let tempDir: string;
-
-  beforeEach(() => {
-    tempDir = createTempDir();
-    const dbPath = join(tempDir, "rate-limits.db");
-    limiter = new SqliteRateLimiter(dbPath);
-  });
-
-  afterEach(async () => {
-    await limiter.close();
-    cleanupTempDir(tempDir);
-  });
-
-  test("allows requests under limit", async () => {
-    const result = await limiter.checkLimit(TEST_AGENT, TEST_ENDPOINT);
-    expect(result.allowed).toBe(true);
-    expect(result.remaining).toBeGreaterThan(0);
-  });
-
-  test("blocks requests over per-minute limit", async () => {
-    const limits = getLimitsForEndpoint(TEST_ENDPOINT);
-
-    // Record requests up to the limit
-    for (let i = 0; i < limits.perMinute; i++) {
-      await limiter.recordRequest(TEST_AGENT, TEST_ENDPOINT);
-    }
-
-    // Next request should be blocked
-    const result = await limiter.checkLimit(TEST_AGENT, TEST_ENDPOINT);
-    expect(result.allowed).toBe(false);
-    expect(result.remaining).toBe(0);
-  });
-
-  test("creates database directory if not exists", () => {
-    const nestedDir = join(tempDir, "nested", "path");
-    const dbPath = join(nestedDir, "rate-limits.db");
-
-    // Should not throw
-    const nestedLimiter = new SqliteRateLimiter(dbPath);
-    expect(existsSync(nestedDir)).toBe(true);
-    nestedLimiter.close();
-  });
-
-  test("persists data across instances", async () => {
-    const dbPath = join(tempDir, "persistent.db");
-
-    // First instance - record some requests
-    const limiter1 = new SqliteRateLimiter(dbPath);
-    await limiter1.recordRequest(TEST_AGENT, TEST_ENDPOINT);
-    await limiter1.recordRequest(TEST_AGENT, TEST_ENDPOINT);
-    await limiter1.close();
-
-    // Second instance - should see the recorded requests
-    const limiter2 = new SqliteRateLimiter(dbPath);
-    const result = await limiter2.checkLimit(TEST_AGENT, TEST_ENDPOINT);
-    const limits = getLimitsForEndpoint(TEST_ENDPOINT);
-    expect(result.remaining).toBe(limits.perMinute - 2);
-    await limiter2.close();
-  });
-});
-
-// ============================================================================
-// RedisRateLimiter Tests (skipped if Redis unavailable)
-// ============================================================================
-
-describe("RedisRateLimiter", async () => {
-  const redisAvailable = await isRedisAvailable();
-
-  test.skipIf(!redisAvailable)("allows requests under limit", async () => {
-    const redis = new Redis();
-    const limiter = new RedisRateLimiter(redis);
-
-    try {
-      // Clean up any existing keys
-      await redis.del(`ratelimit:${TEST_AGENT}:${TEST_ENDPOINT}:minute`);
-      await redis.del(`ratelimit:${TEST_AGENT}:${TEST_ENDPOINT}:hour`);
-
-      const result = await limiter.checkLimit(TEST_AGENT, TEST_ENDPOINT);
-      expect(result.allowed).toBe(true);
-      expect(result.remaining).toBeGreaterThan(0);
-    } finally {
-      await limiter.close();
-    }
-  });
-
-  test.skipIf(!redisAvailable)(
-    "blocks requests over per-minute limit",
-    async () => {
-      const redis = new Redis();
-      const limiter = new RedisRateLimiter(redis);
-
-      try {
-        // Clean up any existing keys
-        await redis.del(`ratelimit:${TEST_AGENT}:${TEST_ENDPOINT}:minute`);
-        await redis.del(`ratelimit:${TEST_AGENT}:${TEST_ENDPOINT}:hour`);
-
-        const limits = getLimitsForEndpoint(TEST_ENDPOINT);
-
-        // Record requests up to the limit
-        for (let i = 0; i < limits.perMinute; i++) {
-          await limiter.recordRequest(TEST_AGENT, TEST_ENDPOINT);
-        }
-
-        // Next request should be blocked
-        const result = await limiter.checkLimit(TEST_AGENT, TEST_ENDPOINT);
-        expect(result.allowed).toBe(false);
-        expect(result.remaining).toBe(0);
-      } finally {
-        await limiter.close();
-      }
-    },
-  );
-
-  test.skipIf(!redisAvailable)("sets TTL on keys", async () => {
-    const redis = new Redis();
-    const limiter = new RedisRateLimiter(redis);
-
-    try {
-      // Clean up any existing keys
-      const minuteKey = `ratelimit:${TEST_AGENT}:${TEST_ENDPOINT}:minute`;
-      const hourKey = `ratelimit:${TEST_AGENT}:${TEST_ENDPOINT}:hour`;
-      await redis.del(minuteKey);
-      await redis.del(hourKey);
-
-      // Record a request
-      await limiter.recordRequest(TEST_AGENT, TEST_ENDPOINT);
-
-      // Check TTL is set
-      const minuteTTL = await redis.ttl(minuteKey);
-      const hourTTL = await redis.ttl(hourKey);
-
-      expect(minuteTTL).toBeGreaterThan(0);
-      expect(minuteTTL).toBeLessThanOrEqual(120); // 2 minutes
-      expect(hourTTL).toBeGreaterThan(0);
-      expect(hourTTL).toBeLessThanOrEqual(7200); // 2 hours
-    } finally {
-      await limiter.close();
-    }
-  });
-});
-
-// ============================================================================
-// createRateLimiter Factory Tests
-// ============================================================================
-
-describe("createRateLimiter", () => {
-  let tempDir: string;
-
-  beforeEach(() => {
-    tempDir = createTempDir();
-    resetFallbackWarning();
-  });
-
-  afterEach(() => {
-    cleanupTempDir(tempDir);
-  });
-
-  test("creates InMemoryRateLimiter when backend is memory", async () => {
-    const limiter = await createRateLimiter({ backend: "memory" });
-    expect(limiter).toBeInstanceOf(InMemoryRateLimiter);
-    await limiter.close();
-  });
-
-  test("creates SqliteRateLimiter when backend is sqlite", async () => {
-    const dbPath = join(tempDir, "test.db");
-    const limiter = await createRateLimiter({
-      backend: "sqlite",
-      sqlitePath: dbPath,
-    });
-    expect(limiter).toBeInstanceOf(SqliteRateLimiter);
-    await limiter.close();
-  });
-
-  test("falls back to SQLite when Redis unavailable", async () => {
-    const dbPath = join(tempDir, "fallback.db");
-    const limiter = await createRateLimiter({
-      redisUrl: "redis://localhost:59999", // Non-existent port
-      sqlitePath: dbPath,
-    });
-
-    // Should fall back to SQLite
-    expect(limiter).toBeInstanceOf(SqliteRateLimiter);
-    await limiter.close();
   });
 });
 

@@ -16,7 +16,6 @@ import { z } from "zod";
  * Pattern kind - whether this is a positive pattern or an anti-pattern
  */
 export const PatternKindSchema = z.enum(["pattern", "anti_pattern"]);
-export type PatternKind = z.infer<typeof PatternKindSchema>;
 
 /**
  * Decomposition pattern with success/failure tracking.

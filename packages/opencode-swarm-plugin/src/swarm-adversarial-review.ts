@@ -31,8 +31,6 @@ export const AdversarialCritiqueSchema = z.object({
     .describe("Severity level of the issue"),
 });
 
-export type AdversarialCritique = z.infer<typeof AdversarialCritiqueSchema>;
-
 /**
  * Zod schema for adversarial review response
  */

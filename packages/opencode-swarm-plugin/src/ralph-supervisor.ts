@@ -58,13 +58,6 @@ let ralphWorkingDirectory: string | null = null;
 const activeJobs = new Map<string, LoopJob & { abortController?: AbortController }>();
 
 /**
- * Set working directory for ralph operations
- */
-export function setRalphWorkingDirectory(directory: string): void {
-  ralphWorkingDirectory = directory;
-}
-
-/**
  * Get working directory for ralph operations
  */
 export function getRalphWorkingDirectory(): string {
