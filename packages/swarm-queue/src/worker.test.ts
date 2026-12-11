@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { createSwarmQueue } from "./client";
 import { createSwarmWorker } from "./worker";
-import { runSandboxed, isSystemdAvailable } from "./sandbox";
+import { runSandboxed } from "./sandbox";
 import { isRedisAvailable, redisHost, redisPort } from "./test-support/redis";
 import type { JobData, JobResult } from "./types";
 import type { Job as BullJob } from "bullmq";
@@ -67,32 +67,6 @@ describe("Sandbox", () => {
     expect(result.exitCode).toBe(0);
     expect(result.stderr.trim()).toBe("error");
   });
-
-  it("should check systemd availability", async () => {
-    const available = await isSystemdAvailable();
-    expect(typeof available).toBe("boolean");
-  });
-
-  it("should use systemd-run if available and requested", async () => {
-    const available = await isSystemdAvailable();
-
-    if (available) {
-      const result = await runSandboxed(
-        "echo",
-        ["systemd test"],
-        { useSystemd: true }
-      );
-
-      // Systemd may not work in all environments (containers, etc)
-      // Just verify the attempt was made - don't fail if systemd is flaky
-      if (result.exitCode === 0) {
-        expect(result.stdout.trim()).toBe("systemd test");
-      } else {
-        // Log stderr for debugging but don't fail test
-        console.log("Systemd execution failed (expected in some environments):", result.stderr);
-      }
-    }
-  }, 10000);
 
   it("should apply memory limits via ulimit", async () => {
     // This test attempts to allocate more memory than the limit

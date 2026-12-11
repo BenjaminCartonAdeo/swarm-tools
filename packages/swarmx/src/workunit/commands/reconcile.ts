@@ -31,7 +31,7 @@ export interface Reconciler {
   listEffects(unitId: string): Promise<WorkUnitEffect[]>;
 }
 
-export interface ReconcilerDeps {
+interface ReconcilerDeps {
   db: DatabaseAdapter;
   drain: (unitId: string) => Promise<void>;
   ownedMission: (actor: MissionActor, missionPk: string) => Promise<Mission>;

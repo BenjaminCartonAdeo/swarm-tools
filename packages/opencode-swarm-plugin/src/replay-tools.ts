@@ -131,7 +131,7 @@ export function filterEvents(
 // replayWithTiming - Async generator with speed control
 // ============================================================================
 
-export interface ReplayOptions {
+interface ReplayOptions {
 	/** Injectable sleep function for testing. Defaults to Bun.sleep / setTimeout. */
 	sleep?: (ms: number) => Promise<void>;
 }

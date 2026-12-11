@@ -18,7 +18,7 @@ import {
   getMessage,
   getActiveReservations,
   checkConflicts,
-} from "./projections";
+} from "./projections-drizzle";
 import { createEvent } from "./events";
 import { needsMigration, migrateProjectToGlobal } from "./auto-migrate";
 import type { DatabaseAdapter } from "../types/database";

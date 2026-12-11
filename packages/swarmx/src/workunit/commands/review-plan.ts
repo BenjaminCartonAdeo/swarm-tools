@@ -2,6 +2,7 @@ import type { WorkUnit } from "../schema.js";
 import { effectiveCompletionFiles, type ReviewDecision, type ReviewEffectSpec, type ReviewIntent } from "../store.js";
 import type { ReviewVerdict } from "../store/types.js";
 import { resolveReviewVerdict } from "../../tools/review/verdict.js";
+import { isDocOnlyPath } from "../../tools/review/diff.js";
 import { canonicalJson, isRecord } from "./json.js";
 import type { ReviewInput } from "./types.js";
 
@@ -19,14 +20,7 @@ export class ReviewPayloadError extends Error {
   }
 }
 
-/** Paths that are documentation or static assets (mirrors the catalog's review exception). */
-function isDocOnlyPath(path: string): boolean {
-  const normalized = path.replace(/\\/g, "/").replace(/^\.\//, "");
-  if (normalized.toLowerCase().endsWith(".md")) return true;
-  const segments = normalized.split("/").filter((segment) => segment.length > 0);
-  return segments.includes("assets") || segments.includes("docs");
-}
-
+/** Effect plan treats documentation/static-asset-only work as receipt-exempt. */
 function docOnlyEvidence(unit: WorkUnit): boolean {
   if (unit.evidence_json === null) return false;
   return effectiveCompletionFiles(unit).every((path) => isDocOnlyPath(path));

@@ -109,7 +109,6 @@ export {
 
 export {
   runSandboxed,
-  isSystemdAvailable,
   DEFAULT_SANDBOX_CONFIG,
   type SandboxConfig,
   type SandboxResult,

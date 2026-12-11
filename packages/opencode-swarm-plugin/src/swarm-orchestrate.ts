@@ -55,14 +55,12 @@ import {
   formatMemoryStoreOnSuccess,
   getArchitecturePrompt,
   getStrikes,
-  InMemoryStrikeStorage,
   isStrikedOut,
   type OutcomeSignals,
   OutcomeSignalsSchema,
   outcomeToFeedback,
   type ScoredOutcome,
   scoreImplicitFeedback,
-  type StrikeStorage,
 } from "./learning";
 import {
   checkAllTools,
@@ -89,7 +87,6 @@ import { buildCompletionResponse } from "./orchestrate/completion-response.js";
 import { scoreCompletionOutcome } from "./orchestrate/completion-scoring.js";
 export { validateContract } from "./orchestrate/completion-gates.js";
 import { captureCoordinatorEvent, type EvalRecord } from "./eval-capture.js";
-import { formatResearcherPrompt } from "./swarm-prompts";
 
 // ============================================================================
 // Helper Functions
@@ -290,7 +287,6 @@ const globalErrorAccumulator = new ErrorAccumulator();
 /**
  * Global strike storage for tracking consecutive fix failures
  */
-const globalStrikeStorage: StrikeStorage = new InMemoryStrikeStorage();
 
 // ============================================================================
 // Tool Definitions
@@ -1681,225 +1677,6 @@ export const swarm_record_outcome = tool({
   },
 });
 
-// ============================================================================
-// Research Phase
-// ============================================================================
-
-/**
- * Known technology patterns for extraction from task descriptions
- * Maps common mentions to normalized package names
- */
-const TECH_PATTERNS: Record<string, RegExp> = {
-  next: /next\.?js|nextjs/i,
-  react: /react(?!ive)/i,
-  zod: /zod/i,
-  typescript: /typescript|ts(?!\w)/i,
-  tailwind: /tailwind(?:css)?/i,
-  prisma: /prisma/i,
-  drizzle: /drizzle(?:-orm)?/i,
-  trpc: /trpc/i,
-  "react-query": /react-query|tanstack.*query/i,
-  axios: /axios/i,
-  "node-fetch": /node-fetch|fetch api/i,
-};
-
-/**
- * Extract technology stack from task description
- *
- * Searches for common framework/library mentions and returns
- * a deduplicated array of normalized names.
- *
- * @param task - Task description
- * @returns Array of detected technology names (normalized, lowercase)
- *
- * @example
- * ```typescript
- * extractTechStack("Add Next.js API routes with Zod validation")
- * // => ["next", "zod"]
- * ```
- */
-export function extractTechStack(task: string): string[] {
-  const detected = new Set<string>();
-
-  for (const [tech, pattern] of Object.entries(TECH_PATTERNS)) {
-    if (pattern.test(task)) {
-      detected.add(tech);
-    }
-  }
-
-  return Array.from(detected);
-}
-
-/**
- * Spawn instruction for a researcher worker
- */
-export interface ResearchSpawnInstruction {
-  /** Unique ID for this research task */
-  research_id: string;
-  /** Technology being researched */
-  tech: string;
-  /** Full prompt for the researcher agent */
-  prompt: string;
-  /** Agent type for the Task tool */
-  subagent_type: "swarm-researcher";
-}
-
-/**
- * Research result from documentation discovery phase
- */
-export interface ResearchResult {
-  /** Technologies identified and researched */
-  tech_stack: string[];
-  /** Spawn instructions for researcher workers */
-  spawn_instructions: ResearchSpawnInstruction[];
-  /** Summaries keyed by technology name */
-  summaries: Record<string, string>;
-  /** Hivemind IDs where research is stored */
-  memory_ids: string[];
-}
-
-/**
- * Run research phase before task decomposition
- *
- * This is the INTEGRATION point that:
- * 1. Analyzes task to identify technologies
- * 2. Spawns researcher agents for each technology (parallel)
- * 3. Waits for researchers to complete
- * 4. Collects summaries from hivemind
- * 5. Returns combined context for shared_context
- *
- * Flow:
- * ```
- * Task received
- *   ↓
- * extractTechStack(task) → ["next", "zod"]
- *   ↓
- * For each tech: swarm_spawn_researcher(tech_stack=[tech])
- *   ↓
- * Spawn Task agents in parallel
- *   ↓
- * Wait for all to complete
- *   ↓
- * Collect summaries from swarm mail
- *   ↓
- * Return ResearchResult → inject into shared_context
- * ```
- *
- * @param task - Task description to analyze
- * @param projectPath - Absolute path to project root
- * @param options - Optional configuration
- * @returns Research results with summaries and memory IDs
- *
- * @example
- * ```typescript
- * const result = await runResearchPhase(
- *   "Add Next.js API routes with Zod validation",
- *   "/path/to/project"
- * );
- * // result.tech_stack => ["next", "zod"]
- * // result.summaries => { next: "...", zod: "..." }
- * // Use result as shared_context for decomposition
- * ```
- */
-export async function runResearchPhase(
-  task: string,
-  projectPath: string,
-  options?: { checkUpgrades?: boolean }
-): Promise<ResearchResult> {
-  // Step 1: Extract technologies from task description
-  const techStack = extractTechStack(task);
-
-  // Early return if no technologies detected
-  if (techStack.length === 0) {
-    return {
-      tech_stack: [],
-      spawn_instructions: [],
-      summaries: {},
-      memory_ids: [],
-    };
-  }
-
-  // Step 2: Generate spawn instructions for each technology
-  // The coordinator will use these to spawn researcher workers via Task()
-  const spawnInstructions: ResearchSpawnInstruction[] = [];
-  
-  for (const tech of techStack) {
-    // Generate unique research ID
-    const researchId = `research-${tech}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-    
-    // Generate researcher prompt
-    const prompt = formatResearcherPrompt({
-      research_id: researchId,
-      epic_id: "standalone-research", // No epic context for standalone research
-      tech_stack: [tech], // Single tech per researcher
-      project_path: projectPath,
-      check_upgrades: options?.checkUpgrades ?? false,
-    });
-    
-    spawnInstructions.push({
-      research_id: researchId,
-      tech,
-      prompt,
-      subagent_type: "swarm-researcher",
-    });
-  }
-
-  // Step 3: Return spawn instructions for coordinator
-  // The coordinator will spawn Task() agents using these instructions
-  // and collect results from swarm mail after completion
-  return {
-    tech_stack: techStack,
-    spawn_instructions: spawnInstructions,
-    summaries: {}, // Will be populated by coordinator after researchers complete
-    memory_ids: [], // Will be populated by coordinator after researchers store in hivemind
-  };
-}
-
-/**
- * Plugin tool for running research phase
- *
- * Exposes research phase as a tool for manual triggering or
- * integration into orchestration flows.
- */
-export const swarm_research_phase = tool({
-  description:
-    "Run research phase to gather documentation for detected technologies. Returns summaries for injection into shared_context.",
-  args: {
-    task: tool.schema.string().min(1).describe("Task description to analyze"),
-    project_path: tool.schema
-      .string()
-      .describe("Absolute path to project root"),
-    check_upgrades: tool.schema
-      .boolean()
-      .optional()
-      .describe(
-        "Compare installed vs latest versions (default: false)"
-      ),
-  },
-  async execute(args) {
-    const result = await runResearchPhase(args.task, args.project_path, {
-      checkUpgrades: args.check_upgrades,
-    });
-
-    return JSON.stringify(
-      {
-        tech_stack: result.tech_stack,
-        summaries: result.summaries,
-        memory_ids: result.memory_ids,
-        summary: {
-          technologies_detected: result.tech_stack.length,
-          summaries_collected: Object.keys(result.summaries).length,
-          memories_stored: result.memory_ids.length,
-        },
-        usage_hint:
-          "Inject summaries into shared_context for task decomposition. Each technology has documentation in hivemind.",
-      },
-      null,
-      2
-    );
-  },
-});
-
 /**
  * Record an error during subtask execution
  *
@@ -2066,10 +1843,9 @@ export const swarm_check_strikes = tool({
   async execute(args) {
     switch (args.action) {
       case "check": {
-        const count = await getStrikes(args.bead_id, globalStrikeStorage);
+        const count = await getStrikes(args.bead_id);
         const strikedOut = await isStrikedOut(
           args.bead_id,
-          globalStrikeStorage,
         );
 
         return JSON.stringify(
@@ -2106,7 +1882,6 @@ export const swarm_check_strikes = tool({
           args.bead_id,
           args.attempt,
           args.reason,
-          globalStrikeStorage,
         );
 
         const strikedOut = record.strike_count >= 3;
@@ -2137,7 +1912,7 @@ export const swarm_check_strikes = tool({
       }
 
       case "clear": {
-        await clearStrikes(args.bead_id, globalStrikeStorage);
+        await clearStrikes(args.bead_id);
 
         return JSON.stringify(
           {
@@ -2154,7 +1929,6 @@ export const swarm_check_strikes = tool({
       case "get_prompt": {
         const prompt = await getArchitecturePrompt(
           args.bead_id,
-          globalStrikeStorage,
         );
 
         if (!prompt) {
@@ -2457,275 +2231,6 @@ export const swarm_recover = tool({
 });
 
 /**
- * Branch session context for exploration or debugging
- *
- * Creates a labeled snapshot of current context and allows agent to
- * explore a side-quest (debugging, prototyping, research) without
- * losing the main context. Uses existing checkpoint mechanism but
- * optimized for intentional exploration rather than crash recovery.
- *
- * Workflow:
- * 1. swarm_branch - saves current state with a label
- * 2. Do exploratory work
- * 3. swarm_return - restore main context, optionally carry back learnings
- *
- * Use cases:
- * - Debug a confusing issue without disrupting main task
- * - Prototype an approach before committing
- * - Research a dependency or API
- */
-export const swarm_branch = tool({
-  description:
-    "Create a session branch for exploration. Saves current context with a label for later return.",
-  args: {
-    project_key: tool.schema.string().describe("Project path"),
-    agent_name: tool.schema.string().describe("Agent name"),
-    bead_id: tool.schema.string().describe("Current subtask bead ID"),
-    epic_id: tool.schema.string().describe("Epic bead ID"),
-    branch_label: tool.schema
-      .string()
-      .describe("Label for this branch (e.g., 'debug-cache-issue')"),
-    branch_purpose: tool.schema
-      .string()
-      .describe("Why branching? (e.g., 'investigate API timeout')"),
-    files_modified: tool.schema
-      .array(tool.schema.string())
-      .describe("Files modified before branching"),
-    progress_percent: tool.schema
-      .number()
-      .min(0)
-      .max(100)
-      .optional()
-      .describe("Current progress percentage"),
-  },
-  async execute(args) {
-    try {
-      // Create a checkpoint for the branch point
-      const branchId = `branch-${Date.now()}-${args.branch_label.replace(/[^a-z0-9-]/gi, "-")}`;
-
-      const checkpoint: Omit<
-        SwarmBeadContext,
-        "id" | "created_at" | "updated_at"
-      > = {
-        epic_id: args.epic_id,
-        bead_id: args.bead_id,
-        strategy: "file-based", // TODO: Extract from decomposition metadata
-        files: args.files_modified,
-        dependencies: [],
-        directives: {
-          branch_label: args.branch_label,
-          branch_purpose: args.branch_purpose,
-          branch_id: branchId,
-        },
-        recovery: {
-          last_checkpoint: Date.now(),
-          files_modified: args.files_modified,
-          progress_percent: args.progress_percent || 0,
-          last_message: `Branched for: ${args.branch_purpose}`,
-        },
-      };
-
-      // Emit branch_created event
-      const { createEvent, appendEvent } = await import("swarm-mail");
-      const checkpointData = JSON.stringify(checkpoint);
-      const event = createEvent("swarm_checkpointed", {
-        project_key: args.project_key,
-        epic_id: args.epic_id,
-        bead_id: args.bead_id,
-        strategy: checkpoint.strategy,
-        files: checkpoint.files,
-        dependencies: checkpoint.dependencies,
-        directives: checkpoint.directives,
-        recovery: checkpoint.recovery,
-        checkpoint_size_bytes: Buffer.byteLength(checkpointData, "utf8"),
-        trigger: "manual",
-      });
-
-      await appendEvent(event, args.project_key);
-
-      return JSON.stringify(
-        {
-          success: true,
-          branch_id: branchId,
-          branch_label: args.branch_label,
-          branch_purpose: args.branch_purpose,
-          checkpoint_timestamp: Date.now(),
-          message: `Session branched: ${args.branch_label}. Use swarm_return to restore main context.`,
-          files_snapshot: args.files_modified,
-        },
-        null,
-        2,
-      );
-    } catch (error) {
-      console.warn(
-        `[swarm_branch] Failed to create branch ${args.branch_label}:`,
-        error,
-      );
-      return JSON.stringify(
-        {
-          success: false,
-          error: error instanceof Error ? error.message : String(error),
-          message: `Failed to branch session: ${args.branch_label}`,
-        },
-        null,
-        2,
-      );
-    }
-  },
-});
-
-/**
- * Return from session branch to main context
- *
- * Restores the context from before the branch was created.
- * Optionally allows carrying back learnings or file changes
- * discovered during exploration.
- *
- * Use cases:
- * - Return to main task after debugging
- * - Restore context after failed prototype
- * - Return with learnings from research
- */
-export const swarm_return = tool({
-  description:
-    "Return from session branch. Restores main context, optionally carrying back learnings.",
-  args: {
-    project_key: tool.schema.string().describe("Project path"),
-    epic_id: tool.schema.string().describe("Epic bead ID"),
-    branch_label: tool.schema
-      .string()
-      .optional()
-      .describe("Label of branch to return from (defaults to latest)"),
-    carry_back_learnings: tool.schema
-      .string()
-      .optional()
-      .describe("Learnings or insights to carry back to main context"),
-    carry_back_files: tool.schema
-      .array(tool.schema.string())
-      .optional()
-      .describe("Files to preserve from branch (others discarded)"),
-  },
-  async execute(args) {
-    try {
-      const { getSwarmMailLibSQL } = await import("swarm-mail");
-      const swarmMail = await getSwarmMailLibSQL(args.project_key);
-      const db = await swarmMail.getDatabase();
-
-      // Query for the branch checkpoint
-      const result = await db.query<{
-        id: string;
-        epic_id: string;
-        bead_id: string;
-        strategy: string;
-        files: string;
-        dependencies: string;
-        directives: string;
-        recovery: string;
-        created_at: number;
-        updated_at: number;
-      }>(
-        args.branch_label
-          ? `SELECT * FROM swarm_contexts
-             WHERE epic_id = $1 AND json_extract(directives, '$.branch_label') = $2
-             ORDER BY updated_at DESC
-             LIMIT 1`
-          : `SELECT * FROM swarm_contexts
-             WHERE epic_id = $1 AND json_extract(directives, '$.branch_id') IS NOT NULL
-             ORDER BY updated_at DESC
-             LIMIT 1`,
-        args.branch_label
-          ? [args.epic_id, args.branch_label]
-          : [args.epic_id],
-      );
-
-      if (!result.rows || result.rows.length === 0) {
-        return JSON.stringify(
-          {
-            success: false,
-            found: false,
-            message: args.branch_label
-              ? `No branch found with label: ${args.branch_label}`
-              : "No branch checkpoints found for this epic",
-            epic_id: args.epic_id,
-          },
-          null,
-          2,
-        );
-      }
-
-      const row = result.rows[0];
-      const parseIfString = <T>(val: unknown): T =>
-        typeof val === "string" ? JSON.parse(val) : (val as T);
-
-      const context: SwarmBeadContext = {
-        id: row.id,
-        epic_id: row.epic_id,
-        bead_id: row.bead_id,
-        strategy: row.strategy as SwarmBeadContext["strategy"],
-        files: parseIfString<string[]>(row.files),
-        dependencies: parseIfString<string[]>(row.dependencies),
-        directives: parseIfString<SwarmBeadContext["directives"]>(
-          row.directives,
-        ),
-        recovery: parseIfString<SwarmBeadContext["recovery"]>(row.recovery),
-        created_at: row.created_at,
-        updated_at: row.updated_at,
-      };
-
-      // Emit recovery event
-      const { createEvent, appendEvent } = await import("swarm-mail");
-      const event = createEvent("swarm_recovered", {
-        project_key: args.project_key,
-        epic_id: args.epic_id,
-        bead_id: context.bead_id,
-        recovered_from_checkpoint: context.recovery.last_checkpoint,
-      });
-
-      await appendEvent(event, args.project_key);
-
-      const branchLabel =
-        context.directives.branch_label || "unnamed-branch";
-
-      return JSON.stringify(
-        {
-          success: true,
-          found: true,
-          branch_label: branchLabel,
-          branch_purpose: context.directives.branch_purpose,
-          context_restored: {
-            bead_id: context.bead_id,
-            files: context.files,
-            progress_percent: context.recovery.progress_percent,
-          },
-          learnings_carried_back: args.carry_back_learnings || null,
-          files_carried_back: args.carry_back_files || [],
-          message: `Returned from branch: ${branchLabel}`,
-          age_seconds: Math.round((Date.now() - context.updated_at) / 1000),
-        },
-        null,
-        2,
-      );
-    } catch (error) {
-      console.warn(
-        `[swarm_return] Failed to return from branch:`,
-        error,
-      );
-      return JSON.stringify(
-        {
-          success: false,
-          found: false,
-          error: error instanceof Error ? error.message : String(error),
-          message: "Failed to return from branch",
-          epic_id: args.epic_id,
-        },
-        null,
-        2,
-      );
-    }
-  },
-});
-
-/**
  * Learn from completed work and optionally create a skill
  *
  * This tool helps agents reflect on patterns, best practices, or domain
@@ -2939,14 +2444,11 @@ export const orchestrateTools = {
   swarm_broadcast,
   swarm_complete,
   swarm_record_outcome,
-  swarm_research_phase,
   swarm_accumulate_error,
   swarm_get_error_context,
   swarm_resolve_error,
   swarm_check_strikes,
   swarm_checkpoint,
   swarm_recover,
-  swarm_branch,
-  swarm_return,
   swarm_learn,
 };

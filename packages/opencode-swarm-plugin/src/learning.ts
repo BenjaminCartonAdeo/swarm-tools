@@ -595,41 +595,12 @@ export const StrikeRecordSchema = z.object({
 export type StrikeRecord = z.infer<typeof StrikeRecordSchema>;
 
 /**
- * Storage interface for strike records
+ * Module-level strike storage.
+ *
+ * The 3-strike rule tracks failures per bead across the whole swarm session,
+ * so strikes live in one process-global store.
  */
-export interface StrikeStorage {
-  /** Store a strike record */
-  store(record: StrikeRecord): Promise<void>;
-  /** Get strike record for a bead */
-  get(beadId: string): Promise<StrikeRecord | null>;
-  /** Get all strike records */
-  getAll(): Promise<StrikeRecord[]>;
-  /** Clear strikes for a bead */
-  clear(beadId: string): Promise<void>;
-}
-
-/**
- * In-memory strike storage
- */
-export class InMemoryStrikeStorage implements StrikeStorage {
-  private strikes: Map<string, StrikeRecord> = new Map();
-
-  async store(record: StrikeRecord): Promise<void> {
-    this.strikes.set(record.bead_id, record);
-  }
-
-  async get(beadId: string): Promise<StrikeRecord | null> {
-    return this.strikes.get(beadId) ?? null;
-  }
-
-  async getAll(): Promise<StrikeRecord[]> {
-    return Array.from(this.strikes.values());
-  }
-
-  async clear(beadId: string): Promise<void> {
-    this.strikes.delete(beadId);
-  }
-}
+const strikeStorage = new Map<string, StrikeRecord>();
 
 /**
  * Add a strike to a bead's record
@@ -639,16 +610,14 @@ export class InMemoryStrikeStorage implements StrikeStorage {
  * @param beadId - Cell ID
  * @param attempt - Description of what was attempted
  * @param reason - Why it failed
- * @param storage - Strike storage (defaults to in-memory)
  * @returns Updated strike record
  */
 export async function addStrike(
   beadId: string,
   attempt: string,
   reason: string,
-  storage: StrikeStorage = new InMemoryStrikeStorage(),
 ): Promise<StrikeRecord> {
-  const existing = await storage.get(beadId);
+  const existing = strikeStorage.get(beadId) ?? null;
   const now = new Date().toISOString();
 
   const record: StrikeRecord = existing ?? {
@@ -665,7 +634,7 @@ export async function addStrike(
     record.first_strike_at = now;
   }
 
-  await storage.store(record);
+  strikeStorage.set(record.bead_id, record);
   return record;
 }
 
@@ -673,14 +642,12 @@ export async function addStrike(
  * Get strike count for a bead
  *
  * @param beadId - Cell ID
- * @param storage - Strike storage
  * @returns Strike count (0-3)
  */
 export async function getStrikes(
   beadId: string,
-  storage: StrikeStorage = new InMemoryStrikeStorage(),
 ): Promise<number> {
-  const record = await storage.get(beadId);
+  const record = strikeStorage.get(beadId);
   return record?.strike_count ?? 0;
 }
 
@@ -688,14 +655,12 @@ export async function getStrikes(
  * Check if a bead has struck out (3 strikes)
  *
  * @param beadId - Cell ID
- * @param storage - Strike storage
  * @returns True if bead has 3 strikes
  */
 export async function isStrikedOut(
   beadId: string,
-  storage: StrikeStorage = new InMemoryStrikeStorage(),
 ): Promise<boolean> {
-  const count = await getStrikes(beadId, storage);
+  const count = await getStrikes(beadId);
   return count >= 3;
 }
 
@@ -706,14 +671,12 @@ export async function isStrikedOut(
  * the human to question the architecture instead of attempting Fix #4.
  *
  * @param beadId - Cell ID
- * @param storage - Strike storage
  * @returns Architecture review prompt
  */
 export async function getArchitecturePrompt(
   beadId: string,
-  storage: StrikeStorage = new InMemoryStrikeStorage(),
 ): Promise<string> {
-  const record = await storage.get(beadId);
+  const record = strikeStorage.get(beadId);
 
   if (!record || record.strike_count < 3) {
     return "";
@@ -749,13 +712,11 @@ This pattern suggests an **architectural problem**, not a bug.
  * Clear strikes for a bead (e.g., after successful fix)
  *
  * @param beadId - Cell ID
- * @param storage - Strike storage
  */
 export async function clearStrikes(
   beadId: string,
-  storage: StrikeStorage = new InMemoryStrikeStorage(),
 ): Promise<void> {
-  await storage.clear(beadId);
+  strikeStorage.delete(beadId);
 }
 
 // ============================================================================

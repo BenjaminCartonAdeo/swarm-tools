@@ -12,11 +12,9 @@ import { emitViolation } from "../session-events";
 import { getMission, listMissions, listUnits } from "../workunit/mission";
 import { selectMissionOrphanCandidates } from "../workunit/projection";
 import type { Mission, WorkUnit } from "../workunit/schema";
-import { LocalToolError } from "../types";
+import { LocalToolError, dispatchAgentList } from "../types";
 import type {
   CellMarker,
-  DispatchAgentInfo,
-  DispatchAgentList,
   MissionState,
   SwarmxRuntime,
   ToolExecuteContextLike,
@@ -24,21 +22,6 @@ import type {
 import type { RosterAgent } from "../roster";
 import { asArguments, isVerificationGateReceipt } from "./errors";
 import type { VerificationGateReceipt } from "./errors";
-
-function normalizeAgentList(listed: DispatchAgentList): readonly RosterAgent[] {
-  // `Array.isArray` does not narrow `readonly T[]` out of the union, hence the
-  // explicit casts on both branches.
-  const raw = Array.isArray(listed)
-    ? (listed as readonly DispatchAgentInfo[])
-    : (listed as { readonly data: readonly DispatchAgentInfo[] }).data;
-  return raw.map((agent) => ({
-    id: agent.id,
-    name: agent.name,
-    ...(agent.description === undefined ? {} : { description: agent.description }),
-    mode: agent.mode,
-    hidden: agent.hidden,
-  }));
-}
 
 async function loadRosterEntries(
   tool: string,
@@ -51,7 +34,7 @@ async function loadRosterEntries(
     throw new LocalToolError(tool, "runtime_unavailable", "no agent roster reader is wired");
   }
   try {
-    return normalizeAgentList(await reader());
+    return dispatchAgentList(await reader());
   } catch (error) {
     throw new LocalToolError(
       tool,
@@ -465,7 +448,7 @@ async function resolveCallerMode(
 
   let caller: RosterAgent | undefined;
   try {
-    caller = normalizeAgentList(await runtime.listAgents()).find((agent) => agent.id === context.agent);
+    caller = dispatchAgentList(await runtime.listAgents()).find((agent) => agent.id === context.agent);
   } catch {
     throw new LocalToolError(tool, "runtime_unavailable", "cannot verify the calling agent");
   }

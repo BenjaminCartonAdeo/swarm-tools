@@ -7,6 +7,7 @@
  * offset of the first syntax error, which is what a coordinator needs to fix it.
  */
 import type { CellKind, CellSpec } from "./types.js";
+import { isRecord } from "../workunit/commands/json.js";
 
 const PLAN_INFO = "swarmx-mission";
 const CELL_KINDS: readonly string[] = ["work", "research", "audit", "publish"];
@@ -14,10 +15,6 @@ const CELL_KINDS: readonly string[] = ["work", "research", "audit", "publish"];
 interface FencedBlock {
   info: string;
   body: string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function normalizeNewlines(text: string): string {

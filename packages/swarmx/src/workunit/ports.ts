@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { hostname as osHostname } from "node:os";
 import type { DatabaseAdapter } from "swarm-mail";
 import { LocalToolError, type SwarmxRuntime } from "../types.js";
+import { isRecord } from "./commands/json.js";
 import { createMissionCommands, type MissionCommands } from "./commands.js";
 import {
   DefiniteEffectError,
@@ -29,10 +30,6 @@ import { completeDowngrade, getOrCreateHostInstanceId, hasLiveMission, isDowngra
 import { hiveFor } from "../hive-access.js";
 
 const SWARM_REVIEW_FEEDBACK_TOOL = "swarm_review_feedback";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** Exact `{success:false,error:string}` payload returned by a rejected review feedback. */
 function isFeedbackRejection(value: unknown): boolean {

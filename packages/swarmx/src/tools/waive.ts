@@ -8,8 +8,7 @@
  */
 import {
   LocalToolError,
-  type DispatchAgentList,
-  type DispatchAgentInfo,
+  dispatchAgentList,
   type SwarmxRuntime,
   type ToolExecuteContextLike,
   type ToolExecuteResult,
@@ -18,11 +17,6 @@ import { loadCellSpec, setWaiver } from "../workunit/specs";
 
 const TOOL = "swarm_waive_dependency";
 const COORDINATOR_AGENTS = new Set(["build", "plan", "swarm/swarm-coordinator"]);
-
-function agentList(listed: DispatchAgentList): readonly DispatchAgentInfo[] {
-  if (Array.isArray(listed)) return listed as readonly DispatchAgentInfo[];
-  return (listed as { readonly data: readonly DispatchAgentInfo[] }).data;
-}
 
 async function requireCoordinator(
   runtime: SwarmxRuntime,
@@ -34,7 +28,7 @@ async function requireCoordinator(
   if (runtime.listAgents === undefined) {
     throw new LocalToolError(TOOL, "runtime_unavailable", "cannot verify the calling agent");
   }
-  const caller = agentList(await runtime.listAgents()).find((agent) => agent.id === context.agent);
+  const caller = dispatchAgentList(await runtime.listAgents()).find((agent) => agent.id === context.agent);
   if (caller === undefined || caller.mode !== "primary") {
     throw new LocalToolError(TOOL, "conflict", "only the canonical swarm coordinator may waive a dependency");
   }

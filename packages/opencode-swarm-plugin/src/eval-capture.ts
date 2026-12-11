@@ -123,7 +123,7 @@ export type EvalRecord = z.infer<typeof EvalRecordSchema>;
 /**
  * Partial record for in-progress capture
  */
-export type PartialEvalRecord = Partial<EvalRecord> & {
+type PartialEvalRecord = Partial<EvalRecord> & {
   id: string;
   timestamp: string;
   task: string;
@@ -220,19 +220,19 @@ export type CoordinatorSession = z.infer<typeof CoordinatorSessionSchema>;
 /**
  * Default path for eval data
  */
-export const DEFAULT_EVAL_DATA_PATH = ".opencode/eval-data.jsonl";
+const DEFAULT_EVAL_DATA_PATH = ".opencode/eval-data.jsonl";
 
 /**
  * Get the eval data file path for a project
  */
-export function getEvalDataPath(projectPath: string): string {
+function getEvalDataPath(projectPath: string): string {
   return path.join(projectPath, DEFAULT_EVAL_DATA_PATH);
 }
 
 /**
  * Ensure the eval data directory exists
  */
-export function ensureEvalDataDir(projectPath: string): void {
+function ensureEvalDataDir(projectPath: string): void {
   const evalPath = getEvalDataPath(projectPath);
   const dir = path.dirname(evalPath);
   if (!fs.existsSync(dir)) {
@@ -243,7 +243,7 @@ export function ensureEvalDataDir(projectPath: string): void {
 /**
  * Append an eval record to the JSONL file
  */
-export function appendEvalRecord(
+function appendEvalRecord(
   projectPath: string,
   record: EvalRecord | PartialEvalRecord,
 ): void {
@@ -256,7 +256,7 @@ export function appendEvalRecord(
 /**
  * Read all eval records from a project
  */
-export function readEvalRecords(projectPath: string): EvalRecord[] {
+function readEvalRecords(projectPath: string): EvalRecord[] {
   const evalPath = getEvalDataPath(projectPath);
   if (!fs.existsSync(evalPath)) {
     return [];
@@ -274,7 +274,7 @@ export function readEvalRecords(projectPath: string): EvalRecord[] {
 /**
  * Read partial records (for updating in-progress records)
  */
-export function readPartialRecords(projectPath: string): PartialEvalRecord[] {
+function readPartialRecords(projectPath: string): PartialEvalRecord[] {
   const evalPath = getEvalDataPath(projectPath);
   if (!fs.existsSync(evalPath)) {
     return [];
@@ -289,7 +289,7 @@ export function readPartialRecords(projectPath: string): PartialEvalRecord[] {
 /**
  * Update an existing record by ID
  */
-export function updateEvalRecord(
+function updateEvalRecord(
   projectPath: string,
   id: string,
   updates: Partial<EvalRecord>,
@@ -475,7 +475,7 @@ export function finalizeEvalRecord(params: {
 /**
  * Capture human feedback on a decomposition
  */
-export function captureHumanFeedback(params: {
+function captureHumanFeedback(params: {
   epicId: string;
   projectPath: string;
   accepted: boolean;
@@ -498,7 +498,7 @@ export function captureHumanFeedback(params: {
  *
  * Filters to only complete records with outcomes.
  */
-export function exportForEvalite(projectPath: string): Array<{
+function exportForEvalite(projectPath: string): Array<{
   input: { task: string; context?: string };
   expected: {
     minSubtasks: number;
@@ -530,7 +530,7 @@ export function exportForEvalite(projectPath: string): Array<{
 /**
  * Get statistics about captured eval data
  */
-export function getEvalDataStats(projectPath: string): {
+function getEvalDataStats(projectPath: string): {
   totalRecords: number;
   completeRecords: number;
   successRate: number;

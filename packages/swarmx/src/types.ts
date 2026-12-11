@@ -311,18 +311,7 @@ export class UnsupportedToolError extends Error {
   }
 }
 
-export type MissionStatus = "idle" | "planning" | "dispatching" | "review" | "done" | "failed";
-
 export type MissionTaskStatus = "pending" | "in_progress" | "blocked" | "completed" | "failed";
-
-/** One decomposed unit of work tracked by a mission. */
-export interface MissionTask {
-  readonly id: string;
-  readonly title: string;
-  readonly files: readonly string[];
-  readonly agent?: string;
-  status: MissionTaskStatus;
-}
 
 /** Execution mode of a mission: read-only audit vs. implementation. */
 export type MissionMode = "audit" | "dev";
@@ -557,6 +546,12 @@ export type DispatchAgentList =
 
 /** Async roster reader bound to a mission store (defaults to an empty roster). */
 export type DispatchAgentLister = () => Promise<DispatchAgentList>;
+
+/** Unwraps `ctx.agent.list()`'s array-or-`{ data }` shape into a plain agent array. */
+export function dispatchAgentList(listed: DispatchAgentList): readonly DispatchAgentInfo[] {
+  if (Array.isArray(listed)) return listed as readonly DispatchAgentInfo[];
+  return (listed as { readonly data: readonly DispatchAgentInfo[] }).data;
+}
 
 /** Parsed `<!-- swarmx:cell=<id>; epic=<id> -->` marker. */
 export interface CellMarker {

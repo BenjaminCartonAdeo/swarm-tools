@@ -47,7 +47,7 @@ import {
 } from "./runtime";
 
 /** Root-cause argument names owned by the plugin; stripped before the backend call. */
-export const RETRY_CAUSE_ARG_NAMES = ["failure_reason", "failed_command", "error_excerpt"] as const;
+const RETRY_CAUSE_ARG_NAMES = ["failure_reason", "failed_command", "error_excerpt"] as const;
 
 /**
  * Appends the root-cause section to the backend-generated retry prompt.
@@ -55,7 +55,7 @@ export const RETRY_CAUSE_ARG_NAMES = ["failure_reason", "failed_command", "error
  * Fail-closed: an output that carries no prompt is refused rather than returned
  * without the cause.
  */
-export function injectRetryRootCause(tool: string, output: unknown, section: string): unknown {
+function injectRetryRootCause(tool: string, output: unknown, section: string): unknown {
   const parsed = typeof output === "string" ? parseBackendJson(output) : asArguments(output);
   if (parsed !== undefined && typeof parsed.prompt === "string") {
     return { ...parsed, prompt: `${parsed.prompt}\n\n${section}` };
@@ -268,7 +268,7 @@ export async function runSpawnRetry(
   return { output: composed.output };
 }
 
-export const COORDINATOR_ONLY_TOOL_NAMES = new Set([
+const COORDINATOR_ONLY_TOOL_NAMES = new Set([
   "hive_close",
   "hive_create",
   "hive_create_epic",
@@ -288,7 +288,7 @@ export const COORDINATOR_ONLY_TOOL_NAMES = new Set([
   "swarm_set_budget",
   "swarm_start_mission",
 ]);
-export const SUBAGENT_FORBIDDEN_TOOL_NAMES = new Set([
+const SUBAGENT_FORBIDDEN_TOOL_NAMES = new Set([
   "hivemind_remove",
   "skills_add_script",
   "skills_create",
@@ -332,7 +332,7 @@ export async function requireCoordinatorOrMissionOwner(
   }
 }
 
-export function matchesAgentIdentity(requested: unknown, expected: string): boolean {
+function matchesAgentIdentity(requested: unknown, expected: string): boolean {
   if (typeof requested !== "string") return false;
   const normalize = (value: string) =>
     value

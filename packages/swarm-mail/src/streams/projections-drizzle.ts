@@ -58,6 +58,7 @@ export interface Reservation {
   reason: string | null;
   created_at: number;
   expires_at: number;
+  lock_holder_id?: string | null;
 }
 
 export interface Conflict {
@@ -312,6 +313,7 @@ export async function getActiveReservationsDrizzle(
     reason: row.reason,
     created_at: row.created_at,
     expires_at: row.expires_at,
+    lock_holder_id: row.lock_holder_id,
   }));
 }
 

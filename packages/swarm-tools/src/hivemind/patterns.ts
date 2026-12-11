@@ -3,6 +3,8 @@
  *
  * Kept free of I/O so the filters are trivially testable.
  */
+import { createHash } from "node:crypto";
+
 import { swarmMemory } from "../cli.js";
 import type { MemoryResult } from "../cli.js";
 
@@ -10,9 +12,7 @@ export const ACTIVE_MEMORY_HASH_LIMIT = 100;
 const HASH_PRUNE_COUNT = 20;
 
 export function hashContent(text: string): string {
-  // Simple hash for dedup - first 100 chars normalized + length
-  const normalized = text.slice(0, 100).toLowerCase().replace(/\s+/g, " ").trim();
-  return `${normalized.length}:${normalized.slice(0, 50)}`;
+  return createHash("sha1").update(text.slice(0, 100)).digest("hex");
 }
 
 // Content hash cache to prevent duplicates within session
@@ -75,10 +75,7 @@ const ENTITY_PATTERNS = [
 ];
 
 const SKIP_PATTERNS = [
-  /^(ok|okay|sure|yes|no|thanks|thank you|got it|understood)\.?$/i,
-  /^(hi|hello|hey|bye|goodbye)\.?$/i,
   /<hivemind-context>[\s\S]*<\/hivemind-context>/,
-  /^\s*$/,
 ];
 
 const SYSTEM_MESSAGE_PATTERNS = [

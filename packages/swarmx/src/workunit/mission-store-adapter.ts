@@ -8,6 +8,7 @@
  */
 import type { DatabaseAdapter } from "swarm-mail";
 import { DEFAULT_WORKER_SHARE, type LegacyLifecycleReader, type MissionStore } from "../state.js";
+import { isRecord } from "./commands/json.js";
 import type { ConsolidationState, MissionCellSnapshot, MissionState } from "../types.js";
 import {
   type AssignmentRow,
@@ -51,10 +52,6 @@ export interface WorkUnitMissionStore extends MissionStore {
 }
 
 const DEFAULT_SHARE_AGENT = "swarm-worker";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;

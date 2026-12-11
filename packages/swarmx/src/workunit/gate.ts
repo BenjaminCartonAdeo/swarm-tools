@@ -13,7 +13,7 @@ import {
   DispatchGateError,
   type CellMarker,
   type DispatchAgentInfo,
-  type DispatchAgentList,
+  dispatchAgentList,
 } from "../types";
 import type { DispatchBeforeEvent } from "../dispatch";
 import type { WorkUnitRuntime } from "./ports";
@@ -21,7 +21,8 @@ import { getMission, listUnits } from "./mission";
 import { CLEANUP_LOCK_STALE_MS, cleanupLockName, isWorkUnitLockActive } from "./locks";
 import { loadCellSpec, listCellSpecs, type CellSpecRow } from "./specs";
 import { derivedCellStatus } from "./derived-status";
-import { cellMarker, promptReferenceMode } from "../start/prompt";
+import { cellMarker, normalizePrompt, promptReferenceMode } from "../start/prompt";
+import { asRecord } from "../start/mission-cells";
 
 /** Name of the V2 tool that dispatches a subtask to an agent. */
 export const DISPATCH_TOOL_NAME = "subagent";
@@ -67,33 +68,15 @@ export interface GateContext {
   readonly budgetCharge: number;
 }
 
-function normalizeAgentList(listed: DispatchAgentList): readonly DispatchAgentInfo[] {
-  // `Array.isArray` does not narrow `readonly T[]` out of the union, hence the
-  // explicit cast on the `{ data }` branch.
-  if (Array.isArray(listed)) return listed as readonly DispatchAgentInfo[];
-  return (listed as { readonly data: readonly DispatchAgentInfo[] }).data;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
 function promptCandidates(input: unknown): string[] {
   const record = asRecord(input);
-  if (record === undefined) return [];
+  if (record === null) return [];
   const candidates: string[] = [];
   if (typeof record.prompt === "string" && record.prompt.length > 0) candidates.push(record.prompt);
   if (typeof record.description === "string" && record.description.length > 0) {
     candidates.push(record.description);
   }
   return candidates;
-}
-
-/** Canonicalizes a prompt for byte comparison (`\r\n` → `\n`, then trailing whitespace). */
-function normalizePrompt(text: string): string {
-  return text.replace(/\r\n/g, "\n").trimEnd();
 }
 
 /**
@@ -145,7 +128,7 @@ export function extractCellMarker(input: unknown): CellMarker {
 }
 
 async function requireCoordinatorCaller(store: LegacyMissionStateStore, callerID: string): Promise<void> {
-  const caller = normalizeAgentList(await store.listAgents()).find((agent) => agent.id === callerID);
+  const caller = dispatchAgentList(await store.listAgents()).find((agent) => agent.id === callerID);
   const coordinatorIDs = new Set(["swarm/swarm-coordinator", "build", "plan"]);
   if (
     caller === undefined ||
@@ -165,7 +148,7 @@ async function requireDispatchableAgent(
   store: LegacyMissionStateStore,
   agentID: string,
 ): Promise<DispatchAgentInfo> {
-  const roster = normalizeAgentList(await store.listAgents());
+  const roster = dispatchAgentList(await store.listAgents());
   const found = roster.find((agent) => agent.id === agentID);
   if (found === undefined) {
     throw new DispatchGateError(
@@ -201,13 +184,13 @@ function firstDivergence(expected: string, got: string): number {
 
 function bareMarker(input: unknown, marker: CellMarker): boolean {
   const record = asRecord(input);
-  if (record === undefined || typeof record.prompt !== "string") return false;
+  if (record === null || typeof record.prompt !== "string") return false;
   return normalizePrompt(record.prompt) === normalizePrompt(cellMarker(marker.cellID, marker.epicID));
 }
 
 function attachDispatchToken(input: unknown, dispatchToken: string, cellID: string): void {
   const record = asRecord(input);
-  if (record === undefined || typeof record.prompt !== "string") {
+  if (record === null || typeof record.prompt !== "string") {
     throw new DispatchGateError(
       "dispatch_token_missing",
       cellID,
@@ -236,7 +219,7 @@ const PROMPT_MISMATCH_RUNBOOK = "swarmx-runbooks/references/prompt-mismatch.md";
 
 function enforcePromptIntegrity(input: unknown, marker: CellMarker, spec: CellSpecRow): void {
   const record = asRecord(input);
-  if (record === undefined || typeof record.prompt !== "string") return;
+  if (record === null || typeof record.prompt !== "string") return;
   const raw = record.prompt;
   const expected = normalizePrompt(spec.renderedPrompt);
 

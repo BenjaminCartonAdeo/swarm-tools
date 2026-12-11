@@ -23,6 +23,7 @@ import {
   type MissionStorageLike,
 } from "./storage";
 import { assertLegacyLifecycleWritable, LegacyLifecycleReadOnlyError } from "./tombstone";
+import { isRetryCauseRecord } from "../workunit/projection/retry-causes";
 
 /** Default ceiling for the `swarm-worker` share of spawns. */
 export const DEFAULT_WORKER_SHARE = 0.2;
@@ -100,19 +101,6 @@ function isConsolidationState(value: unknown): value is ConsolidationState {
   );
 }
 
-function isRetryCauseRecord(value: unknown): value is RetryCauseRecord {
-  return (
-    isRecord(value) &&
-    (value.failureReason === undefined || typeof value.failureReason === "string") &&
-    (value.failedCommand === undefined || typeof value.failedCommand === "string") &&
-    (value.errorExcerpt === undefined || typeof value.errorExcerpt === "string") &&
-    typeof value.cellID === "string" &&
-    typeof value.epicID === "string" &&
-    typeof value.attempt === "number" &&
-    typeof value.ts === "string"
-  );
-}
-
 /** Structural check of a persisted mission document. */
 export function isMissionState(value: unknown): value is MissionState {
   return (
@@ -137,12 +125,7 @@ function emptyCounts(): MissionCounts {
 }
 
 function cloneCounts(counts: MissionCounts): MissionCounts {
-  return {
-    spawns: counts.spawns,
-    cells: counts.cells,
-    attemptsByCell: { ...counts.attemptsByCell },
-    workerSpawns: counts.workerSpawns,
-  };
+  return structuredClone(counts);
 }
 
 /**

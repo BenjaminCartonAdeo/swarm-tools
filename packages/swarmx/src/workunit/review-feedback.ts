@@ -10,6 +10,8 @@
  * dropping the field.
  */
 
+import { isRecord } from "./commands/json.js";
+
 /** Upper bound, in characters, of the serialized `issues` payload. */
 export const REVIEW_FEEDBACK_MAX_CHARS = 2_000;
 
@@ -39,10 +41,6 @@ export type ReviewFeedbackSource = Readonly<{
 }>;
 
 const ISSUE_TEXT_KEYS = ["message", "description", "summary", "issue", "title", "reason"] as const;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** Parses a JSON text, reporting failure instead of throwing. */
 function tryParse(text: string): { ok: true; value: unknown } | { ok: false } {

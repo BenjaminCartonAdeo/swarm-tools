@@ -30,13 +30,13 @@ export const COMPACTION_HOOK_NAME = "compaction" as const;
 export const MAX_FACTS_BYTES = 8192;
 
 /** Default number of cell lines before truncation. */
-export const MAX_CELL_LINES = 25;
+const MAX_CELL_LINES = 25;
 
 /** Default number of ready-cell lines before truncation. */
-export const MAX_READY_LINES = 10;
+const MAX_READY_LINES = 10;
 
 /** Default number of characters kept from a cell title. */
-export const MAX_TITLE_CHARS = 60;
+const MAX_TITLE_CHARS = 60;
 
 const MAX_ID_CHARS = 64;
 const MAX_AGENT_CHARS = 48;
@@ -44,7 +44,7 @@ const OPENING_TAG = "<swarmx_facts>";
 const CLOSING_TAG = "</swarmx_facts>";
 
 /** Text to push onto `event.system` as `{ type: "text", text }`. */
-export interface CompactionContribution {
+interface CompactionContribution {
   readonly text: string;
 }
 
@@ -55,7 +55,7 @@ export interface CompactionContribution {
  * `pendingOrphans` is the count of `pending` ledger entries (see
  * `selectPendingOrphans`); absent cells are derived from the ledger.
  */
-export interface CompactionOptions {
+interface CompactionOptions {
   readonly cells?: readonly MissionCellSnapshot[];
   readonly attempts?: readonly DispatchAttempt[];
   readonly assignments?: Readonly<Record<string, string>>;

@@ -32,20 +32,6 @@ export type {
   QueryAdapter,
   QueryCellsOptions,
   UpdateCellOptions,
-  // Backward compatibility aliases
-  Bead,
-  BeadAdapter,
-  BeadComment,
-  BeadDependency,
-  BeadLabel,
-  BeadsAdapter,
-  BeadsAdapterFactory,
-  BeadsSchemaAdapter,
-  BeadStatus,
-  BeadType,
-  CreateBeadOptions,
-  UpdateBeadOptions,
-  QueryBeadsOptions,
 } from "../types/hive-adapter.js";
 
 // Event types
