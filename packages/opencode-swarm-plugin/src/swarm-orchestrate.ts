@@ -21,14 +21,12 @@
 
 import { tool } from "@opencode-ai/plugin";
 import { z } from "zod";
-import { minimatch } from "minimatch";
 import {
   type AgentProgress,
   AgentProgressSchema,
   type Bead,
   BeadSchema,
   type Evaluation,
-  EvaluationSchema,
   type SpawnedAgent,
   type SwarmStatus,
   SwarmStatusSchema,
@@ -86,13 +84,10 @@ import { getGitCommitInfo } from "./utils/git-commit-info";
 import { classifyCompletionFailure } from "./orchestrate/completion-failure.js";
 import { resolveCompletionDeferred } from "./orchestrate/completion-deferred.js";
 import { recordCompletionPatterns } from "./orchestrate/completion-patterns.js";
+import { evaluateCompletionGates } from "./orchestrate/completion-gates.js";
+export { validateContract } from "./orchestrate/completion-gates.js";
 import { captureCoordinatorEvent, type EvalRecord } from "./eval-capture.js";
 import { formatResearcherPrompt } from "./swarm-prompts";
-import {
-  runVerificationGate,
-  type VerificationGateResult,
-  type VerificationStep,
-} from "./swarm-verify";
 
 // ============================================================================
 // Helper Functions
@@ -145,133 +140,6 @@ export function generateWorkerHandoff(params: {
 
   // Validate against schema
   return WorkerHandoffSchema.parse(handoff);
-}
-
-/**
- * Validate that files_touched is a subset of files_owned (supports globs)
- *
- * Checks contract compliance - workers should only modify files they own.
- * Glob patterns in files_owned are matched against files_touched paths.
- *
- * @param files_touched - Actual files modified by the worker
- * @param files_owned - Files the worker is allowed to modify (may include globs)
- * @returns Validation result with violations list
- *
- * @example
- * ```typescript
- * // Exact match - passes
- * validateContract(["src/a.ts"], ["src/a.ts", "src/b.ts"])
- * // => { valid: true, violations: [] }
- *
- * // Glob match - passes
- * validateContract(["src/auth/service.ts"], ["src/auth/**"])
- * // => { valid: true, violations: [] }
- *
- * // Violation - fails
- * validateContract(["src/other.ts"], ["src/auth/**"])
- * // => { valid: false, violations: ["src/other.ts"] }
- * ```
- */
-export function validateContract(
-  files_touched: string[],
-  files_owned: string[]
-): { valid: boolean; violations: string[] } {
-  // Empty files_touched is valid (read-only work)
-  if (files_touched.length === 0) {
-    return { valid: true, violations: [] };
-  }
-
-  const violations: string[] = [];
-
-  for (const touchedFile of files_touched) {
-    let matched = false;
-
-    for (const ownedPattern of files_owned) {
-      // Check if pattern is a glob or exact match
-      if (ownedPattern.includes("*") || ownedPattern.includes("?")) {
-        // Glob pattern - use minimatch
-        if (minimatch(touchedFile, ownedPattern)) {
-          matched = true;
-          break;
-        }
-      } else {
-        // Exact match
-        if (touchedFile === ownedPattern) {
-          matched = true;
-          break;
-        }
-      }
-    }
-
-    if (!matched) {
-      violations.push(touchedFile);
-    }
-  }
-
-  return {
-    valid: violations.length === 0,
-    violations,
-  };
-}
-
-/**
- * Get files_owned for a subtask from DecompositionGeneratedEvent
- *
- * Queries the event log for the decomposition that created this epic,
- * then extracts the files array for the matching subtask.
- *
- * @param projectKey - Project path
- * @param epicId - Epic ID
- * @param subtaskId - Subtask cell ID  
- * @returns Array of file patterns this subtask owns, or null if not found
- */
-async function getSubtaskFilesOwned(
-  projectKey: string,
-  epicId: string,
-  subtaskId: string
-): Promise<string[] | null> {
-  try {
-    // Import readEvents from swarm-mail
-    const { readEvents } = await import("swarm-mail");
-    
-    // Query for decomposition_generated events for this epic
-    const events = await readEvents({
-      projectKey,
-      types: ["decomposition_generated"],
-    }, projectKey);
-    
-    // Find the event for this epic
-    const decompositionEvent = events.find((e: any) => 
-      e.type === "decomposition_generated" && e.epic_id === epicId
-    );
-    
-    if (!decompositionEvent) {
-      console.warn(`[swarm_complete] No decomposition event found for epic ${epicId}`);
-      return null;
-    }
-    
-    // Extract subtask index from subtask ID (e.g., "bd-abc123.0" -> 0)
-    // Subtask IDs follow pattern: epicId.index
-    const subtaskMatch = subtaskId.match(/\.(\d+)$/);
-    if (!subtaskMatch) {
-      console.warn(`[swarm_complete] Could not parse subtask index from ${subtaskId}`);
-      return null;
-    }
-    
-    const subtaskIndex = parseInt(subtaskMatch[1], 10);
-    const subtasks = (decompositionEvent as any).subtasks || [];
-    
-    if (subtaskIndex >= subtasks.length) {
-      console.warn(`[swarm_complete] Subtask index ${subtaskIndex} out of range (${subtasks.length} subtasks)`);
-      return null;
-    }
-    
-    const subtask = subtasks[subtaskIndex];
-    return subtask.files || [];
-  } catch (error) {
-    console.error(`[swarm_complete] Failed to query subtask files:`, error);
-    return null;
-  }
 }
 
 /**
@@ -1229,123 +1097,24 @@ Continuing with completion, but this should be fixed for future subtasks.`;
         }
       } catch {}
 
-      // Run Verification Gate unless explicitly skipped
-      let verificationResult: VerificationGateResult | null = null;
-
-      if (!args.skip_verification && args.files_touched?.length) {
-        verificationResult = await runVerificationGate(
-          args.files_touched,
-          false,
-          args.project_key,
-        );
-
-        // Block completion if verification failed
-        if (!verificationResult.passed) {
-          return JSON.stringify(
-            {
-              success: false,
-              error: "Verification Gate FAILED - fix issues before completing",
-              verification: {
-                passed: false,
-                summary: verificationResult.summary,
-                blockers: verificationResult.blockers,
-                steps: verificationResult.steps.map((s) => ({
-                  name: s.name,
-                  passed: s.passed,
-                  skipped: s.skipped,
-                  skipReason: s.skipReason,
-                  error: s.error?.slice(0, 200),
-                })),
-              },
-              hint:
-                verificationResult.blockers.length > 0
-                  ? `Fix these issues: ${verificationResult.blockers.map((b, i) => `${i + 1}. ${b}`).join(", ")}. Use skip_verification=true only as last resort.`
-                  : "Fix the failing checks and try again. Use skip_verification=true only as last resort.",
-              gate_function:
-                "IDENTIFY → RUN → READ → VERIFY → CLAIM (you are at VERIFY, claim blocked)",
-            },
-            null,
-            2,
-          );
-        }
+      // Run verification, contract and evaluation gates (order preserved)
+      const gates = await evaluateCompletionGates({
+        projectKey: args.project_key,
+        beadId: args.bead_id,
+        filesTouched: args.files_touched,
+        skipVerification: args.skip_verification,
+        evaluation: args.evaluation,
+      });
+      if (gates.kind === "rejected") {
+        return JSON.stringify(gates.payload, null, 2);
       }
+      const {
+        verificationResult,
+        contractValidation,
+        contractWarning,
+        parsedEvaluation,
+      } = gates;
 
-      // Contract Validation - check files_touched against WorkerHandoff contract
-      let contractValidation: { valid: boolean; violations: string[] } | null = null;
-      let contractWarning: string | undefined;
-
-      if (args.files_touched && args.files_touched.length > 0) {
-        // Extract epic ID from subtask ID
-        const isSubtask = args.bead_id.includes(".");
-        
-        if (isSubtask) {
-          const epicId = args.bead_id.split(".")[0];
-          
-          // Query decomposition event for files_owned
-          const filesOwned = await getSubtaskFilesOwned(
-            args.project_key,
-            epicId,
-            args.bead_id
-          );
-          
-          if (filesOwned) {
-            contractValidation = validateContract(args.files_touched, filesOwned);
-            
-            if (!contractValidation.valid) {
-              // Contract violation - log warning (don't block completion)
-              contractWarning = `⚠️  CONTRACT VIOLATION: Modified files outside owned scope
-              
-**Files owned**: ${filesOwned.join(", ")}
-**Files touched**: ${args.files_touched.join(", ")}
-**Violations**: ${contractValidation.violations.join(", ")}
-
-This indicates scope creep - the worker modified files they weren't assigned.
-This will be recorded as a negative learning signal.`;
-
-              console.warn(`[swarm_complete] ${contractWarning}`);
-            } else {
-              console.log(`[swarm_complete] Contract validation passed: all ${args.files_touched.length} files within owned scope`);
-            }
-          } else {
-            console.warn(`[swarm_complete] Could not retrieve files_owned for contract validation - skipping`);
-          }
-        }
-      }
-
-      // Parse and validate evaluation if provided
-      let parsedEvaluation: Evaluation | undefined;
-      if (args.evaluation) {
-        try {
-          parsedEvaluation = EvaluationSchema.parse(
-            JSON.parse(args.evaluation),
-          );
-        } catch (error) {
-          return JSON.stringify(
-            {
-              success: false,
-              error: "Invalid evaluation format",
-              details:
-                error instanceof z.ZodError ? error.issues : String(error),
-            },
-            null,
-            2,
-          );
-        }
-
-        // If evaluation failed, don't complete
-        if (!parsedEvaluation.passed) {
-          return JSON.stringify(
-            {
-              success: false,
-              error: "Self-evaluation failed",
-              retry_suggestion: parsedEvaluation.retry_suggestion,
-              feedback: parsedEvaluation.overall_feedback,
-            },
-            null,
-            2,
-          );
-        }
-      }
 
       // Close the cell using HiveAdapter (not bd CLI)
       // Pass resultText (summary + commit info) as both reason and result
