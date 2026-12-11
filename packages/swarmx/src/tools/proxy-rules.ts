@@ -26,6 +26,7 @@ import { asArguments, parseBackendJson, requireStringInput } from "./errors";
 import {
   isLiveMission,
   loadRosterEntries,
+  nativeWorkerUnit,
   requireAssignedAgentName,
   requireAssignedWorkerScope,
   requireCoordinator,
@@ -409,9 +410,11 @@ async function runCompletionFlow(
   }
   requireAssignedAgentName("swarm_complete", args.agent_name, scope.agent);
   if (args.start_time === undefined) {
-    // The submission time is only a fallback: a missing start_time means the
-    // worker never recorded when the cell started, so the duration evidence
-    // is lost. Record the violation, then keep the lenient fallback.
+    // The assignment clock is the only truthful fallback: a worker that never
+    // recorded when the cell started still has the WorkUnit creation time. The
+    // violation names it so the derived duration is auditable, then the
+    // lenient path still succeeds.
+    const { unit } = await nativeWorkerUnit(runtime, scope, "swarm_complete");
     emitViolation(runtime.sessionEvents, {
       sessionID: resolveSessionID(runtime, context),
       epicID: scope.marker.epicID,
@@ -420,6 +423,8 @@ async function runCompletionFlow(
         tool: "swarm_complete",
         bead_id: beadID,
         agent_name: args.agent_name,
+        fallback: "unit.created_at",
+        fallback_start_time: unit.created_at,
       },
     });
   }
