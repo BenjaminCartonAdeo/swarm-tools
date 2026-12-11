@@ -230,4 +230,31 @@ describe("swarm_finish on an unsuccessful mission", () => {
     const row = await missionRow(rig.db, mission.id);
     expect(JSON.parse(String(row.meta_json))).toEqual({ flags: ["no_consolidate"] });
   });
+
+  test("finish with a reason persists it under meta_json.finish, not cancel", async () => {
+    const rig = await createRig();
+    const epicID = await seedEpic(rig);
+    const mission = await seedMission(rig, epicID);
+    await rig.db.query("UPDATE swarmx_missions SET meta_json = ? WHERE id = ?", [
+      JSON.stringify({ flags: ["no_consolidate"], jira_key: "SPOM-1" }),
+      mission.id,
+    ]);
+
+    const result = await rig.tool.execute({ reason: "NO-GO: 12 blockers" }, context());
+    expect(result.output).toMatchObject({ finished: true, state: "FINISHED" });
+
+    const row = await missionRow(rig.db, mission.id);
+    const meta = JSON.parse(String(row.meta_json)) as {
+      flags?: string[];
+      jira_key?: string;
+      cancel?: unknown;
+      finish?: { reason?: string; actor?: string; at?: number };
+    };
+    expect(meta).toMatchObject({
+      flags: ["no_consolidate"],
+      jira_key: "SPOM-1",
+      finish: { reason: "NO-GO: 12 blockers", actor: SESSION, at: expect.any(Number) },
+    });
+    expect(meta.cancel).toBeUndefined();
+  });
 });

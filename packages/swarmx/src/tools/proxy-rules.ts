@@ -29,6 +29,7 @@ import {
 import { asArguments, parseBackendJson, requireStringInput } from "./errors";
 import {
   isLiveMission,
+  latestCellUnit,
   loadRosterEntries,
   nativeWorkerUnit,
   requireAssignedAgentName,
@@ -124,7 +125,7 @@ async function retryFeedbackSection(
   // swarmx: unresolved scope — no mission for this session, so no unit can be located.
   if (mission === null) return "";
   const units = await listUnits(nativeRuntime.db, mission.id);
-  const unit = [...units].reverse().find((entry) => entry.cell_id === cellID);
+  const unit = latestCellUnit(units, cellID);
   // swarmx: unresolved scope — the cell has no recorded work unit, so no feedback exists to carry.
   if (unit === undefined) return "";
   const feedback = readReviewFeedback(unit);

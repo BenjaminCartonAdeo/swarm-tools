@@ -101,13 +101,13 @@ function context(): Record<string, unknown> {
 
 async function seedUnit(
   rig: Rig,
-  input: { id: string; state: string; verdict?: string | null; feedback?: string | null },
+  input: { id: string; state: string; verdict?: string | null; feedback?: string | null; attempt?: number },
 ): Promise<void> {
   await rig.db.query(
     `INSERT INTO swarmx_work_units
        (id, project, mission_pk, call_id, cell_id, idem_key, attempt_no, state, fence, worker_agent,
         review_verdict, review_feedback_json, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 1, ?, 4, ?, ?, ?, 0, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 4, ?, ?, ?, 0, ?)`,
     [
       input.id,
       PROJECT,
@@ -115,6 +115,7 @@ async function seedUnit(
       `call-${input.id}`,
       CELL,
       `idem-${input.id}`,
+      input.attempt ?? 1,
       input.state,
       "swarm/swarm-worker",
       input.verdict ?? null,
@@ -253,6 +254,7 @@ describe("swarm_spawn_retry carries the previous review feedback", () => {
     await seedOriginalSpec(rig);
     await seedUnit(rig, {
       id: "unit-c",
+      attempt: 1,
       state: "CHANGES_REQUESTED",
       verdict: "needs_changes",
       feedback: JSON.stringify([{ message: "first correction" }]),
@@ -262,6 +264,7 @@ describe("swarm_spawn_retry carries the previous review feedback", () => {
 
     await seedUnit(rig, {
       id: "unit-d",
+      attempt: 2,
       state: "CHANGES_REQUESTED",
       verdict: "needs_changes",
       feedback: JSON.stringify([{ message: "second correction" }]),
@@ -276,5 +279,53 @@ describe("swarm_spawn_retry carries the previous review feedback", () => {
     expect(units.filter((unit) => unit.cell_id === CELL)).toHaveLength(2);
     const mission = await getMission(rig.db, PROJECT, SESSION);
     expect(mission).not.toBeNull();
+  });
+
+  test("the newest attempt wins even when list order puts the old one last", async () => {
+    const rig = await createRig();
+    await seedOriginalSpec(rig);
+    // The stale attempt is written last, so list order (created_at, id) ends on
+    // it while attempt_no says it is older. The retry must read attempt 2.
+    await seedUnit(rig, {
+      id: "unit-attempt-2",
+      attempt: 2,
+      state: "CHANGES_REQUESTED",
+      verdict: "needs_changes",
+      feedback: JSON.stringify([{ message: "fresh correction" }]),
+    });
+    await seedUnit(rig, {
+      id: "unit-attempt-1",
+      attempt: 1,
+      state: "CHANGES_REQUESTED",
+      verdict: "needs_changes",
+      feedback: JSON.stringify([{ message: "stale correction" }]),
+    });
+
+    const prompt = promptOf(await rig.retryTool.execute(retryArgs({ attempt: 3 }), context()));
+
+    expect(prompt).toContain("fresh correction");
+    expect(prompt).not.toContain("stale correction");
+  });
+
+  test("the real double-encoded payload renders all twelve retry bullets", async () => {
+    const rig = await createRig();
+    await seedOriginalSpec(rig);
+    await seedUnit(rig, {
+      id: "unit-double-encoded",
+      state: "CHANGES_REQUESTED",
+      verdict: "needs_changes",
+      feedback: JSON.stringify(JSON.stringify(TWELVE_ISSUES)),
+    });
+
+    const prompt = promptOf(await rig.retryTool.execute(retryArgs(), context()));
+
+    expect(prompt.startsWith("## Review feedback (previous attempt)")).toBe(true);
+    for (const [index, issue] of TWELVE_ISSUES.entries()) {
+      expect(prompt).toContain(`- ${index + 1}. ${issueText(issue)}`);
+    }
+    const bullets = prompt.split("\n").filter((line) => /^- \d+\. /.test(line));
+    expect(bullets).toHaveLength(12);
+    // The unparsed shape would have rendered one JSON-string blob instead.
+    expect(prompt).not.toContain('"[{\\"file\\"');
   });
 });

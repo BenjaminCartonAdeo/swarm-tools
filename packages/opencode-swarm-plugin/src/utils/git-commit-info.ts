@@ -4,7 +4,7 @@ export interface GitCommitInfo {
   sha: string;
   message: string;
   branch: string;
-  /** Commit timestamp in epoch milliseconds. 0 when unknown (explicit SHA without a git lookup). */
+  /** Commit timestamp in epoch milliseconds. 0 when unknown (explicit foreign SHA). */
   committedAt: number;
 }
 
@@ -37,6 +37,32 @@ export interface AttributeCommitInput {
   head?: GitCommitInfo;
   /** When the task started, in epoch milliseconds. */
   startTime?: number;
+  /** Branch supplied by the caller for an explicit foreign SHA. */
+  branch?: string;
+  /** Repository directory used to look up an explicit foreign SHA's message. */
+  cwd?: string;
+}
+
+const SHA_PATTERN = /^[0-9a-f]{4,64}$/i;
+
+/**
+ * Reads the subject line of a commit that is not HEAD.
+ *
+ * Never attributes HEAD's branch: only the message is looked up. An invalid
+ * SHA or a failed lookup leaves the message empty rather than failing the run.
+ */
+function lookupCommitMessage(sha: string, cwd?: string): string {
+  if (!SHA_PATTERN.test(sha)) return "";
+  try {
+    return execSync(`git log -1 --format=%s ${sha}`, {
+      cwd,
+      encoding: "utf-8",
+      timeout: 5000,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -57,7 +83,12 @@ export function attributeCommit(
     if (input.head && input.head.sha === explicit) {
       return input.head;
     }
-    return { sha: explicit, message: "", branch: "", committedAt: 0 };
+    return {
+      sha: explicit,
+      message: lookupCommitMessage(explicit, input.cwd),
+      branch: input.branch?.trim() ?? "",
+      committedAt: 0,
+    };
   }
 
   if (!input.head) {

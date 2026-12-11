@@ -209,6 +209,30 @@ describe("swarm_status exposes review feedback", () => {
     expect(untouched.review_feedback).toBeNull();
     expect("review_feedback" in untouched).toBe(true);
   });
+
+  test("the real double-encoded production payload surfaces twelve issues", async () => {
+    const rig = await createRig();
+    const { epicID, cellIDs } = await seedEpic(rig, ["returned"]);
+    const missionPk = await seedMission(rig, epicID);
+    await seedUnit(rig, {
+      id: "unit-double-encoded",
+      missionPk,
+      cellID: cellIDs[0]!,
+      state: "CHANGES_REQUESTED",
+      verdict: "needs_changes",
+      feedback: JSON.stringify(JSON.stringify(TWELVE_ISSUES)),
+    });
+
+    const result = await rig.statusTool.execute({ epic_id: epicID }, context());
+    const agents = (result.output as { agents: LegacyAgentRow[] }).agents;
+    const returned = agents.find((agent) => agent.bead_id === cellIDs[0]) as unknown as {
+      review_feedback: FeedbackView & { truncated: boolean };
+    };
+
+    expect(returned.review_feedback.issues).toHaveLength(12);
+    expect(returned.review_feedback.issues).toEqual(TWELVE_ISSUES);
+    expect(returned.review_feedback.truncated).toBe(false);
+  });
 });
 
 describe("swarm_mission_status exposes review feedback and next actions", () => {
@@ -264,7 +288,35 @@ describe("readReviewFeedback", () => {
       review_feedback_json: JSON.stringify(TWELVE_ISSUES),
       updated_at: UPDATED_AT,
     });
-    expect(feedback).toEqual({ verdict: "needs_changes", issues: TWELVE_ISSUES, at: UPDATED_AT });
+    expect(feedback).toEqual({
+      verdict: "needs_changes",
+      issues: TWELVE_ISSUES,
+      truncated: false,
+      at: UPDATED_AT,
+    });
+  });
+
+  test("unwraps the production double-encoded payload into its twelve issues", () => {
+    const feedback = readReviewFeedback({
+      review_verdict: "needs_changes",
+      // How the tool schema + canonicalJson really store it: a JSON string of
+      // a JSON array, i.e. `"\"[{...}]\""`.
+      review_feedback_json: JSON.stringify(JSON.stringify(TWELVE_ISSUES)),
+      updated_at: UPDATED_AT,
+    });
+    expect(feedback?.issues).toHaveLength(12);
+    expect(feedback?.issues).toEqual(TWELVE_ISSUES);
+    expect(feedback?.truncated).toBe(false);
+    expect(feedback?.dropped_count).toBeUndefined();
+  });
+
+  test("unwraps a double-encoded { issues: [...] } payload", () => {
+    const issues = TWELVE_ISSUES.slice(0, 2);
+    const feedback = readReviewFeedback({
+      review_verdict: "needs_changes",
+      review_feedback_json: JSON.stringify(JSON.stringify({ issues })),
+    });
+    expect(feedback?.issues).toEqual(issues);
   });
 
   test("parses an { issues: [...] } object payload", () => {
@@ -280,7 +332,7 @@ describe("readReviewFeedback", () => {
   test("treats the literal null payload and the null column as no feedback", () => {
     expect(
       readReviewFeedback({ review_verdict: "needs_changes", review_feedback_json: "null" }),
-    ).toEqual({ verdict: "needs_changes", issues: [] });
+    ).toEqual({ verdict: "needs_changes", issues: [], truncated: false });
     expect(readReviewFeedback({ review_verdict: null, review_feedback_json: "null" })).toBeNull();
     expect(readReviewFeedback({ review_verdict: null, review_feedback_json: null })).toBeNull();
   });
@@ -290,7 +342,7 @@ describe("readReviewFeedback", () => {
       review_verdict: "needs_changes",
       review_feedback_json: "{not json",
     });
-    expect(feedback).toEqual({ verdict: "needs_changes", issues: ["{not json"] });
+    expect(feedback).toEqual({ verdict: "needs_changes", issues: ["{not json"], truncated: false });
   });
 
   test("a feedback payload without a verdict still surfaces the issues", () => {
@@ -321,6 +373,29 @@ describe("feedback truncation", () => {
     expect(issues.length).toBeLessThan(longIssues.length);
     expect(issues[0]).toEqual(longIssues[0]);
     expect(serializedLength(issues)).toBeLessThanOrEqual(REVIEW_FEEDBACK_MAX_CHARS);
+    // Truncation is reported, not silent.
+    expect(feedback?.truncated).toBe(true);
+    expect(feedback?.dropped_count).toBe(longIssues.length - issues.length);
+  });
+
+  test("a double-encoded long payload is cut at issue boundaries, never mid-array", () => {
+    const longIssues = Array.from({ length: 12 }, (_, index) => ({
+      file: `src/generated-${index}.ts`,
+      message: `correction ${index} `.repeat(20).trim(),
+    }));
+    const feedback = readReviewFeedback({
+      review_verdict: "needs_changes",
+      review_feedback_json: JSON.stringify(JSON.stringify(longIssues)),
+    });
+    const issues = feedback?.issues ?? [];
+
+    expect(issues.length).toBeGreaterThan(0);
+    expect(issues.length).toBeLessThan(longIssues.length);
+    // Kept issues stay whole objects: the old one-string result was the bug.
+    for (const [index, issue] of issues.entries()) expect(issue).toEqual(longIssues[index]);
+    expect(feedback?.truncated).toBe(true);
+    expect(feedback?.dropped_count).toBe(longIssues.length - issues.length);
+    expect(serializedLength(issues)).toBeLessThanOrEqual(REVIEW_FEEDBACK_MAX_CHARS);
   });
 
   test("a single oversized issue collapses to its serialized prefix, not to nothing", () => {
@@ -335,5 +410,6 @@ describe("feedback truncation", () => {
     expect(typeof issues[0]).toBe("string");
     expect((issues[0] as string).startsWith('[{"file":"src/huge.ts"')).toBe(true);
     expect(serializedLength(issues)).toBeLessThanOrEqual(REVIEW_FEEDBACK_MAX_CHARS);
+    expect(feedback?.truncated).toBe(true);
   });
 });

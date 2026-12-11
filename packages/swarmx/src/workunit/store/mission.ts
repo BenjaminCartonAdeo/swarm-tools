@@ -35,18 +35,21 @@ function parseMissionMeta(json: string | null | undefined): Record<string, unkno
 }
 
 /**
- * `meta_json` payload for a cancel/abandon close: `{ cancel: { reason, actor, at } }`.
- * Existing keys are preserved; `finish` returns null so the key is never created.
+ * `meta_json` payload for a close that carries a reason:
+ * `{ cancel: { reason, actor, at } }` for cancel/abandon and
+ * `{ finish: { reason, actor, at } }` for a finish reason. Existing keys are
+ * preserved; a finish without a reason returns null so no key is created.
  */
 async function cancelMetaJson(
   db: DatabaseAdapter,
   input: MissionCloseFence & { intent: CloseIntent },
 ): Promise<string | null> {
-  if (input.intent === "finish") return null;
+  if (input.intent === "finish" && (input.reason === undefined || input.reason.length === 0)) return null;
   const current = await getMissionByPk(db, input.missionPk);
+  const entry = { reason: input.reason ?? "", actor: input.actor ?? null, at: Date.now() };
   return JSON.stringify({
     ...parseMissionMeta(current?.meta_json),
-    cancel: { reason: input.reason ?? "", actor: input.actor ?? null, at: Date.now() },
+    [input.intent === "finish" ? "finish" : "cancel"]: entry,
   });
 }
 

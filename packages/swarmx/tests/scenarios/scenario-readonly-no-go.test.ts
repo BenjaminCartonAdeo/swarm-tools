@@ -10,6 +10,7 @@
  */
 import { expect, test } from "bun:test";
 import { listUnits } from "../../src/workunit/mission";
+import { saveDraft } from "../../src/workunit/drafts";
 import { cellPrompt, createScenario, scenarioInternals, scenarioOutput } from "./driver";
 
 const PROJECT_KEY = "/tmp/swarmx-scenario";
@@ -47,6 +48,36 @@ test("read-only NO-GO mission: unverifiable review, feedback to retry, abandon, 
       swarm_spawn_retry: { stdout: { prompt: RETRY_BACKEND_BODY } },
     },
   });
+  // A second plan is drafted before mission A exists: a draft *started* while A
+  // is OPEN is refused by the pre-existing draft guard. Creating A deletes the
+  // pending draft, so it is captured and restored below to reach the
+  // confirm-time guard (Task 5) rather than the draft-time one.
+  const draft = scenarioOutput<StartOutput & { hash?: string }>(
+    await scenario.call("swarm_start_mission", {
+      task: "SPOM-OTHER",
+      cells: [
+        {
+          key: "other-research",
+          title: "Other audit",
+          description: "A different epic",
+          files: [],
+          kind: "research",
+          agent: "swarm-researcher",
+        },
+      ],
+    }),
+  );
+  expect(typeof draft.hash).toBe("string");
+  const internals = scenarioInternals(scenario);
+  const pendingDrafts = await internals.db.query<{
+    project: string;
+    session_id: string;
+    hash: string;
+    draft_json: string;
+    created_at: number;
+  }>("SELECT project, session_id, hash, draft_json, created_at FROM swarmx_mission_drafts");
+  const pendingDraft = pendingDrafts.rows[0];
+  if (pendingDraft === undefined) throw new Error("the tool persisted no mission draft");
   const created = scenarioOutput<StartOutput>(
     await scenario.call("swarm_start_mission", {
       raw_args: "--auto",
@@ -98,7 +129,6 @@ test("read-only NO-GO mission: unverifiable review, feedback to retry, abandon, 
   expect(feedback.verdict).toBe("needs_changes");
   expect(feedback.unit_state).toBe("CHANGES_REQUESTED");
   expect(feedback.unit_state).not.toBe("DONE");
-  const internals = scenarioInternals(scenario);
   const missionPk = await internals.missionPk();
   const requisitioned = (await listUnits(internals.db, missionPk)).find(
     (unit) => unit.cell_id === audited.cell_id,
@@ -164,6 +194,38 @@ test("read-only NO-GO mission: unverifiable review, feedback to retry, abandon, 
       ],
     }),
   );
+
+  // Creating A deleted the captured draft; restore it so the confirmation
+  // reaches the confirm-time guard while A is OPEN.
+  await saveDraft(internals.db, {
+    project: pendingDraft.project,
+    sessionId: pendingDraft.session_id,
+    hash: pendingDraft.hash,
+    draft: JSON.parse(pendingDraft.draft_json) as unknown,
+    createdAt: Number(pendingDraft.created_at),
+  });
+
+  // 6b. Confirming the pending draft while A is OPEN is refused by the
+  //     confirm-time guard (not the --auto draft guard above).
+  const confirmConflict = await scenario
+    .call("swarm_start_mission", {
+      confirm: pendingDraft.hash,
+      decisions: {
+        "other-research": {
+          agent: "swarm-researcher",
+          reason: "the only cell is a research audit",
+        },
+      },
+    })
+    .then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+  expect(confirmConflict).toBeInstanceOf(Error);
+  const conflictMessage = (confirmConflict as Error).message;
+  expect(conflictMessage).toMatch(/OPEN mission/);
+  expect(conflictMessage).toContain(created.mission.mission_id);
+  expect(conflictMessage).toContain("swarm_finish");
 
   // 4. swarm_finish accepts abandon with a reason and persists it.
   const finished = scenarioOutput<{ finished: boolean; state: string }>(

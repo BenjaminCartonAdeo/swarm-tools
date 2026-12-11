@@ -302,7 +302,10 @@ async function runNativeFinish(
             missionPk: scope.mission.id,
             ...(reason.length === 0 ? {} : { reason }),
           })
-        : await scope.runtime.commands.finish(actor, { missionPk: scope.mission.id });
+        : await scope.runtime.commands.finish(actor, {
+            missionPk: scope.mission.id,
+            ...(reason.length === 0 ? {} : { reason }),
+          });
     } catch (error) {
       if (error instanceof MissionNotDrainedError) {
         throw new LocalToolError(tool, "conflict", "mission has unrevoked worker attempts");

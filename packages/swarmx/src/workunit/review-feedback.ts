@@ -20,6 +20,10 @@ export const UNKNOWN_VERDICT = "unknown";
 export interface ReviewFeedback {
   readonly verdict: string;
   readonly issues: readonly unknown[];
+  /** True when the payload exceeded {@link REVIEW_FEEDBACK_MAX_CHARS} and was cut. */
+  readonly truncated: boolean;
+  /** How many issues the bound forced out, when at least one was dropped. */
+  readonly dropped_count?: number;
   /** Ledger update time, the closest proxy for when the review landed. */
   readonly at?: number;
 }
@@ -40,26 +44,65 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Parses the four stored shapes defensively; malformed text stays visible. */
+/** Parses a JSON text, reporting failure instead of throwing. */
+function tryParse(text: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * Normalises an already-parsed payload: a bare array, `{ issues: [...] }`, or a
+ * single issue. Returns `undefined` when the value does not describe issues.
+ */
+function normalizeParsed(parsed: unknown): unknown[] | undefined {
+  if (Array.isArray(parsed)) return parsed;
+  if (isRecord(parsed)) {
+    const issues = parsed.issues;
+    return Array.isArray(issues) ? issues : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Parses the stored shapes defensively; malformed text stays visible.
+ *
+ * A real production payload is double-encoded: the tool schema declares
+ * `issues` as a JSON string, the executor forwards it raw and the plan runs
+ * `canonicalJson` over it, so the column holds `"\"[{...}]\""`. Unwrapping one
+ * layer yields a JSON *string*; when that string itself parses to an array (or
+ * `{ issues: [...] }`) it is the real issue list and is used as such.
+ */
 function parseIssues(raw: string | null | undefined): unknown[] {
   if (raw === null || raw === undefined) return [];
   const text = raw.trim();
   if (text.length === 0) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
+  const outer = tryParse(text);
+  if (!outer.ok) {
     // swarmx: intentional-swallow malformed stored feedback — keep it as text
     return [text];
   }
+  const parsed = outer.value;
   if (Array.isArray(parsed)) return parsed;
   if (isRecord(parsed)) {
     const issues = parsed.issues;
-    return Array.isArray(issues) ? issues : [parsed];
+    if (Array.isArray(issues)) return issues;
+    return [parsed];
   }
   if (parsed === null) return [];
-  // A quoted "null"/"[]" arrives when a string was fed through canonical JSON.
-  if (typeof parsed === "string" && (parsed.trim() === "null" || parsed.trim() === "[]")) return [];
+  if (typeof parsed === "string") {
+    // A quoted "null"/"[]" arrives when a string was fed through canonical JSON.
+    if (parsed.trim() === "null" || parsed.trim() === "[]") return [];
+    // The double-encoded production shape: the string is itself the issues JSON.
+    const inner = tryParse(parsed);
+    if (inner.ok) {
+      const issues = normalizeParsed(inner.value);
+      if (issues !== undefined) return issues;
+    }
+    return [parsed];
+  }
   return [parsed];
 }
 
@@ -72,17 +115,30 @@ function serializedPrefix(serialized: string): unknown[] {
   return [];
 }
 
+interface TruncationResult {
+  readonly issues: unknown[];
+  readonly truncated: boolean;
+  readonly droppedCount: number;
+}
+
 /** Keeps the largest prefix of `issues` whose serialized form fits the bound. */
-function truncateIssues(issues: unknown[]): unknown[] {
+function truncateIssues(issues: unknown[]): TruncationResult {
   const serialized = JSON.stringify(issues);
-  if (serialized.length <= REVIEW_FEEDBACK_MAX_CHARS) return issues;
+  if (serialized.length <= REVIEW_FEEDBACK_MAX_CHARS) {
+    return { issues, truncated: false, droppedCount: 0 };
+  }
   const kept: unknown[] = [];
   for (const issue of issues) {
     const candidate = [...kept, issue];
     if (JSON.stringify(candidate).length > REVIEW_FEEDBACK_MAX_CHARS) break;
     kept.push(issue);
   }
-  return kept.length > 0 ? kept : serializedPrefix(serialized);
+  if (kept.length > 0) {
+    return { issues: kept, truncated: true, droppedCount: issues.length - kept.length };
+  }
+  // A single oversized issue collapses to its serialized prefix, never to nothing.
+  const prefix = serializedPrefix(serialized);
+  return { issues: prefix, truncated: true, droppedCount: issues.length - prefix.length };
 }
 
 /**
@@ -98,9 +154,18 @@ export function readReviewFeedback(unit: ReviewFeedbackSource): ReviewFeedback |
       : null;
   const issues = parseIssues(unit.review_feedback_json);
   if (verdict === null && issues.length === 0) return null;
-  const feedback: { verdict: string; issues: readonly unknown[]; at?: number } = {
+  const truncated = truncateIssues(issues);
+  const feedback: {
+    verdict: string;
+    issues: readonly unknown[];
+    truncated: boolean;
+    dropped_count?: number;
+    at?: number;
+  } = {
     verdict: verdict ?? UNKNOWN_VERDICT,
-    issues: truncateIssues(issues),
+    issues: truncated.issues,
+    truncated: truncated.truncated,
+    ...(truncated.droppedCount > 0 ? { dropped_count: truncated.droppedCount } : {}),
   };
   return typeof unit.updated_at === "number" ? { ...feedback, at: unit.updated_at } : feedback;
 }
