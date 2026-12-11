@@ -86,6 +86,7 @@ import { resolveCompletionDeferred } from "./orchestrate/completion-deferred.js"
 import { recordCompletionPatterns } from "./orchestrate/completion-patterns.js";
 import { evaluateCompletionGates } from "./orchestrate/completion-gates.js";
 import { buildCompletionResponse } from "./orchestrate/completion-response.js";
+import { scoreCompletionOutcome } from "./orchestrate/completion-scoring.js";
 export { validateContract } from "./orchestrate/completion-gates.js";
 import { captureCoordinatorEvent, type EvalRecord } from "./eval-capture.js";
 import { formatResearcherPrompt } from "./swarm-prompts";
@@ -1320,57 +1321,18 @@ Continuing with completion, but this should be fixed for future subtasks.`;
       }
 
       // Score outcome and update pattern maturity
-      let outcomeScored = false;
-      let outcomeFeedbackType: string | undefined;
-      let outcomeScore: number | undefined;
-      let outcomeReasoning: string | undefined;
-      try {
-        const { scoreOutcome, OutcomeSignalsSchema } = await import("./learning");
-        const { getStorage } = await import("./storage");
-        const { updatePatternMaturity } = await import("./pattern-maturity");
-        
-        // Build outcome signals
-        const durationMs = args.start_time ? Date.now() - args.start_time : 0;
-        const signals = OutcomeSignalsSchema.parse({
-          bead_id: args.bead_id,
-          duration_ms: durationMs,
-          error_count: args.error_count ?? 0,
-          retry_count: args.retry_count ?? 0,
-          success: true, // swarm_complete only runs on success
-          files_touched: args.files_touched || [],
-          timestamp: new Date().toISOString(),
-          strategy: undefined, // TODO: Extract strategy from decomposition event
-        });
-
-        // Score the outcome
-        const outcome = scoreOutcome(signals);
-        outcomeScored = true;
-        outcomeFeedbackType = outcome.type;
-        outcomeScore = outcome.score;
-        outcomeReasoning = outcome.reasoning;
-
-        // Store feedback event
-        const storage = await getStorage();
-        const { outcomeToFeedback, scoreImplicitFeedback } = await import("./learning");
-        const scoredOutcome = scoreImplicitFeedback(signals);
-        const feedbackEvent = outcomeToFeedback(scoredOutcome, "task_completion");
-        await storage.storeFeedback(feedbackEvent);
-
-        // Update pattern maturity (if strategy was used)
-        if (signals.strategy) {
-          const maturity = await storage.getMaturity(signals.strategy);
-          if (maturity) {
-            const allFeedback = await storage.getMaturityFeedback(signals.strategy);
-            const updated = updatePatternMaturity(maturity, allFeedback);
-            await storage.storeMaturity(updated);
-          }
-        }
-      } catch (error) {
-        // Non-fatal - don't block completion if scoring fails
-        console.warn(
-          `[swarm_complete] Failed to score outcome (non-fatal): ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
+      const {
+        scored: outcomeScored,
+        feedbackType: outcomeFeedbackType,
+        score: outcomeScore,
+        reasoning: outcomeReasoning,
+      } = await scoreCompletionOutcome({
+        beadId: args.bead_id,
+        startTime: args.start_time,
+        errorCount: args.error_count,
+        retryCount: args.retry_count,
+        filesTouched: args.files_touched,
+      });
 
       // Record pattern observations for anti-pattern auto-deprecation
       const patternObservations = await recordCompletionPatterns({
