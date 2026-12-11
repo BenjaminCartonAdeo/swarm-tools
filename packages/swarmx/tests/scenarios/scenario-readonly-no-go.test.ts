@@ -185,6 +185,8 @@ test("read-only NO-GO mission: unverifiable review, feedback to retry, abandon, 
   // 5. No commit is attributed to the read-only completion. swarmx's completion
   //    contract (tool output and stored unit evidence) carries no commit field
   //    and no file, so a read-only cell cannot claim a landed change.
+  //    Task 6's actual gate is the plugin-side outcome test for `GitCommitInfo`;
+  //    do not import it here (cross-package dependency).
   expect(submitted.files_touched).toEqual([]);
   expect(Object.hasOwn(submitted, "commit")).toBe(false);
   const evidence = JSON.parse(String(requisitioned.evidence_json)) as {
