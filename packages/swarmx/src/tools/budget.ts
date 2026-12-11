@@ -111,11 +111,15 @@ async function runNativeSetBudget(
  * allowed — a backend read failure must not deadlock the coordinator. The
  * consolidation cell itself is not counted as a work cell.
  */
+/** A close reason that means "this cell landed"; anchored so `incomplete`/`not done` never match. */
+const CLOSED_DONE_REASON = /^(done|completed?|finished|shipped|merged)\b/i;
+
 function isClosedDoneWorkCell(cell: EpicChildCell): boolean {
   const status = cell.status.trim().toLowerCase();
   if (status !== "closed" && status !== "completed" && status !== "done") return false;
-  const reason = (cell.closedReason ?? "").trim().toLowerCase();
-  return reason.length === 0 || reason.includes("done") || reason.includes("complet");
+  const reason = (cell.closedReason ?? "").trim();
+  // An empty reason says nothing; only a unit in state `DONE` may claim the cell.
+  return reason.length > 0 && CLOSED_DONE_REASON.test(reason);
 }
 
 async function assertConsolidationComplete(
@@ -161,15 +165,20 @@ async function assertConsolidationComplete(
     // Nothing landed: an unsuccessful mission may close without a consolidation.
     if (completed.length === 0) continue;
     const remaining = workCells.filter((cell) => !completed.includes(cell));
+    const action =
+      remaining.length === 0
+        ? `All ${workCells.length} work cells are complete; the only remaining action is to complete the epic consolidation` +
+          `${consolidation === undefined ? "" : ` cell (${consolidation.cellID})`}, or close the mission as unsuccessful: ` +
+          `swarm_finish({ abandon: true, reason: "<why the mission is a no-go>" })`
+        : `Either complete the remaining cells (${remaining.map((cell) => cell.id).join(", ")}) ` +
+          `and their consolidation, or close the mission as unsuccessful: ` +
+          `swarm_finish({ abandon: true, reason: "<why the mission is a no-go>" })`;
     throw new LocalToolError(
       "swarm_finish",
       "conflict",
       `consolidation required: epic ${epicID} has ${workCells.length} work cells ` +
         `(${completed.length} completed) and no completed consolidation ` +
-        `(${consolidation === undefined ? "none prepared" : `status=${consolidation.status}`}). ` +
-        `Either complete the remaining cells (${remaining.map((cell) => cell.id).join(", ")}) ` +
-        `and their consolidation, or close the mission as unsuccessful: ` +
-        `swarm_finish({ abandon: true, reason: "<why the mission is a no-go>" })`,
+        `(${consolidation === undefined ? "none prepared" : `status=${consolidation.status}`}). ${action}`,
     );
   }
 }

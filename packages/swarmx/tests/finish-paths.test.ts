@@ -157,6 +157,43 @@ describe("swarm_finish on an unsuccessful mission", () => {
     expect((await missionRow(rig.db, mission.id)).state).toBe("OPEN");
   });
 
+  test("a closed cell whose reason negates completion does not count as done", async () => {
+    const rig = await createRig();
+    const epicID = await seedEpic(rig);
+    const mission = await seedMission(rig, epicID);
+    // "incomplete verification" / "not done" / an empty reason must not read as done.
+    const incomplete = await seedHiveCell(rig, { title: "incomplete", parentID: epicID, closeReason: "incomplete verification" });
+    const notDone = await seedHiveCell(rig, { title: "not-done", parentID: epicID, closeReason: "not done" });
+    const blank = await seedHiveCell(rig, { title: "blank", parentID: epicID, closeReason: "" });
+    for (const cell of [incomplete, notDone, blank]) {
+      await seedUnit(rig, { id: `unit-${cell}`, missionPk: mission.id, cellID: cell, state: "CHANGES_REQUESTED" });
+    }
+    await seedHiveCell(rig, { title: "idle-1", parentID: epicID });
+    await seedHiveCell(rig, { title: "idle-2", parentID: epicID });
+
+    const result = await rig.tool.execute({ reason: "NO-GO" }, context());
+    expect(result.output).toMatchObject({ finished: true, state: "FINISHED" });
+  });
+
+  test("a fully completed mission is told the consolidation is the remaining action", async () => {
+    const rig = await createRig();
+    const epicID = await seedEpic(rig);
+    const mission = await seedMission(rig, epicID);
+    for (const title of ["a", "b", "c", "d", "e"]) {
+      const cell = await seedHiveCell(rig, { title, parentID: epicID, closeReason: "done" });
+      await seedUnit(rig, { id: `unit-${title}`, missionPk: mission.id, cellID: cell, state: "DONE" });
+    }
+
+    const error = await rig.tool.execute({}, context()).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toContain("All 5 work cells are complete");
+    expect(message).toContain(`complete the epic consolidation cell (${CONSOLIDATION_CELL})`);
+    expect(message).not.toContain("complete the remaining cells ()");
+    expect(message).toContain("swarm_finish({ abandon: true, reason:");
+    expect((await missionRow(rig.db, mission.id)).state).toBe("OPEN");
+  });
+
   test("abandon persists reason and actor in meta_json", async () => {
     const rig = await createRig();
     const epicID = await seedEpic(rig);
