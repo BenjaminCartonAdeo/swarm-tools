@@ -421,12 +421,12 @@ describe("WorkUnit actor-checked mission commands", () => {
     expect((await r.db.query("SELECT effect_id FROM swarmx_effects")).rows).toEqual([]);
   });
 
-  test("review unverifiable approves doc-only and empty-file work without a receipt", async () => {
+  test("review unverifiable approves doc-only and empty-file work with an explicit verdict", async () => {
     const r = await rig();
     const docs = await submitted(r, "c-doc", { filesTouched: ["README.md", "docs/guide.txt", "assets/logo.svg"] });
-    expect((await r.commands.review(owner, { projectPath: "/proj/p", unitId: docs.id, status: "unverifiable", summary: "done" })).unit).toMatchObject({ state: "DONE", review_verdict: "unverifiable", verification_receipt_json: null });
+    expect((await r.commands.review(owner, { projectPath: "/proj/p", unitId: docs.id, status: "unverifiable", verdict: "approved", summary: "done" })).unit).toMatchObject({ state: "DONE", review_verdict: "unverifiable", verification_receipt_json: null });
     const empty = await submitted(r, "c-empty", { filesTouched: [] });
-    expect((await r.commands.review(owner, { projectPath: "/proj/p", unitId: empty.id, status: "unverifiable", summary: "done" })).unit.state).toBe("DONE");
+    expect((await r.commands.review(owner, { projectPath: "/proj/p", unitId: empty.id, status: "unverifiable", verdict: "approved", summary: "done" })).unit.state).toBe("DONE");
   });
 
   test("review needs_changes revokes the worker, drains feedback at reviewFence + 1, then CHANGES_REQUESTED", async () => {

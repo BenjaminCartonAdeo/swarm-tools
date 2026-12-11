@@ -1,5 +1,6 @@
 import type { WorkUnit } from "../schema.js";
 import { effectiveCompletionFiles, type ReviewDecision, type ReviewEffectSpec, type ReviewIntent } from "../store.js";
+import type { ReviewVerdict } from "../store/types.js";
 import { canonicalJson, isRecord } from "./json.js";
 import type { ReviewInput } from "./types.js";
 
@@ -37,18 +38,25 @@ export function reviewEffectPlan(
 ): { intent: ReviewIntent; decision: ReviewDecision; effects: ReviewEffectSpec[] } {
   const reviewer = unit.review_by ?? "";
   const reviewFence = unit.fence;
-  const approval = input.status === "approved" || input.status === "unverifiable";
+  // An explicit verdict wins; without one, keep the legacy status mapping so
+  // command callers written before the split keep working.
+  const verdict: ReviewVerdict = input.verdict ?? (
+    input.status === "approved" || input.status === "unverifiable"
+      ? "approved"
+      : input.status === "rejected" ? "rejected" : "needs_changes"
+  );
+  const approval = verdict === "approved";
   if (approval && input.receipt === undefined && !(input.status === "unverifiable" && docOnlyEvidence(unit))) {
     throw new ReviewReceiptRequiredError(unit.id);
   }
   if (input.receipt !== undefined && !isRecord(input.receipt)) throw new ReviewReceiptRequiredError(unit.id);
   const receiptJson = approval && input.receipt !== undefined ? canonicalJson(input.receipt) : null;
   const workerAgent = unit.worker_agent;
-  if ((approval || input.status === "needs_changes") && (workerAgent === null || workerAgent.length === 0)) {
+  if ((approval || verdict === "needs_changes") && (workerAgent === null || workerAgent.length === 0)) {
     throw new ReviewPayloadError(`WorkUnit ${unit.id} has no bound worker agent for the backend effect`);
   }
   const projectKey = input.projectPath;
-  if ((approval || input.status === "needs_changes") && (typeof projectKey !== "string" || projectKey.length === 0)) {
+  if ((approval || verdict === "needs_changes") && (typeof projectKey !== "string" || projectKey.length === 0)) {
     throw new ReviewPayloadError(`WorkUnit ${unit.id} review requires the project path for the backend effect`);
   }
   if (approval) {
@@ -57,9 +65,12 @@ export function reviewEffectPlan(
       throw new ReviewPayloadError(`WorkUnit ${unit.id} approval requires a nonempty completion summary`);
     }
     const operationId = `op:${unit.id}:backend_complete`;
+    // The recorded review verdict keeps `unverifiable` when approval was based
+    // on absent verification (doc-only/empty work); otherwise it is the verdict.
+    const recordedVerdict = input.status === "unverifiable" ? "unverifiable" : verdict;
     return {
-      intent: { verdict: input.status, reviewer, receiptJson, feedbackJson: null },
-      decision: { kind: "approve", verdict: input.status },
+      intent: { verdict: recordedVerdict, reviewer, receiptJson, feedbackJson: null },
+      decision: { kind: "approve", verdict: recordedVerdict },
       effects: [{
         effectId: `effect:${unit.id}:backend_complete`, kind: "backend_complete", mandatory: true, operationId,
         requestJson: canonicalJson({
@@ -70,7 +81,7 @@ export function reviewEffectPlan(
     };
   }
   const feedbackJson = canonicalJson(input.feedback ?? null);
-  if (input.status === "rejected") {
+  if (verdict === "rejected") {
     return {
       intent: { verdict: "rejected", reviewer, receiptJson: null, feedbackJson },
       decision: { kind: "reject", verdict: "rejected", reason: input.reason ?? "rejected" },

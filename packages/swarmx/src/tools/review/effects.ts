@@ -26,6 +26,7 @@ import {
   validateProjectRoot,
 } from "../runtime";
 import { checkScopedReviewDiff, isDocOnlyPath, scopedDiffFailureMessage } from "./diff";
+import { decisionTypeFor, resolveReviewVerdict } from "./verdict";
 
 export async function executeReviewFeedback(
   runtime: SwarmxRuntime,
@@ -86,7 +87,9 @@ export async function executeNativeReviewFeedback(
     throw new LocalToolError(tool, "conflict", "the diff changed after review; request a fresh review before feedback");
   }
   const docOnly = files.every(isDocOnlyPath);
-  const approval = status === "approved" || status === "unverifiable";
+  // The verdict is the review decision; `status` stays accepted for compatibility.
+  const verdict = resolveReviewVerdict(status, typeof args.verdict === "string" ? args.verdict : undefined);
+  const approval = verdict === "approved";
   let verification = evidence.verification;
   if (approval && verification === undefined && !docOnly) {
     const local = runLocalVerification(evidence.projectPath, files);
@@ -98,7 +101,7 @@ export async function executeNativeReviewFeedback(
     throw new LocalToolError(tool, "conflict", "a completion verification receipt is required before review approval");
   }
   const unverifiable = approval && verification === undefined;
-  const reviewStatus = unverifiable ? "unverifiable" : (status as "approved" | "unverifiable" | "needs_changes" | "rejected");
+  const reviewStatus = unverifiable ? "unverifiable" : verdict;
   const workerSessionID = unit.worker_session ?? undefined;
   scope.runtime.createEffectPorts({
     runTool: (name, toolArgs) =>
@@ -111,11 +114,12 @@ export async function executeNativeReviewFeedback(
     result = await scope.runtime.commands.review({ kind: "coordinator", sessionId: scope.sessionID }, {
       unitId: unit.id,
       status: reviewStatus,
+      verdict,
       ...(approval && verification !== undefined
         ? { receipt: { verification, diff_hash: diffHash, files_touched: files } }
         : {}),
-      ...(status === "needs_changes" && args.issues !== undefined ? { feedback: args.issues } : {}),
-      ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
+      ...(verdict === "needs_changes" ? { feedback: args.issues ?? [] } : {}),
+      ...(verdict === "rejected" && typeof args.reason === "string" ? { reason: args.reason } : {}),
       summary: evidence.summary,
       projectPath: evidence.projectPath,
       completionArgs: {
@@ -133,40 +137,39 @@ export async function executeNativeReviewFeedback(
   const approvalWarning = unverifiable
     ? "Verification receipt unavailable; approved as unverifiable (documentation/assets only)."
     : undefined;
+  emitDecision(runtime.sessionEvents, {
+    sessionID: scope.sessionID,
+    epicID: evidence.epicID,
+    decisionType: decisionTypeFor(verdict),
+    payload: { task_id: taskID, status: reviewStatus, verdict, unverifiable, diff_hash: diffHash },
+  });
   let consolidation: ConsolidationState | undefined;
   let consolidationError: string | undefined;
-  if (approval) {
-    emitDecision(runtime.sessionEvents, {
-      sessionID: scope.sessionID,
-      epicID: evidence.epicID,
-      decisionType: "review_approved",
-      payload: { task_id: taskID, status: reviewStatus, unverifiable, diff_hash: diffHash },
-    });
-    if (result.unit.state === "DONE") {
-      try {
-        // Native assignments hold the canonical roster id the dispatch gate binds against.
-        const consolidationAgent = (await loadRosterEntries(tool, runtime, context)).find(
-          (agent) => agent.id === SWARM_WORKER_AGENT_ID || agent.name === SWARM_WORKER_AGENT_ID,
-        )?.id ?? SWARM_WORKER_AGENT_ID;
-        consolidation = await nativeConsolidation(runtime, scope, {
-          taskID, epicID: evidence.epicID, files, agentID: consolidationAgent,
-        });
-      } catch (error) {
-        consolidationError = error instanceof Error ? error.message : String(error);
-      }
-      if (consolidation !== undefined) {
-        emitDecision(runtime.sessionEvents, {
-          sessionID: scope.sessionID,
-          epicID: consolidation.epicID,
-          decisionType: consolidation.status === "completed" ? "consolidation_completed" : "consolidation_ready",
-          payload: { cell_id: consolidation.cellID, status: consolidation.status },
-        });
-      }
+  if (approval && result.unit.state === "DONE") {
+    try {
+      // Native assignments hold the canonical roster id the dispatch gate binds against.
+      const consolidationAgent = (await loadRosterEntries(tool, runtime, context)).find(
+        (agent) => agent.id === SWARM_WORKER_AGENT_ID || agent.name === SWARM_WORKER_AGENT_ID,
+      )?.id ?? SWARM_WORKER_AGENT_ID;
+      consolidation = await nativeConsolidation(runtime, scope, {
+        taskID, epicID: evidence.epicID, files, agentID: consolidationAgent,
+      });
+    } catch (error) {
+      consolidationError = error instanceof Error ? error.message : String(error);
+    }
+    if (consolidation !== undefined) {
+      emitDecision(runtime.sessionEvents, {
+        sessionID: scope.sessionID,
+        epicID: consolidation.epicID,
+        decisionType: consolidation.status === "completed" ? "consolidation_completed" : "consolidation_ready",
+        payload: { cell_id: consolidation.cellID, status: consolidation.status },
+      });
     }
   }
   return {
     output: {
       unit_state: result.unit.state,
+      verdict,
       ...(effect === undefined ? {} : { effect: { kind: effect.kind, state: effect.state, operation_id: effect.operation_id } }),
       ...(approval
         ? {

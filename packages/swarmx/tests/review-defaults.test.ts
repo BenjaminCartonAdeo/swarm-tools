@@ -225,4 +225,52 @@ describe("swarm_review defaults", () => {
       ),
     ).rejects.toThrow(/complete scoped review receipt/);
   });
+
+  test("a bare unverifiable review requests changes instead of approving", async () => {
+    const rig = await createRig(["guide.md"]);
+    await rig.review.execute(
+      { project_key: rig.projectPath, epic_id: "epic-1", task_id: "cell-a" },
+      context(),
+    );
+
+    const feedback = await rig.feedback.execute(
+      { project_key: rig.projectPath, task_id: "cell-a", status: "unverifiable", summary: "cannot verify" },
+      context(),
+    );
+
+    expect(feedback.output).toMatchObject({ unit_state: "CHANGES_REQUESTED", verdict: "needs_changes" });
+    const row = (await rig.db.query(
+      "SELECT review_verdict, review_feedback_json FROM swarmx_work_units WHERE id = 'unit-1'",
+    )).rows[0] as { review_verdict?: string; review_feedback_json?: string | null };
+    expect(row.review_verdict).toBe("needs_changes");
+    expect(row.review_feedback_json).not.toBeNull();
+    const effect = await rig.db.query(
+      "SELECT request_json FROM swarmx_effects WHERE unit_id = 'unit-1' AND kind = 'backend_feedback'",
+    );
+    const request = JSON.parse(String((effect.rows[0] as { request_json: string }).request_json)) as Record<string, unknown>;
+    expect(request).toMatchObject({ status: "needs_changes", issues: "[]" });
+  });
+
+  test("an explicit approved verdict approves a doc-only review without a receipt", async () => {
+    const rig = await createRig(["guide.md"]);
+    await rig.review.execute(
+      { project_key: rig.projectPath, epic_id: "epic-1", task_id: "cell-a" },
+      context(),
+    );
+
+    const feedback = await rig.feedback.execute(
+      { project_key: rig.projectPath, task_id: "cell-a", status: "unverifiable", verdict: "approved", summary: "reviewed" },
+      context(),
+    );
+
+    expect(feedback.output).toMatchObject({
+      unit_state: "DONE",
+      verdict: "approved",
+      approval_evidence: { status: "unverifiable" },
+    });
+    const row = (await rig.db.query(
+      "SELECT review_verdict, verification_receipt_json FROM swarmx_work_units WHERE id = 'unit-1'",
+    )).rows[0] as { review_verdict?: string; verification_receipt_json?: string | null };
+    expect(row).toMatchObject({ review_verdict: "unverifiable", verification_receipt_json: null });
+  });
 });

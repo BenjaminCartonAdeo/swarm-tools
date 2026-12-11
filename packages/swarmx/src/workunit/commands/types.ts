@@ -3,6 +3,7 @@ import type { EffectHostIdentity, WorkUnitEffectPorts } from "../effects.js";
 import type { AssignmentRow, MissionBudgetPolicy } from "../mission.js";
 import type { NextAction } from "../next-actions.js";
 import type { Mission, WorkUnit, WorkUnitEffect } from "../schema.js";
+import type { ReviewVerdict } from "../store/types.js";
 import type { ReserveWorkUnitInput } from "../store.js";
 
 export type MissionActor = { kind: "worker"; sessionId: string } | { kind: "coordinator"; sessionId: string };
@@ -12,6 +13,8 @@ export type ReviewStatus = "approved" | "unverifiable" | "needs_changes" | "reje
 export interface ReviewInput {
   unitId: string;
   status: ReviewStatus;
+  /** Explicit verdict; when present it overrides the compatibility `status`. */
+  verdict?: ReviewVerdict;
   receipt?: Record<string, unknown>;
   feedback?: unknown;
   reason?: string;

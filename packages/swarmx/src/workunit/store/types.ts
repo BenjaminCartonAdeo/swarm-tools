@@ -69,6 +69,9 @@ export interface ReviewEffectSpec {
   unitFence: number;
 }
 
+/** The reviewer's verdict, kept separate from the verification fact. */
+export type ReviewVerdict = "approved" | "needs_changes" | "rejected";
+
 export type ReviewDecision =
   | { kind: "approve"; verdict: string }
   | { kind: "request_changes"; verdict: string; feedbackJson: string }
