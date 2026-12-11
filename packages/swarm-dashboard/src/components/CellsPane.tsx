@@ -1,12 +1,7 @@
-import { useState, useMemo } from 'react';
-import { CellNode, type Cell } from './CellNode';
-import type {
-  AgentEvent,
-  CellCreatedEvent,
-  CellUpdatedEvent,
-  CellStatusChangedEvent,
-  CellClosedEvent,
-} from '../lib/types';
+import { useState } from 'react';
+import { CellNode } from './CellNode';
+import { countCells, useCells } from '../hooks/useCells';
+import type { AgentEvent } from '../lib/types';
 
 interface CellsPaneProps {
   /** Events array from useSwarmSocket hook */
@@ -27,96 +22,8 @@ interface CellsPaneProps {
 export const CellsPane = ({ events, onCellSelect }: CellsPaneProps) => {
   const [selectedCellId, setSelectedCellId] = useState<string | null>(null);
 
-  // Derive cell state from events
-  const cells = useMemo<Cell[]>(() => {
-    console.log("[CellsPane] Computing cells from", events.length, "events");
-    
-    // Helper to filter events by type
-    const getEventsByType = <T extends AgentEvent["type"]>(type: T) => {
-      return events.filter((e) => e.type === type) as Extract<
-        AgentEvent,
-        { type: T }
-      >[];
-    };
-
-    // Get cell events
-    const cellCreated = getEventsByType("cell_created") as CellCreatedEvent[];
-    const cellUpdated = getEventsByType("cell_updated") as CellUpdatedEvent[];
-    const cellStatusChanged = getEventsByType("cell_status_changed") as CellStatusChangedEvent[];
-    const cellClosed = getEventsByType("cell_closed") as CellClosedEvent[];
-
-    // Build map of cell_id -> cell state
-    const cellMap = new Map<string, Cell>();
-
-    // Initialize from cell_created events
-    for (const event of cellCreated) {
-      cellMap.set(event.cell_id, {
-        id: event.cell_id,
-        title: event.title,
-        status: 'open',
-        priority: event.priority ?? 3,
-        issue_type: (event.issue_type as Cell['issue_type']) ?? 'task',
-        parent_id: event.parent_id ?? undefined,
-      });
-    }
-
-    // Apply updates
-    for (const event of cellUpdated) {
-      const cell = cellMap.get(event.cell_id);
-      if (cell) {
-        if (event.title !== undefined) cell.title = event.title;
-        if (event.description !== undefined) {
-          // Note: Cell type doesn't have description field
-        }
-        if (event.priority !== undefined) cell.priority = event.priority;
-        if (event.status !== undefined) {
-          cell.status = event.status as Cell['status'];
-        }
-      }
-    }
-
-    // Apply status changes
-    for (const event of cellStatusChanged) {
-      const cell = cellMap.get(event.cell_id);
-      if (cell) {
-        cell.status = event.to_status as Cell['status'];
-      }
-    }
-
-    // Apply closed events
-    for (const event of cellClosed) {
-      const cell = cellMap.get(event.cell_id);
-      if (cell) {
-        cell.status = 'closed';
-      }
-    }
-
-    // Build tree structure: parent cells with children
-    const rootCells: Cell[] = [];
-    const childrenMap = new Map<string, Cell[]>();
-
-    // Group children by parent_id
-    for (const cell of cellMap.values()) {
-      if (cell.parent_id) {
-        const siblings = childrenMap.get(cell.parent_id) || [];
-        siblings.push(cell);
-        childrenMap.set(cell.parent_id, siblings);
-      } else {
-        rootCells.push(cell);
-      }
-    }
-
-    // Attach children to parents
-    for (const cell of cellMap.values()) {
-      const children = childrenMap.get(cell.id);
-      if (children) {
-        cell.children = children.sort((a, b) => a.priority - b.priority);
-      }
-    }
-
-    // Sort root cells by priority
-    return rootCells.sort((a, b) => a.priority - b.priority);
-  }, [events]);
+  // Derive cell tree from events
+  const cells = useCells(events);
 
   const handleSelect = (cellId: string) => {
     setSelectedCellId(cellId);
@@ -125,15 +32,8 @@ export const CellsPane = ({ events, onCellSelect }: CellsPaneProps) => {
     }
   };
 
-  const openCellsCount = cells.reduce((count, cell) => {
-    const cellCount = cell.status === 'open' ? 1 : 0;
-    const childrenCount = cell.children?.filter(c => c.status === 'open').length || 0;
-    return count + cellCount + childrenCount;
-  }, 0);
-
-  const totalCellsCount = cells.reduce((count, cell) => {
-    return count + 1 + (cell.children?.length || 0);
-  }, 0);
+  const openCellsCount = countCells(cells, 'open');
+  const totalCellsCount = countCells(cells);
 
   return (
     <div

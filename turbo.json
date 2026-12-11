@@ -3,7 +3,7 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**"]
+      "outputs": ["dist/**", ".next/**", "claude-plugin/bin/**", "claude-plugin/dist/**", "bin/mcp-server.js"]
     },
     "dev": {
       "cache": false,

@@ -21,14 +21,12 @@
 
 import { tool } from "@opencode-ai/plugin";
 import { z } from "zod";
-import { minimatch } from "minimatch";
 import {
   type AgentProgress,
   AgentProgressSchema,
   type Bead,
   BeadSchema,
   type Evaluation,
-  EvaluationSchema,
   type SpawnedAgent,
   type SwarmStatus,
   SwarmStatusSchema,
@@ -44,7 +42,6 @@ import {
   getAgent,
   createEvent,
   appendEvent,
-  getSwarmMailLibSQL,
 } from "swarm-mail";
 import {
   addStrike,
@@ -84,13 +81,15 @@ import {
   getDurableReviewApproval,
 } from "./swarm-review";
 import { getGitCommitInfo } from "./utils/git-commit-info";
+import { handleCompletionFailure } from "./orchestrate/completion-errors.js";
+import { resolveCompletionDeferred } from "./orchestrate/completion-deferred.js";
+import { recordCompletionPatterns } from "./orchestrate/completion-patterns.js";
+import { evaluateCompletionGates } from "./orchestrate/completion-gates.js";
+import { buildCompletionResponse } from "./orchestrate/completion-response.js";
+import { scoreCompletionOutcome } from "./orchestrate/completion-scoring.js";
+export { validateContract } from "./orchestrate/completion-gates.js";
 import { captureCoordinatorEvent, type EvalRecord } from "./eval-capture.js";
 import { formatResearcherPrompt } from "./swarm-prompts";
-import {
-  runVerificationGate,
-  type VerificationGateResult,
-  type VerificationStep,
-} from "./swarm-verify";
 
 // ============================================================================
 // Helper Functions
@@ -143,133 +142,6 @@ export function generateWorkerHandoff(params: {
 
   // Validate against schema
   return WorkerHandoffSchema.parse(handoff);
-}
-
-/**
- * Validate that files_touched is a subset of files_owned (supports globs)
- *
- * Checks contract compliance - workers should only modify files they own.
- * Glob patterns in files_owned are matched against files_touched paths.
- *
- * @param files_touched - Actual files modified by the worker
- * @param files_owned - Files the worker is allowed to modify (may include globs)
- * @returns Validation result with violations list
- *
- * @example
- * ```typescript
- * // Exact match - passes
- * validateContract(["src/a.ts"], ["src/a.ts", "src/b.ts"])
- * // => { valid: true, violations: [] }
- *
- * // Glob match - passes
- * validateContract(["src/auth/service.ts"], ["src/auth/**"])
- * // => { valid: true, violations: [] }
- *
- * // Violation - fails
- * validateContract(["src/other.ts"], ["src/auth/**"])
- * // => { valid: false, violations: ["src/other.ts"] }
- * ```
- */
-export function validateContract(
-  files_touched: string[],
-  files_owned: string[]
-): { valid: boolean; violations: string[] } {
-  // Empty files_touched is valid (read-only work)
-  if (files_touched.length === 0) {
-    return { valid: true, violations: [] };
-  }
-
-  const violations: string[] = [];
-
-  for (const touchedFile of files_touched) {
-    let matched = false;
-
-    for (const ownedPattern of files_owned) {
-      // Check if pattern is a glob or exact match
-      if (ownedPattern.includes("*") || ownedPattern.includes("?")) {
-        // Glob pattern - use minimatch
-        if (minimatch(touchedFile, ownedPattern)) {
-          matched = true;
-          break;
-        }
-      } else {
-        // Exact match
-        if (touchedFile === ownedPattern) {
-          matched = true;
-          break;
-        }
-      }
-    }
-
-    if (!matched) {
-      violations.push(touchedFile);
-    }
-  }
-
-  return {
-    valid: violations.length === 0,
-    violations,
-  };
-}
-
-/**
- * Get files_owned for a subtask from DecompositionGeneratedEvent
- *
- * Queries the event log for the decomposition that created this epic,
- * then extracts the files array for the matching subtask.
- *
- * @param projectKey - Project path
- * @param epicId - Epic ID
- * @param subtaskId - Subtask cell ID  
- * @returns Array of file patterns this subtask owns, or null if not found
- */
-async function getSubtaskFilesOwned(
-  projectKey: string,
-  epicId: string,
-  subtaskId: string
-): Promise<string[] | null> {
-  try {
-    // Import readEvents from swarm-mail
-    const { readEvents } = await import("swarm-mail");
-    
-    // Query for decomposition_generated events for this epic
-    const events = await readEvents({
-      projectKey,
-      types: ["decomposition_generated"],
-    }, projectKey);
-    
-    // Find the event for this epic
-    const decompositionEvent = events.find((e: any) => 
-      e.type === "decomposition_generated" && e.epic_id === epicId
-    );
-    
-    if (!decompositionEvent) {
-      console.warn(`[swarm_complete] No decomposition event found for epic ${epicId}`);
-      return null;
-    }
-    
-    // Extract subtask index from subtask ID (e.g., "bd-abc123.0" -> 0)
-    // Subtask IDs follow pattern: epicId.index
-    const subtaskMatch = subtaskId.match(/\.(\d+)$/);
-    if (!subtaskMatch) {
-      console.warn(`[swarm_complete] Could not parse subtask index from ${subtaskId}`);
-      return null;
-    }
-    
-    const subtaskIndex = parseInt(subtaskMatch[1], 10);
-    const subtasks = (decompositionEvent as any).subtasks || [];
-    
-    if (subtaskIndex >= subtasks.length) {
-      console.warn(`[swarm_complete] Subtask index ${subtaskIndex} out of range (${subtasks.length} subtasks)`);
-      return null;
-    }
-    
-    const subtask = subtasks[subtaskIndex];
-    return subtask.files || [];
-  } catch (error) {
-    console.error(`[swarm_complete] Failed to query subtask files:`, error);
-    return null;
-  }
 }
 
 /**
@@ -1227,123 +1099,24 @@ Continuing with completion, but this should be fixed for future subtasks.`;
         }
       } catch {}
 
-      // Run Verification Gate unless explicitly skipped
-      let verificationResult: VerificationGateResult | null = null;
-
-      if (!args.skip_verification && args.files_touched?.length) {
-        verificationResult = await runVerificationGate(
-          args.files_touched,
-          false,
-          args.project_key,
-        );
-
-        // Block completion if verification failed
-        if (!verificationResult.passed) {
-          return JSON.stringify(
-            {
-              success: false,
-              error: "Verification Gate FAILED - fix issues before completing",
-              verification: {
-                passed: false,
-                summary: verificationResult.summary,
-                blockers: verificationResult.blockers,
-                steps: verificationResult.steps.map((s) => ({
-                  name: s.name,
-                  passed: s.passed,
-                  skipped: s.skipped,
-                  skipReason: s.skipReason,
-                  error: s.error?.slice(0, 200),
-                })),
-              },
-              hint:
-                verificationResult.blockers.length > 0
-                  ? `Fix these issues: ${verificationResult.blockers.map((b, i) => `${i + 1}. ${b}`).join(", ")}. Use skip_verification=true only as last resort.`
-                  : "Fix the failing checks and try again. Use skip_verification=true only as last resort.",
-              gate_function:
-                "IDENTIFY → RUN → READ → VERIFY → CLAIM (you are at VERIFY, claim blocked)",
-            },
-            null,
-            2,
-          );
-        }
+      // Run verification, contract and evaluation gates (order preserved)
+      const gates = await evaluateCompletionGates({
+        projectKey: args.project_key,
+        beadId: args.bead_id,
+        filesTouched: args.files_touched,
+        skipVerification: args.skip_verification,
+        evaluation: args.evaluation,
+      });
+      if (gates.kind === "rejected") {
+        return JSON.stringify(gates.payload, null, 2);
       }
+      const {
+        verificationResult,
+        contractValidation,
+        contractWarning,
+        parsedEvaluation,
+      } = gates;
 
-      // Contract Validation - check files_touched against WorkerHandoff contract
-      let contractValidation: { valid: boolean; violations: string[] } | null = null;
-      let contractWarning: string | undefined;
-
-      if (args.files_touched && args.files_touched.length > 0) {
-        // Extract epic ID from subtask ID
-        const isSubtask = args.bead_id.includes(".");
-        
-        if (isSubtask) {
-          const epicId = args.bead_id.split(".")[0];
-          
-          // Query decomposition event for files_owned
-          const filesOwned = await getSubtaskFilesOwned(
-            args.project_key,
-            epicId,
-            args.bead_id
-          );
-          
-          if (filesOwned) {
-            contractValidation = validateContract(args.files_touched, filesOwned);
-            
-            if (!contractValidation.valid) {
-              // Contract violation - log warning (don't block completion)
-              contractWarning = `⚠️  CONTRACT VIOLATION: Modified files outside owned scope
-              
-**Files owned**: ${filesOwned.join(", ")}
-**Files touched**: ${args.files_touched.join(", ")}
-**Violations**: ${contractValidation.violations.join(", ")}
-
-This indicates scope creep - the worker modified files they weren't assigned.
-This will be recorded as a negative learning signal.`;
-
-              console.warn(`[swarm_complete] ${contractWarning}`);
-            } else {
-              console.log(`[swarm_complete] Contract validation passed: all ${args.files_touched.length} files within owned scope`);
-            }
-          } else {
-            console.warn(`[swarm_complete] Could not retrieve files_owned for contract validation - skipping`);
-          }
-        }
-      }
-
-      // Parse and validate evaluation if provided
-      let parsedEvaluation: Evaluation | undefined;
-      if (args.evaluation) {
-        try {
-          parsedEvaluation = EvaluationSchema.parse(
-            JSON.parse(args.evaluation),
-          );
-        } catch (error) {
-          return JSON.stringify(
-            {
-              success: false,
-              error: "Invalid evaluation format",
-              details:
-                error instanceof z.ZodError ? error.issues : String(error),
-            },
-            null,
-            2,
-          );
-        }
-
-        // If evaluation failed, don't complete
-        if (!parsedEvaluation.passed) {
-          return JSON.stringify(
-            {
-              success: false,
-              error: "Self-evaluation failed",
-              retry_suggestion: parsedEvaluation.retry_suggestion,
-              feedback: parsedEvaluation.overall_feedback,
-            },
-            null,
-            2,
-          );
-        }
-      }
 
       // Close the cell using HiveAdapter (not bd CLI)
       // Pass resultText (summary + commit info) as both reason and result
@@ -1379,44 +1152,13 @@ This will be recorded as a negative learning signal.`;
 
       // Resolve DurableDeferred for cross-agent task completion signaling
       // This allows coordinator to await worker completion without polling
-      let deferredResolved = false;
-      let deferredError: string | undefined;
-      try {
-        const swarmMail = await getSwarmMailLibSQL(args.project_key);
-        const db = await swarmMail.getDatabase();
-        
-        // Resolve deferred keyed by bead_id when the optional table exists.
-        const deferredUrl = `deferred:${args.bead_id}`;
-        const tableResult = await db.query<{ name: string }>(
-          `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'deferred'`,
-          [],
-        );
-
-        if (tableResult.rows.length > 0) {
-          const checkResult = await db.query<{ url: string; resolved: number }>(
-            `SELECT url, resolved FROM deferred WHERE url = ? AND resolved = 0`,
-            [deferredUrl],
-          );
-
-          if (checkResult.rows.length > 0) {
-            await db.query(
-              `UPDATE deferred SET resolved = 1, value = ? WHERE url = ? AND resolved = 0`,
-              [JSON.stringify({ completed: true, summary: args.summary }), deferredUrl],
-            );
-            deferredResolved = true;
-          } else {
-            console.info(
-              `[swarm_complete] No deferred found for ${args.bead_id} - task may not be part of active swarm`,
-            );
-          }
-        }
-      } catch (error) {
-        // Non-fatal - deferred resolution is optional for backward compatibility
-        deferredError = error instanceof Error ? error.message : String(error);
-        console.warn(
-          `[swarm_complete] Failed to resolve deferred (non-fatal): ${deferredError}`,
-        );
-      }
+      const deferredResolution = await resolveCompletionDeferred({
+        projectKey: args.project_key,
+        beadId: args.bead_id,
+        summary: args.summary,
+      });
+      const deferredResolved = deferredResolution.resolved;
+      const deferredError = deferredResolution.error;
 
       // Sync cell to .hive/issues.jsonl (auto-sync on complete)
       // This ensures the worker's completed work persists before process exits
@@ -1579,130 +1321,26 @@ This will be recorded as a negative learning signal.`;
       }
 
       // Score outcome and update pattern maturity
-      let outcomeScored = false;
-      let outcomeFeedbackType: string | undefined;
-      let outcomeScore: number | undefined;
-      let outcomeReasoning: string | undefined;
-      try {
-        const { scoreOutcome, OutcomeSignalsSchema } = await import("./learning");
-        const { getStorage } = await import("./storage");
-        const { updatePatternMaturity } = await import("./pattern-maturity");
-        
-        // Build outcome signals
-        const durationMs = args.start_time ? Date.now() - args.start_time : 0;
-        const signals = OutcomeSignalsSchema.parse({
-          bead_id: args.bead_id,
-          duration_ms: durationMs,
-          error_count: args.error_count ?? 0,
-          retry_count: args.retry_count ?? 0,
-          success: true, // swarm_complete only runs on success
-          files_touched: args.files_touched || [],
-          timestamp: new Date().toISOString(),
-          strategy: undefined, // TODO: Extract strategy from decomposition event
-        });
-
-        // Score the outcome
-        const outcome = scoreOutcome(signals);
-        outcomeScored = true;
-        outcomeFeedbackType = outcome.type;
-        outcomeScore = outcome.score;
-        outcomeReasoning = outcome.reasoning;
-
-        // Store feedback event
-        const storage = await getStorage();
-        const { outcomeToFeedback, scoreImplicitFeedback } = await import("./learning");
-        const scoredOutcome = scoreImplicitFeedback(signals);
-        const feedbackEvent = outcomeToFeedback(scoredOutcome, "task_completion");
-        await storage.storeFeedback(feedbackEvent);
-
-        // Update pattern maturity (if strategy was used)
-        if (signals.strategy) {
-          const maturity = await storage.getMaturity(signals.strategy);
-          if (maturity) {
-            const allFeedback = await storage.getMaturityFeedback(signals.strategy);
-            const updated = updatePatternMaturity(maturity, allFeedback);
-            await storage.storeMaturity(updated);
-          }
-        }
-      } catch (error) {
-        // Non-fatal - don't block completion if scoring fails
-        console.warn(
-          `[swarm_complete] Failed to score outcome (non-fatal): ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
+      const {
+        scored: outcomeScored,
+        feedbackType: outcomeFeedbackType,
+        score: outcomeScore,
+        reasoning: outcomeReasoning,
+      } = await scoreCompletionOutcome({
+        beadId: args.bead_id,
+        startTime: args.start_time,
+        errorCount: args.error_count,
+        retryCount: args.retry_count,
+        filesTouched: args.files_touched,
+      });
 
       // Record pattern observations for anti-pattern auto-deprecation
-      const patternObservations = {
-        extracted_patterns: [] as string[],
-        recorded_count: 0,
-        inversions: [] as any[],
-      };
-      
-      try {
-        const {
-          extractPatternsFromDescription,
-          recordPatternObservation,
-          createPattern,
-          InMemoryPatternStorage,
-        } = await import("./anti-patterns");
-        
-        // Determine epic ID: use parent_id if available, otherwise fall back to extracting from bead_id
-        // The cell was already fetched earlier, so we can reuse it
-        const epicIdForPattern = cell.parent_id || (args.bead_id.includes(".")
-          ? args.bead_id.split(".")[0]
-          : args.bead_id);
-        
-        // Get epic to extract patterns from description
-        const epicCell = await adapter.getCell(args.project_key, epicIdForPattern);
-        if (epicCell?.description) {
-          const patterns = extractPatternsFromDescription(epicCell.description);
-          patternObservations.extracted_patterns = patterns;
-          
-          if (patterns.length > 0) {
-            // Initialize storage (in-memory for now, can integrate with persistent storage later)
-            const patternStorage = new InMemoryPatternStorage();
-            
-            // Record observation for each pattern (success=true since swarm_complete only runs on success)
-            for (const patternContent of patterns) {
-              // Find or create pattern
-              const existingPatterns = await patternStorage.findByContent(patternContent);
-              let pattern = existingPatterns[0];
-              
-              if (!pattern) {
-                // Create new pattern
-                pattern = createPattern(patternContent, ["decomposition", "auto-detected"]);
-                await patternStorage.store(pattern);
-              }
-              
-              // Record successful observation
-              const result = recordPatternObservation(
-                pattern,
-                true, // success=true (swarm_complete only runs on success)
-                args.bead_id,
-              );
-              
-              // Update storage with new counts
-              await patternStorage.store(result.pattern);
-              patternObservations.recorded_count++;
-              
-              // If pattern was inverted, store the anti-pattern
-              if (result.inversion) {
-                await patternStorage.store(result.inversion.inverted);
-                patternObservations.inversions.push({
-                  original: result.inversion.original.content,
-                  inverted: result.inversion.inverted.content,
-                  reason: result.inversion.reason,
-                });
-              }
-            }
-          }
-        }
-      } catch (error) {
-        // Non-fatal - don't block completion if pattern observation fails
-        console.warn(
-          `[swarm_complete] Failed to record pattern observations (non-fatal): ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
+      const patternObservations = await recordCompletionPatterns({
+        projectKey: args.project_key,
+        beadId: args.bead_id,
+        parentId: cell.parent_id,
+        getCell: (projectKey, cellId) => adapter.getCell(projectKey, cellId),
+      });
 
       // Extract epic ID (for message sending)
       const epicId = args.bead_id.includes(".")
@@ -1750,93 +1388,37 @@ This will be recorded as a negative learning signal.`;
       }
 
       // Build success response with hivemind integration
-      const response = {
-        success: true,
-        bead_id: args.bead_id,
-        closed: true,
-        result: resultText,
-        commit: commitSha ? { sha: commitSha, message: commitMessage, branch: commitBranch } : undefined,
-        reservations_released: reservationsReleased,
-        reservations_released_count: reservationsReleasedCount,
-        reservations_release_error: reservationsReleaseError,
+      const response = buildCompletionResponse({
+        beadId: args.bead_id,
+        resultText,
+        commitSha,
+        commitMessage,
+        commitBranch,
+        reservationsReleased,
+        reservationsReleasedCount,
+        reservationsReleaseError,
         synced: syncSuccess,
-        sync_error: syncError,
-        message_sent: messageSent,
-        message_error: messageError,
-        deferred_resolved: deferredResolved,
-        deferred_error: deferredError,
-        agent_registration: {
-          verified: agentRegistered,
-          warning: registrationWarning || undefined,
-        },
-        verification_gate: verificationResult
-          ? {
-              passed: true,
-              summary: verificationResult.summary,
-              steps: verificationResult.steps.map((s) => ({
-                name: s.name,
-                passed: s.passed,
-                skipped: s.skipped,
-                skipReason: s.skipReason,
-              })),
-            }
-          : args.skip_verification
-            ? { skipped: true, reason: "skip_verification=true" }
-            : { skipped: true, reason: "no files_touched provided" },
-        learning_prompt: `## Reflection
-
-Did you learn anything reusable during this subtask? Consider:
-
-1. **Patterns**: Any code patterns or approaches that worked well?
-2. **Gotchas**: Edge cases or pitfalls to warn future agents about?
-3. **Best Practices**: Domain-specific guidelines worth documenting?
-4. **Tool Usage**: Effective ways to use tools for this type of task?
-
-If you discovered something valuable, use \`swarm_learn\` or \`skills_create\` to preserve it as a skill for future swarms.
-
-Files touched: ${args.files_touched?.join(", ") || "none recorded"}`,
-        // Automatic memory capture (MANDATORY)
-        memory_capture: {
-          attempted: true,
-          stored: memoryStored,
-          error: memoryError,
-          information: memoryInfo.information,
-          metadata: memoryInfo.metadata,
-          note: memoryStored
-            ? "Learning automatically stored in hivemind"
-            : `Failed to store: ${memoryError}. Learning lost unless hivemind is available.`,
-        },
-        // Outcome scoring (learning system integration)
-        outcome_scoring: outcomeScored
-          ? {
-              scored: true,
-              feedback_type: outcomeFeedbackType,
-              score: outcomeScore,
-              reasoning: outcomeReasoning,
-              note: "Outcome scored and stored for pattern maturity tracking",
-            }
-          : {
-              scored: false,
-              note: "Outcome scoring failed (non-fatal)",
-            },
-        // Contract validation result
-        contract_validation: contractValidation
-          ? {
-              validated: true,
-              passed: contractValidation.valid,
-              violations: contractValidation.violations,
-              warning: contractWarning,
-              note: contractValidation.valid
-                ? "All files within owned scope"
-                : "Scope violation detected - recorded as negative learning signal",
-            }
-          : {
-              validated: false,
-              reason: "No files_owned contract found (non-epic subtask or decomposition event missing)",
-            },
-        // Pattern observations for anti-pattern auto-deprecation
-        pattern_observations: patternObservations,
-      };
+        syncError,
+        messageSent,
+        messageError,
+        deferredResolved,
+        deferredError,
+        agentRegistered,
+        registrationWarning,
+        verificationResult,
+        skipVerification: args.skip_verification,
+        filesTouched: args.files_touched,
+        memoryStored,
+        memoryError,
+        memoryInfo,
+        outcomeScored,
+        outcomeFeedbackType,
+        outcomeScore,
+        outcomeReasoning,
+        contractValidation,
+        contractWarning,
+        patternObservations,
+      });
 
       // Capture subtask completion outcome for eval data
       try {
@@ -1887,143 +1469,19 @@ Files touched: ${args.files_touched?.join(", ") || "none recorded"}`,
 
       return JSON.stringify(response, null, 2);
     } catch (error) {
-      // CRITICAL: Notify coordinator of failure via swarm mail
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      const errorStack = error instanceof Error ? error.stack : undefined;
-
-      // Determine which step failed
-      let failedStep = "unknown";
-      if (errorMessage.includes("verification")) {
-        failedStep = "Verification Gate (typecheck/tests)";
-      } else if (errorMessage.includes("evaluation")) {
-        failedStep = "Self-evaluation parsing";
-      } else if (
-        errorMessage.includes("bead") ||
-        errorMessage.includes("close")
-      ) {
-        failedStep = "Bead close";
-      } else if (
-        errorMessage.includes("memory") ||
-        errorMessage.includes("semantic")
-      ) {
-        failedStep = "Memory storage (non-fatal)";
-      } else if (
-        errorMessage.includes("reservation") ||
-        errorMessage.includes("release")
-      ) {
-        failedStep = "File reservation release";
-      } else if (
-        errorMessage.includes("message") ||
-        errorMessage.includes("mail")
-      ) {
-        failedStep = "Swarm mail notification";
-      }
-
-      // Build error notification body
-      const errorBody = [
-        `## ⚠️ SWARM_COMPLETE FAILED`,
-        "",
-        `**Bead**: ${args.bead_id}`,
-        `**Agent**: ${args.agent_name}`,
-        `**Failed Step**: ${failedStep}`,
-        "",
-        `### Error Message`,
-        "```",
-        errorMessage,
-        "```",
-        "",
-        errorStack
-          ? `### Stack Trace\n\`\`\`\n${errorStack.slice(0, 1000)}\n\`\`\`\n`
-          : "",
-         `### Context`,
-        `- **Summary**: ${args.summary}`,
-        `- **Files touched**: ${args.files_touched?.length ? args.files_touched.join(", ") : "none"}`,
-        `- **Skip verification**: ${args.skip_verification ?? false}`,
-        "",
-        `### Recovery Actions`,
-        "1. Check error message for specific issue",
-        "2. Review failed step (typecheck, tests, cell close, etc.)",
-        "3. Fix underlying issue or use skip flags if appropriate",
-        "4. Retry swarm_complete after fixing",
-      ]
-        .filter(Boolean)
-        .join("\n");
-
-      // Send urgent notification to coordinator
-      let notificationSent = false;
-      try {
-        await sendSwarmMessage({
-          projectPath: args.project_key,
-          fromAgent: args.agent_name,
-          toAgents: [], // Thread broadcast to coordinator
-          subject: `FAILED: swarm_complete for ${args.bead_id}`,
-          body: errorBody,
-          threadId: epicId,
-          importance: "urgent",
-        });
-        notificationSent = true;
-      } catch (mailError) {
-        // Even swarm mail failed - log to console as last resort
-        console.error(
-          `[swarm_complete] CRITICAL: Failed to notify coordinator of failure for ${args.bead_id}:`,
-          mailError,
-        );
-        console.error(`[swarm_complete] Original error:`, error);
-      }
-
-      // Capture subtask failure outcome
-      try {
-        const durationMs = args.start_time ? Date.now() - args.start_time : 0;
-        captureCoordinatorEvent({
-          session_id: _ctx.sessionID || "unknown",
-          epic_id: epicId,
-          timestamp: new Date().toISOString(),
-          event_type: "OUTCOME",
-          outcome_type: "subtask_failed",
-          payload: {
-            bead_id: args.bead_id,
-            duration_ms: durationMs,
-            failed_step: failedStep,
-            error_message: errorMessage.slice(0, 500),
-          },
-        });
-      } catch (captureError) {
-        // Non-fatal - don't block error return if capture fails
-        console.warn("[swarm_complete] Failed to capture subtask_failed:", captureError);
-      }
-
-      // Return structured error instead of throwing
-      // This ensures the agent sees the actual error message
       return JSON.stringify(
-        {
-          success: false,
-          error: `swarm_complete failed: ${errorMessage}`,
-          failed_step: failedStep,
-          bead_id: args.bead_id,
-          agent_name: args.agent_name,
-          coordinator_notified: notificationSent,
-          stack_trace: errorStack?.slice(0, 500),
-          hint: "Check the error message above. Common issues: bead not found, session not initialized.",
-           context: {
-            summary: args.summary,
-            files_touched: args.files_touched || [],
-            skip_verification: args.skip_verification ?? false,
-          },
-          recovery: {
-            steps: [
-              "1. Check the error message above for specific issue",
-              `2. Review failed step: ${failedStep}`,
-              "3. Fix underlying issue or use skip flags if appropriate",
-              "4. Retry swarm_complete after fixing",
-            ],
-            common_fixes: {
-              "Verification Gate": "Use skip_verification=true to bypass (not recommended)",
-              "Cell close": "Check cell status with hive_query(), may need hive_update() first",
-              "Self-evaluation": "Check evaluation JSON format matches EvaluationSchema",
-            },
-          },
-        },
+        await handleCompletionFailure({
+          error,
+          projectKey: args.project_key,
+          beadId: args.bead_id,
+          agentName: args.agent_name,
+          summary: args.summary,
+          filesTouched: args.files_touched,
+          skipVerification: args.skip_verification,
+          epicId,
+          startTime: args.start_time,
+          sessionId: _ctx?.sessionID,
+        }),
         null,
         2,
       );

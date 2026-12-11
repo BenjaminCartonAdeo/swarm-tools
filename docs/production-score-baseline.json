@@ -1,0 +1,81 @@
+{
+  "indexedCommit": "6453061",
+  "measuredAt": "2026-12-10",
+  "productionFiles": 371,
+  "productionAverage": 5.77,
+  "codeShapeAverage": 6.29,
+  "batches": {
+    "artifacts": [
+      "packages/opencode-swarm-plugin/claude-plugin/bin/swarm-mcp-server.cjs",
+      "packages/opencode-swarm-plugin/examples/plugin-wrapper-template.ts"
+    ],
+    "A": [
+      "packages/swarmx/src/index.ts",
+      "packages/swarmx/src/workunit/store.ts",
+      "packages/swarmx/src/state.ts",
+      "packages/swarmx/src/workunit/commands.ts",
+      "packages/swarmx/src/tools/review.ts",
+      "packages/swarmx/src/workunit/migrate.ts",
+      "packages/swarmx/src/cli.ts",
+      "packages/swarmx/bin/swarmx.ts"
+    ],
+    "B": [
+      "packages/opencode-swarm-plugin/src/swarm-prompts.ts",
+      "packages/opencode-swarm-plugin/src/swarm-decompose.ts",
+      "packages/opencode-swarm-plugin/src/swarm-insights.ts",
+      "packages/opencode-swarm-plugin/src/agent-mail.ts",
+      "packages/opencode-swarm-plugin/src/swarm-review.ts",
+      "packages/opencode-swarm-plugin/src/swarm-verify.ts",
+      "packages/swarm-mail/src/db/consolidate-databases.ts"
+    ],
+    "C": [
+      "packages/opencode-swarm-plugin/src/swarm-orchestrate.ts",
+      "packages/opencode-swarm-plugin/bin/swarm.ts",
+      "packages/opencode-swarm-plugin/src/hive.ts",
+      "packages/opencode-swarm-plugin/src/index.ts",
+      "packages/opencode-swarm-plugin/src/compaction-hook.ts"
+    ],
+    "D": [
+      "packages/swarm-mail/src/hive/adapter.ts",
+      "packages/swarm-mail/src/hive/merge.ts",
+      "packages/swarm-mail/src/hive/store.ts",
+      "packages/swarm-mail/src/streams/store.ts",
+      "packages/swarm-mail/src/streams/store-drizzle.ts",
+      "packages/swarmx/src/workunit/effects.ts",
+      "packages/swarmx/src/workunit/projection.ts"
+    ],
+    "E": ["packages/swarm-tools/index.ts"]
+  },
+  "files": [
+    { "path": "packages/opencode-swarm-plugin/claude-plugin/bin/swarm-mcp-server.cjs", "score": 1, "structure": 12.182, "history": 1.057, "nloc": 21533 },
+    { "path": "packages/opencode-swarm-plugin/bin/swarm.ts", "score": 1, "structure": 9.022, "history": 3.499, "nloc": 5687 },
+    { "path": "packages/opencode-swarm-plugin/src/swarm-orchestrate.ts", "score": 1, "structure": 5.928, "history": 3.5, "nloc": 2665 },
+    { "path": "packages/opencode-swarm-plugin/src/hive.ts", "score": 1.69, "structure": 4.808, "history": 3.502, "nloc": 1479 },
+    { "path": "packages/swarmx/src/index.ts", "score": 1.96, "structure": 4.538, "history": 3.499, "nloc": 541 },
+    { "path": "packages/swarmx/src/workunit/store.ts", "score": 2.61, "structure": 3.891, "history": 3.5, "nloc": 1071 },
+    { "path": "packages/swarmx/src/state.ts", "score": 2.69, "structure": 3.808, "history": 3.5, "nloc": 673 },
+    { "path": "packages/opencode-swarm-plugin/examples/plugin-wrapper-template.ts", "score": 2.95, "structure": 6.929, "history": 0.12, "nloc": 2625 },
+    { "path": "packages/swarm-mail/src/hive/adapter.ts", "score": 3.03, "structure": 3.474, "history": 3.5, "nloc": 700 },
+    { "path": "packages/swarm-tools/index.ts", "score": 3.16, "structure": 5.109, "history": 1.731, "nloc": 888 },
+    { "path": "packages/opencode-swarm-plugin/src/swarm-prompts.ts", "score": 3.49, "structure": 3.011, "history": 3.501, "nloc": 1821 },
+    { "path": "packages/opencode-swarm-plugin/src/swarm-decompose.ts", "score": 3.63, "structure": 4.98, "history": 1.392, "nloc": 1010 },
+    { "path": "packages/swarmx/src/workunit/commands.ts", "score": 3.68, "structure": 2.823, "history": 3.5, "nloc": 499 },
+    { "path": "packages/swarmx/bin/swarmx.ts", "score": 3.68, "structure": 3.925, "history": 2.392, "nloc": 774 },
+    { "path": "packages/opencode-swarm-plugin/src/compaction-hook.ts", "score": 4.01, "structure": 4.255, "history": 1.74, "nloc": 985 },
+    { "path": "packages/opencode-swarm-plugin/src/swarm-review.ts", "score": 4.05, "structure": 3.905, "history": 2.046, "nloc": 822 },
+    { "path": "packages/swarmx/src/tools/review.ts", "score": 4.22, "structure": 5.78, "history": 0, "nloc": 617 },
+    { "path": "packages/opencode-swarm-plugin/src/swarm-insights.ts", "score": 4.24, "structure": 5.064, "history": 0.7, "nloc": 680 },
+    { "path": "packages/opencode-swarm-plugin/src/index.ts", "score": 4.35, "structure": 3.91, "history": 1.74, "nloc": 560 },
+    { "path": "packages/swarmx/src/workunit/migrate.ts", "score": 4.66, "structure": 3.355, "history": 1.987, "nloc": 355 },
+    { "path": "packages/swarmx/src/cli.ts", "score": 4.85, "structure": 3.165, "history": 1.987, "nloc": 387 },
+    { "path": "packages/opencode-swarm-plugin/src/agent-mail.ts", "score": 4.92, "structure": 5.079, "history": 0, "nloc": 1163 },
+    { "path": "packages/swarmx/src/workunit/effects.ts", "score": 5.09, "structure": 1.956, "history": 2.956, "nloc": 482 },
+    { "path": "packages/swarm-mail/src/hive/store.ts", "score": 5.74, "structure": 1.63, "history": 2.63, "nloc": 336 },
+    { "path": "packages/swarm-mail/src/streams/store.ts", "score": 5.76, "structure": 1.62, "history": 2.62, "nloc": 942 },
+    { "path": "packages/opencode-swarm-plugin/src/swarm-verify.ts", "score": 5.79, "structure": 3.513, "history": 0.7, "nloc": 420 },
+    { "path": "packages/swarmx/src/workunit/projection.ts", "score": 5.85, "structure": 2.916, "history": 1.232, "nloc": 218 },
+    { "path": "packages/swarm-mail/src/hive/merge.ts", "score": 5.91, "structure": 4.086, "history": 0, "nloc": 359 },
+    { "path": "packages/swarm-mail/src/db/consolidate-databases.ts", "score": 6.03, "structure": 3.968, "history": 0, "nloc": 432 },
+    { "path": "packages/swarm-mail/src/streams/store-drizzle.ts", "score": 6.09, "structure": 2.213, "history": 1.699, "nloc": 647 }
+  ]
+}

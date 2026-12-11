@@ -43,6 +43,7 @@
   },
   "scripts": {
     "build": "bun run scripts/build.ts",
+    "prepack": "{ test -f claude-plugin/bin/swarm-mcp-server.cjs && ! find . -name node_modules -prune -o -name '*.ts' -newer claude-plugin/bin/swarm-mcp-server.cjs -print -quit | grep -q . ; } || bun run build",
     "dev": "bun --watch src/index.ts",
     "test": "bun test --timeout 60000",
     "test:coverage": "bun test --timeout 60000 --coverage --coverage-reporter=lcov",

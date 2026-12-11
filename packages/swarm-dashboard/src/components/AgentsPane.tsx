@@ -5,49 +5,10 @@
  * Uses WebTUI theme variables for dark/light mode support.
  */
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { AgentCard } from "./AgentCard";
-import type {
-  AgentActiveEvent,
-  AgentEvent,
-  AgentRegisteredEvent,
-  ConnectionState,
-  TaskCompletedEvent,
-  TaskProgressEvent,
-  TaskStartedEvent,
-} from "../lib/types";
-
-interface Agent {
-  name: string;
-  status: "active" | "idle";
-  lastActiveTime: number;
-  currentTask?: string;
-  projectKey: string;
-}
-
-interface ProjectGroup {
-  projectKey: string;
-  displayName: string;
-  agents: Agent[];
-  hasActiveAgent: boolean;
-  lastActivityTime: number;
-}
-
-/**
- * Agent is considered active if last seen within 5 minutes
- */
-const ACTIVE_THRESHOLD_MS = 5 * 60 * 1000;
-
-/**
- * Get display name for project path (last 2 segments for long paths)
- */
-function getProjectDisplayName(projectKey: string): string {
-  const parts = projectKey.split('/').filter(Boolean);
-  if (parts.length <= 2) {
-    return parts.join('/') || projectKey;
-  }
-  return parts.slice(-2).join('/');
-}
+import { useAgentGroups } from "../hooks/useAgentGroups";
+import type { AgentEvent, ConnectionState } from "../lib/types";
 
 export interface AgentsPaneProps {
   /** Events array from useSwarmEvents or useWebSocket hook */
@@ -62,119 +23,7 @@ export function AgentsPane({ events, state }: AgentsPaneProps) {
   // Track collapsed projects
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(new Set());
   
-  // Derive project groups from events
-  const projectGroups = useMemo<ProjectGroup[]>(() => {
-    console.log("[AgentsPane] Computing agents from", events.length, "events");
-    // Helper to filter events by type
-    const getEventsByType = <T extends AgentEvent["type"]>(type: T) => {
-      return events.filter((e) => e.type === type) as Extract<
-        AgentEvent,
-        { type: T }
-      >[];
-    };
-    
-    // Get all agent registrations
-    const registrations = getEventsByType("agent_registered") as AgentRegisteredEvent[];
-    const activeEvents = getEventsByType("agent_active") as AgentActiveEvent[];
-    const taskStarted = getEventsByType("task_started") as TaskStartedEvent[];
-    const taskProgress = getEventsByType("task_progress") as TaskProgressEvent[];
-    const taskCompleted = getEventsByType("task_completed") as TaskCompletedEvent[];
-
-    // Build map of agent name -> agent state
-    const agentMap = new Map<string, Agent>();
-
-    // Initialize from registrations
-    for (const event of registrations) {
-      agentMap.set(event.agent_name, {
-        name: event.agent_name,
-        status: "idle",
-        lastActiveTime: event.timestamp,
-        currentTask: event.task_description,
-        projectKey: event.project_key,
-      });
-    }
-
-    // Update with active pings
-    for (const event of activeEvents) {
-      const agent = agentMap.get(event.agent_name);
-      if (agent) {
-        agent.lastActiveTime = Math.max(agent.lastActiveTime, event.timestamp);
-      }
-    }
-
-    // Update with task events
-    for (const event of taskStarted) {
-      const agent = agentMap.get(event.agent_name);
-      if (agent) {
-        agent.lastActiveTime = Math.max(agent.lastActiveTime, event.timestamp);
-        agent.currentTask = event.bead_id;
-      }
-    }
-
-    for (const event of taskProgress) {
-      const agent = agentMap.get(event.agent_name);
-      if (agent) {
-        agent.lastActiveTime = Math.max(agent.lastActiveTime, event.timestamp);
-        if (event.message) {
-          agent.currentTask = event.message;
-        }
-      }
-    }
-
-    for (const event of taskCompleted) {
-      const agent = agentMap.get(event.agent_name);
-      if (agent) {
-        agent.lastActiveTime = Math.max(agent.lastActiveTime, event.timestamp);
-        agent.currentTask = undefined;
-      }
-    }
-
-    // Determine active vs idle based on last activity
-    const now = Date.now();
-    for (const agent of agentMap.values()) {
-      agent.status = now - agent.lastActiveTime < ACTIVE_THRESHOLD_MS ? "active" : "idle";
-    }
-
-    // Group agents by project
-    const projectMap = new Map<string, ProjectGroup>();
-    
-    for (const agent of agentMap.values()) {
-      if (!projectMap.has(agent.projectKey)) {
-        projectMap.set(agent.projectKey, {
-          projectKey: agent.projectKey,
-          displayName: getProjectDisplayName(agent.projectKey),
-          agents: [],
-          hasActiveAgent: false,
-          lastActivityTime: 0,
-        });
-      }
-      
-      const project = projectMap.get(agent.projectKey)!;
-      project.agents.push(agent);
-      if (agent.status === "active") {
-        project.hasActiveAgent = true;
-      }
-      project.lastActivityTime = Math.max(project.lastActivityTime, agent.lastActiveTime);
-    }
-
-    // Sort agents within each project (active first, then by last active time)
-    for (const project of projectMap.values()) {
-      project.agents.sort((a, b) => {
-        if (a.status !== b.status) {
-          return a.status === "active" ? -1 : 1;
-        }
-        return b.lastActiveTime - a.lastActiveTime;
-      });
-    }
-
-    // Sort projects: active first, then by most recent activity
-    return Array.from(projectMap.values()).sort((a, b) => {
-      if (a.hasActiveAgent !== b.hasActiveAgent) {
-        return a.hasActiveAgent ? -1 : 1;
-      }
-      return b.lastActivityTime - a.lastActivityTime;
-    });
-  }, [events]);
+  const projectGroups = useAgentGroups(events);
 
   const toggleProject = (projectKey: string) => {
     setCollapsedProjects((prev) => {

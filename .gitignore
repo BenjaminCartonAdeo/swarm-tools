@@ -5,6 +5,11 @@ node_modules/
 dist/
 .turbo/
 
+# Generated MCP bundles: build output, shipped in tarballs via `files` + `prepack`
+packages/opencode-swarm-plugin/claude-plugin/bin/swarm-mcp-server.cjs
+packages/claude-code-swarm-plugin/bin/mcp-server.js
+packages/swarm-tools/bin/mcp-server.js
+
 # Bun
 bun.lockb
 
