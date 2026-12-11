@@ -11,7 +11,7 @@ import { useAgentGroups } from "../hooks/useAgentGroups";
 import type { AgentEvent, ConnectionState } from "../lib/types";
 
 export interface AgentsPaneProps {
-  /** Events array from useSwarmEvents or useWebSocket hook */
+  /** Events array from useSwarmEvents hook */
   events: AgentEvent[];
   /** Connection state */
   state: ConnectionState | "disconnected";
