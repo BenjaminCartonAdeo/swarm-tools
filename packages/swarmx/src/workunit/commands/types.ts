@@ -63,8 +63,8 @@ export interface MissionCommands {
   beginReview(actor: MissionActor, input: { unitId: string; reviewDiffHash?: string }): Promise<WorkUnit>;
   review(actor: MissionActor, input: ReviewInput): Promise<ReviewResult>;
   reconcile(actor: MissionActor, input: { missionPk: string; cellId?: string; maxAttempts?: number }): Promise<ReconcileUnitReport[]>;
-  cancel(actor: MissionActor, input: { missionPk: string }): Promise<Mission>;
-  finish(actor: MissionActor, input: { missionPk: string }): Promise<Mission>;
+  cancel(actor: MissionActor, input: { missionPk: string; reason?: string }): Promise<Mission>;
+  finish(actor: MissionActor, input: { missionPk: string; reason?: string }): Promise<Mission>;
   retry(actor: MissionActor, input: { priorUnitId: string; workerAgent: string; callId: string; dispatchToken: string; budgetCharge: number }): Promise<WorkUnit>;
   assignCell(actor: MissionActor, input: { missionPk: string; cellId: string; agent: string }): Promise<AssignmentRow>;
   releaseAssignment(actor: MissionActor, input: { missionPk: string; cellId: string }): Promise<AssignmentRow>;

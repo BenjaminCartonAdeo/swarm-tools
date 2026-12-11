@@ -22,15 +22,44 @@ async function countLiveUnits(db: DatabaseAdapter, missionId: string): Promise<n
   return isRecord(row) ? Number(row.n ?? 0) : 0;
 }
 
+/** Parses a stored `meta_json` object, tolerating null and malformed payloads. */
+function parseMissionMeta(json: string | null | undefined): Record<string, unknown> {
+  if (json == null) return {};
+  try {
+    const parsed: unknown = JSON.parse(json);
+    return isRecord(parsed) ? { ...parsed } : {};
+  } catch {
+    // swarmx: intentional-swallow malformed stored state
+    return {};
+  }
+}
+
+/**
+ * `meta_json` payload for a cancel/abandon close: `{ cancel: { reason, actor, at } }`.
+ * Existing keys are preserved; `finish` returns null so the key is never created.
+ */
+async function cancelMetaJson(
+  db: DatabaseAdapter,
+  input: MissionCloseFence & { intent: CloseIntent },
+): Promise<string | null> {
+  if (input.intent === "finish") return null;
+  const current = await getMissionByPk(db, input.missionPk);
+  return JSON.stringify({
+    ...parseMissionMeta(current?.meta_json),
+    cancel: { reason: input.reason ?? "", actor: input.actor ?? null, at: Date.now() },
+  });
+}
+
 /** Fenced OPEN -> CLOSING. Replaying with the pre-close fence and same intent returns the CLOSING row. */
 export async function beginMissionClose(
   db: DatabaseAdapter,
   input: MissionCloseFence & { intent: CloseIntent },
 ): Promise<Mission> {
+  const metaJson = await cancelMetaJson(db, input);
   const result = await db.query(
-    `UPDATE swarmx_missions SET state = 'CLOSING', close_intent = ?, fence = fence + 1, updated_at = ?
+    `UPDATE swarmx_missions SET state = 'CLOSING', close_intent = ?, fence = fence + 1, meta_json = COALESCE(?, meta_json), updated_at = ?
      WHERE id = ? AND session_id = ? AND fence = ? AND state = 'OPEN' RETURNING *`,
-    [input.intent, Date.now(), input.missionPk, input.ownerSessionId, input.expectedFence],
+    [input.intent, metaJson, Date.now(), input.missionPk, input.ownerSessionId, input.expectedFence],
   );
   const row: unknown = result.rows[0];
   if (isRecord(row)) return row as unknown as Mission;
@@ -50,10 +79,11 @@ export async function escalateMissionCloseIntent(
   db: DatabaseAdapter,
   input: MissionCloseFence & { intent: "cancel" | "abandon" },
 ): Promise<Mission> {
+  const metaJson = await cancelMetaJson(db, input);
   const result = await db.query(
-    `UPDATE swarmx_missions SET close_intent = ?, fence = fence + 1, updated_at = ?
+    `UPDATE swarmx_missions SET close_intent = ?, fence = fence + 1, meta_json = COALESCE(?, meta_json), updated_at = ?
      WHERE id = ? AND session_id = ? AND fence = ? AND state = 'CLOSING' AND close_intent = 'finish' RETURNING *`,
-    [input.intent, Date.now(), input.missionPk, input.ownerSessionId, input.expectedFence],
+    [input.intent, metaJson, Date.now(), input.missionPk, input.ownerSessionId, input.expectedFence],
   );
   const row: unknown = result.rows[0];
   if (isRecord(row)) return row as unknown as Mission;

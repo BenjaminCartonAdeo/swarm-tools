@@ -282,6 +282,7 @@ export async function listEpicChildCells(
           id: cell.id,
           status: cell.status,
           ...(cell.title === undefined ? {} : { title: cell.title }),
+          ...(cell.closed_reason == null ? {} : { closedReason: cell.closed_reason }),
         }));
       } catch (error) {
         // A database that never received the Hive schema (the unit-test rigs, or a

@@ -199,6 +199,8 @@ interface EpicChildCell {
   readonly id: string;
   readonly status: string;
   readonly title?: string;
+  /** Hive close reason; distinguishes a closed-done cell from a NO-GO close. */
+  readonly closedReason?: string;
 }
 
 function toEpicChildCell(value: unknown): EpicChildCell | undefined {
@@ -210,6 +212,7 @@ function toEpicChildCell(value: unknown): EpicChildCell | undefined {
     id: record.id,
     status: record.status,
     ...(typeof record.title === "string" ? { title: record.title } : {}),
+    ...(typeof record.closed_reason === "string" ? { closedReason: record.closed_reason } : {}),
   };
 }
 

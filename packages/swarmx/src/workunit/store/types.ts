@@ -43,6 +43,10 @@ export interface MissionCloseFence {
   missionPk: string;
   expectedFence: number;
   ownerSessionId: string;
+  /** Why the mission is closing; persisted as `meta_json.cancel.reason` for cancel/abandon. */
+  reason?: string;
+  /** Session that asked for the close; persisted as `meta_json.cancel.actor`. */
+  actor?: string;
 }
 
 export interface SubmitWorkUnitInput {
