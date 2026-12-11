@@ -5,6 +5,7 @@
  */
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
+import { formatCoordinatorPrompt } from "../../dist/swarm-prompts.js";
 import { CLI_DIR } from "./paths.js";
 
 // ============================================================================

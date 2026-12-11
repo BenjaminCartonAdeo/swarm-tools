@@ -138,6 +138,7 @@ import {
   type Dependency,
 } from "./swarm/dependencies.js";
 import { copyDirRecursiveSync } from "./swarm/skills-sync.js";
+import { setup } from "./swarm/setup.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // When bundled to dist/bin/swarm.js, need to go up two levels to find package.json;
