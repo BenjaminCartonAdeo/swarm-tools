@@ -80,7 +80,7 @@ import {
   getReviewStatus,
   getDurableReviewApproval,
 } from "./swarm-review";
-import { getGitCommitInfo } from "./utils/git-commit-info";
+import { attributeCommit, getGitCommitInfo } from "./utils/git-commit-info";
 import { handleCompletionFailure } from "./orchestrate/completion-errors.js";
 import { resolveCompletionDeferred } from "./orchestrate/completion-deferred.js";
 import { recordCompletionPatterns } from "./orchestrate/completion-patterns.js";
@@ -992,11 +992,18 @@ export const swarm_complete = tool({
       }
     }
 
-    // Auto-detect git commit info (non-blocking, best-effort)
-    const gitInfo = getGitCommitInfo(args.project_key) || {} as Partial<import("./utils/git-commit-info").GitCommitInfo>;
-    const commitSha = args.commit_sha || gitInfo.sha;
-    const commitMessage = args.commit_message || gitInfo.message;
-    const commitBranch = args.commit_branch || gitInfo.branch;
+    // Auto-detect git commit info (non-blocking, best-effort).
+    // Only attribute HEAD when it was created at or after the task started:
+    // a read-only task must not inherit an older release commit as its own.
+    const headCommit = getGitCommitInfo(args.project_key) ?? undefined;
+    const attributedCommit = attributeCommit({
+      explicit: args.commit_sha,
+      head: headCommit,
+      startTime: args.start_time,
+    });
+    const commitSha = attributedCommit?.sha;
+    const commitMessage = args.commit_message || attributedCommit?.message;
+    const commitBranch = args.commit_branch || attributedCommit?.branch;
 
     // Build result text with optional commit info
     const resultText = commitSha

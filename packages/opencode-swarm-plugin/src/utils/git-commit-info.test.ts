@@ -6,7 +6,11 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { getGitCommitInfo, type GitCommitInfo } from "./git-commit-info.js";
+import {
+  attributeCommit,
+  getGitCommitInfo,
+  type GitCommitInfo,
+} from "./git-commit-info.js";
 
 describe("getGitCommitInfo", () => {
   test("returns commit info when run inside a git repo", () => {
@@ -46,5 +50,72 @@ describe("getGitCommitInfo", () => {
   test("returns null for a non-existent directory", () => {
     const info = getGitCommitInfo("/nonexistent/path/that/does/not/exist");
     expect(info).toBeNull();
+  });
+
+  test("exposes the commit timestamp as epoch milliseconds", () => {
+    const info = getGitCommitInfo();
+    expect(info).not.toBeNull();
+
+    const { committedAt } = info as GitCommitInfo;
+
+    // %ct gives epoch seconds, so the millisecond value is finite and precise
+    expect(Number.isFinite(committedAt)).toBe(true);
+    expect(committedAt).toBeGreaterThan(0);
+    expect(committedAt % 1000).toBe(0);
+  });
+});
+
+describe("attributeCommit", () => {
+  const head: GitCommitInfo = {
+    sha: "5308738a",
+    message: "chore(release): 2.95.0",
+    branch: "main",
+    committedAt: 1_000,
+  };
+
+  test("a commit older than the task start is not attributed", () => {
+    expect(attributeCommit({ head, startTime: 2_000 })).toBeUndefined();
+  });
+
+  test("a commit at or after the task start is attributed", () => {
+    expect(attributeCommit({ head, startTime: 500 })).toEqual(head);
+    expect(attributeCommit({ head, startTime: 1_000 })).toEqual(head);
+  });
+
+  test("an explicit SHA wins over an older head", () => {
+    const attributed = attributeCommit({
+      explicit: "abc123",
+      head,
+      startTime: 2_000,
+    });
+
+    expect(attributed).toEqual({
+      sha: "abc123",
+      message: "",
+      branch: "",
+      committedAt: 0,
+    });
+    expect(attributed?.sha).toBe("abc123");
+  });
+
+  test("an explicit SHA matching head reuses the head metadata", () => {
+    expect(
+      attributeCommit({ explicit: head.sha, head, startTime: 2_000 }),
+    ).toEqual(head);
+  });
+
+  test("a blank explicit SHA is ignored", () => {
+    expect(attributeCommit({ explicit: "   ", head, startTime: 500 })).toEqual(
+      head,
+    );
+  });
+
+  test("head is attributed when the start time is unknown", () => {
+    expect(attributeCommit({ head })).toEqual(head);
+  });
+
+  test("returns undefined when there is no explicit SHA and no head", () => {
+    expect(attributeCommit({})).toBeUndefined();
+    expect(attributeCommit({ startTime: 2_000 })).toBeUndefined();
   });
 });

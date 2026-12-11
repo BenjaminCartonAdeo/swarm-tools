@@ -4,6 +4,8 @@ export interface GitCommitInfo {
   sha: string;
   message: string;
   branch: string;
+  /** Commit timestamp in epoch milliseconds. 0 when unknown (explicit SHA without a git lookup). */
+  committedAt: number;
 }
 
 /**
@@ -15,8 +17,56 @@ export function getGitCommitInfo(cwd?: string): GitCommitInfo | null {
     const sha = execSync("git rev-parse HEAD", opts).trim();
     const message = execSync("git log -1 --format=%s", opts).trim();
     const branch = execSync("git rev-parse --abbrev-ref HEAD", opts).trim();
-    return { sha, message, branch };
+    const committedAtSeconds = Number.parseInt(
+      execSync("git log -1 --format=%ct", opts).trim(),
+      10,
+    );
+    const committedAt = Number.isFinite(committedAtSeconds)
+      ? committedAtSeconds * 1000
+      : 0;
+    return { sha, message, branch, committedAt };
   } catch {
     return null;
   }
+}
+
+export interface AttributeCommitInput {
+  /** SHA explicitly provided by the caller (trusted as-is). */
+  explicit?: string;
+  /** Current HEAD as detected from the repository, if any. */
+  head?: GitCommitInfo;
+  /** When the task started, in epoch milliseconds. */
+  startTime?: number;
+}
+
+/**
+ * Decide which commit, if any, belongs to a completed task.
+ *
+ * An explicit SHA always wins. Otherwise HEAD is attributed only when it was
+ * created at or after the task start, so a pre-existing release commit is not
+ * reported as work done by the task. With no start time there is no way to
+ * prove HEAD is foreign, so it is attributed (backward compatible).
+ *
+ * @returns the attributed commit, or undefined when none can be attributed.
+ */
+export function attributeCommit(
+  input: AttributeCommitInput,
+): GitCommitInfo | undefined {
+  const explicit = input.explicit?.trim();
+  if (explicit) {
+    if (input.head && input.head.sha === explicit) {
+      return input.head;
+    }
+    return { sha: explicit, message: "", branch: "", committedAt: 0 };
+  }
+
+  if (!input.head) {
+    return undefined;
+  }
+
+  if (input.startTime === undefined) {
+    return input.head;
+  }
+
+  return input.head.committedAt >= input.startTime ? input.head : undefined;
 }
