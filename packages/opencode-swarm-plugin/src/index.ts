@@ -495,11 +495,6 @@ export const allTools = {
 } as const;
 
 /**
- * Type for CLI tool names (all available tools)
- */
-export type CLIToolName = keyof typeof allTools;
-
-/**
  * Re-export storage module
  *
  * Includes:

@@ -123,7 +123,7 @@ export type EvalRecord = z.infer<typeof EvalRecordSchema>;
 /**
  * Partial record for in-progress capture
  */
-export type PartialEvalRecord = Partial<EvalRecord> & {
+type PartialEvalRecord = Partial<EvalRecord> & {
   id: string;
   timestamp: string;
   task: string;
@@ -220,19 +220,19 @@ export type CoordinatorSession = z.infer<typeof CoordinatorSessionSchema>;
 /**
  * Default path for eval data
  */
-export const DEFAULT_EVAL_DATA_PATH = ".opencode/eval-data.jsonl";
+const DEFAULT_EVAL_DATA_PATH = ".opencode/eval-data.jsonl";
 
 /**
  * Get the eval data file path for a project
  */
-export function getEvalDataPath(projectPath: string): string {
+function getEvalDataPath(projectPath: string): string {
   return path.join(projectPath, DEFAULT_EVAL_DATA_PATH);
 }
 
 /**
  * Ensure the eval data directory exists
  */
-export function ensureEvalDataDir(projectPath: string): void {
+function ensureEvalDataDir(projectPath: string): void {
   const evalPath = getEvalDataPath(projectPath);
   const dir = path.dirname(evalPath);
   if (!fs.existsSync(dir)) {
@@ -243,7 +243,7 @@ export function ensureEvalDataDir(projectPath: string): void {
 /**
  * Append an eval record to the JSONL file
  */
-export function appendEvalRecord(
+function appendEvalRecord(
   projectPath: string,
   record: EvalRecord | PartialEvalRecord,
 ): void {
@@ -254,27 +254,9 @@ export function appendEvalRecord(
 }
 
 /**
- * Read all eval records from a project
- */
-export function readEvalRecords(projectPath: string): EvalRecord[] {
-  const evalPath = getEvalDataPath(projectPath);
-  if (!fs.existsSync(evalPath)) {
-    return [];
-  }
-
-  const content = fs.readFileSync(evalPath, "utf-8");
-  const lines = content.trim().split("\n").filter(Boolean);
-
-  return lines.map((line) => {
-    const parsed = JSON.parse(line);
-    return EvalRecordSchema.parse(parsed);
-  });
-}
-
-/**
  * Read partial records (for updating in-progress records)
  */
-export function readPartialRecords(projectPath: string): PartialEvalRecord[] {
+function readPartialRecords(projectPath: string): PartialEvalRecord[] {
   const evalPath = getEvalDataPath(projectPath);
   if (!fs.existsSync(evalPath)) {
     return [];
@@ -289,7 +271,7 @@ export function readPartialRecords(projectPath: string): PartialEvalRecord[] {
 /**
  * Update an existing record by ID
  */
-export function updateEvalRecord(
+function updateEvalRecord(
   projectPath: string,
   id: string,
   updates: Partial<EvalRecord>,
@@ -470,113 +452,6 @@ export function finalizeEvalRecord(params: {
   inProgressRecords.delete(params.epicId);
 
   return finalRecord;
-}
-
-/**
- * Capture human feedback on a decomposition
- */
-export function captureHumanFeedback(params: {
-  epicId: string;
-  projectPath: string;
-  accepted: boolean;
-  modified: boolean;
-  notes?: string;
-}): void {
-  updateEvalRecord(params.projectPath, params.epicId, {
-    human_accepted: params.accepted,
-    human_modified: params.modified,
-    human_notes: params.notes,
-  });
-}
-
-// ============================================================================
-// Eval Data Export
-// ============================================================================
-
-/**
- * Export eval records as Evalite-compatible test cases
- *
- * Filters to only complete records with outcomes.
- */
-export function exportForEvalite(projectPath: string): Array<{
-  input: { task: string; context?: string };
-  expected: {
-    minSubtasks: number;
-    subtaskCount: number;
-    requiredFiles?: string[];
-    overallSuccess?: boolean;
-  };
-  actual: EvalRecord;
-}> {
-  const records = readEvalRecords(projectPath);
-
-  return records
-    .filter((r) => r.outcomes && r.outcomes.length > 0)
-    .map((record) => ({
-      input: {
-        task: record.task,
-        context: record.context,
-      },
-      expected: {
-        minSubtasks: 2,
-        subtaskCount: record.subtask_count,
-        requiredFiles: record.subtasks.flatMap((s) => s.files),
-        overallSuccess: record.overall_success,
-      },
-      actual: record,
-    }));
-}
-
-/**
- * Get statistics about captured eval data
- */
-export function getEvalDataStats(projectPath: string): {
-  totalRecords: number;
-  completeRecords: number;
-  successRate: number;
-  avgSubtasks: number;
-  avgDurationMs: number;
-  avgScopeAccuracy: number;
-  avgTimeBalance: number;
-} {
-  const records = readEvalRecords(projectPath);
-  const complete = records.filter((r) => r.outcomes && r.outcomes.length > 0);
-
-  if (complete.length === 0) {
-    return {
-      totalRecords: records.length,
-      completeRecords: 0,
-      successRate: 0,
-      avgSubtasks: 0,
-      avgDurationMs: 0,
-      avgScopeAccuracy: 0,
-      avgTimeBalance: 0,
-    };
-  }
-
-  const successCount = complete.filter((r) => r.overall_success).length;
-  const avgSubtasks =
-    complete.reduce((sum, r) => sum + (r.outcomes?.length || 0), 0) /
-    complete.length;
-  const avgDurationMs =
-    complete.reduce((sum, r) => sum + (r.total_duration_ms || 0), 0) /
-    complete.length;
-  const avgScopeAccuracy =
-    complete.reduce((sum, r) => sum + (r.scope_accuracy || 1), 0) /
-    complete.length;
-  const avgTimeBalance =
-    complete.reduce((sum, r) => sum + (r.time_balance_ratio || 1), 0) /
-    complete.length;
-
-  return {
-    totalRecords: records.length,
-    completeRecords: complete.length,
-    successRate: successCount / complete.length,
-    avgSubtasks,
-    avgDurationMs,
-    avgScopeAccuracy,
-    avgTimeBalance,
-  };
 }
 
 // ============================================================================

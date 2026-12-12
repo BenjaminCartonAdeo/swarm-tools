@@ -2,6 +2,10 @@
  * Storage keys, scan primitives and validation helpers shared by the state
  * modules. No mission or ledger semantics live here.
  */
+import { isRecord } from "../workunit/commands/json.js";
+
+export { isRecord };
+
 
 /** Prefix of mission documents. */
 export const MISSION_KEY_PREFIX = "mission:";
@@ -70,10 +74,6 @@ const BUILD_LOCK_PREFIX = "build-lock:";
 /** Storage key of the project-scoped build/test lock. */
 export function buildLockKey(projectID: string): string {
   return `${BUILD_LOCK_PREFIX}${projectID}`;
-}
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** Scans every page of `prefix`, bounded against a misbehaving storage. */

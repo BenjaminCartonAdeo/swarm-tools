@@ -315,14 +315,6 @@ function stripMarkers(text: string): string {
   return text.replace(MARKER_PATTERN, "");
 }
 
-/** Keeps the first occurrence of `needle`, drops every later one. */
-function dedupeOccurrences(text: string, needle: string): string {
-  const first = text.indexOf(needle);
-  if (first === -1) return text;
-  const end = first + needle.length;
-  return text.slice(0, end) + text.slice(end).split(needle).join("");
-}
-
 /** Number of non-overlapping `needle` occurrences in `text`. */
 export function countOccurrences(text: string, needle: string): number {
   return needle.length === 0 ? 0 : text.split(needle).length - 1;

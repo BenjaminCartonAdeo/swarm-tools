@@ -3,7 +3,7 @@ import type { AssignmentRow } from "../mission.js";
 import type { Mission, WorkUnit } from "../schema.js";
 import { parsePolicy } from "./budget-policy.js";
 import { isoTimestamp, mergedRetryCauses } from "./retry-causes.js";
-import { isRecord } from "./shared.js";
+import { isRecord } from "../commands/json.js";
 
 export interface ProjectionInput {
   mission: Mission;

@@ -2,6 +2,7 @@ import type { DatabaseAdapter } from "swarm-mail";
 import type { WorkUnit, WorkUnitState } from "../schema.js";
 import { AmendmentConflictError, FenceConflictError, ReviewIntentConflictError } from "./errors.js";
 import { isRecord } from "./shared.js";
+import { stringArray } from "../../start/mission-cells.js";
 import type { CompletionAmendment, ReviewDecision, ReviewIntent, WorkUnitPatch } from "./types.js";
 import { transitionWorkUnit } from "./transitions.js";
 import { getWorkUnit } from "./unit.js";
@@ -69,10 +70,6 @@ export async function applyReviewDecision(
   }
 }
 
-function stringArray(value: unknown): string[] | null {
-  return Array.isArray(value) && value.every((item) => typeof item === "string") ? [...value] : null;
-}
-
 export function parseCompletionAmendment(json: string | null | undefined): CompletionAmendment | null {
   if (json === null || json === undefined) return null;
   let parsed: unknown;
@@ -82,7 +79,8 @@ export function parseCompletionAmendment(json: string | null | undefined): Compl
     return null;
   }
   if (!isRecord(parsed) || parsed.version !== 1) return null;
-  const files = stringArray(parsed.filesTouched);
+  // Missing filesTouched must still reject (the shared helper treats `undefined` as `[]`).
+  const files = parsed.filesTouched === undefined ? null : stringArray(parsed.filesTouched);
   if (files === null || typeof parsed.reason !== "string" || typeof parsed.amendedAt !== "number"
     || typeof parsed.workerSessionId !== "string" || typeof parsed.workerAgentId !== "string") {
     return null;

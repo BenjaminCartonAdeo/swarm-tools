@@ -3,6 +3,7 @@ import type { DatabaseAdapter } from "swarm-mail";
 import type { ConsolidationState, MissionMode, RetryCauseRecord } from "../types.js";
 import type { Mission, WorkUnit } from "./schema.js";
 import { getMissionByPk, MissionFenceConflictError } from "./store.js";
+import { isRecord } from "./commands/json.js";
 
 export { getMissionByPk };
 
@@ -37,10 +38,6 @@ export class MissionPolicyValidationError extends Error {
     super(message);
     this.name = "MissionPolicyValidationError";
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }
 
 function validateBudgetPolicy(policy: MissionBudgetPolicy): void {

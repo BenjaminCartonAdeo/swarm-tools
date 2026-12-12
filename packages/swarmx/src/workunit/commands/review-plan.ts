@@ -1,5 +1,8 @@
 import type { WorkUnit } from "../schema.js";
 import { effectiveCompletionFiles, type ReviewDecision, type ReviewEffectSpec, type ReviewIntent } from "../store.js";
+import type { ReviewVerdict } from "../store/types.js";
+import { resolveReviewVerdict } from "../../tools/review/verdict.js";
+import { isDocOnlyPath } from "../../tools/review/diff.js";
 import { canonicalJson, isRecord } from "./json.js";
 import type { ReviewInput } from "./types.js";
 
@@ -17,14 +20,7 @@ export class ReviewPayloadError extends Error {
   }
 }
 
-/** Paths that are documentation or static assets (mirrors the catalog's review exception). */
-function isDocOnlyPath(path: string): boolean {
-  const normalized = path.replace(/\\/g, "/").replace(/^\.\//, "");
-  if (normalized.toLowerCase().endsWith(".md")) return true;
-  const segments = normalized.split("/").filter((segment) => segment.length > 0);
-  return segments.includes("assets") || segments.includes("docs");
-}
-
+/** Effect plan treats documentation/static-asset-only work as receipt-exempt. */
 function docOnlyEvidence(unit: WorkUnit): boolean {
   if (unit.evidence_json === null) return false;
   return effectiveCompletionFiles(unit).every((path) => isDocOnlyPath(path));
@@ -37,18 +33,21 @@ export function reviewEffectPlan(
 ): { intent: ReviewIntent; decision: ReviewDecision; effects: ReviewEffectSpec[] } {
   const reviewer = unit.review_by ?? "";
   const reviewFence = unit.fence;
-  const approval = input.status === "approved" || input.status === "unverifiable";
-  if (approval && input.receipt === undefined && !(input.status === "unverifiable" && docOnlyEvidence(unit))) {
+  // `resolveReviewVerdict` is the single source of truth: an explicit verdict
+  // wins, a bare `unverifiable` requests changes, and approval is only approval.
+  const verdict: ReviewVerdict = resolveReviewVerdict(input.status, input.verdict);
+  const approval = verdict === "approved";
+  if (approval && input.receipt === undefined && !docOnlyEvidence(unit)) {
     throw new ReviewReceiptRequiredError(unit.id);
   }
   if (input.receipt !== undefined && !isRecord(input.receipt)) throw new ReviewReceiptRequiredError(unit.id);
   const receiptJson = approval && input.receipt !== undefined ? canonicalJson(input.receipt) : null;
   const workerAgent = unit.worker_agent;
-  if ((approval || input.status === "needs_changes") && (workerAgent === null || workerAgent.length === 0)) {
+  if ((approval || verdict === "needs_changes") && (workerAgent === null || workerAgent.length === 0)) {
     throw new ReviewPayloadError(`WorkUnit ${unit.id} has no bound worker agent for the backend effect`);
   }
   const projectKey = input.projectPath;
-  if ((approval || input.status === "needs_changes") && (typeof projectKey !== "string" || projectKey.length === 0)) {
+  if ((approval || verdict === "needs_changes") && (typeof projectKey !== "string" || projectKey.length === 0)) {
     throw new ReviewPayloadError(`WorkUnit ${unit.id} review requires the project path for the backend effect`);
   }
   if (approval) {
@@ -58,8 +57,8 @@ export function reviewEffectPlan(
     }
     const operationId = `op:${unit.id}:backend_complete`;
     return {
-      intent: { verdict: input.status, reviewer, receiptJson, feedbackJson: null },
-      decision: { kind: "approve", verdict: input.status },
+      intent: { verdict, reviewer, receiptJson, feedbackJson: null },
+      decision: { kind: "approve", verdict },
       effects: [{
         effectId: `effect:${unit.id}:backend_complete`, kind: "backend_complete", mandatory: true, operationId,
         requestJson: canonicalJson({
@@ -70,7 +69,7 @@ export function reviewEffectPlan(
     };
   }
   const feedbackJson = canonicalJson(input.feedback ?? null);
-  if (input.status === "rejected") {
+  if (verdict === "rejected") {
     return {
       intent: { verdict: "rejected", reviewer, receiptJson: null, feedbackJson },
       decision: { kind: "reject", verdict: "rejected", reason: input.reason ?? "rejected" },

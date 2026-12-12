@@ -168,6 +168,14 @@ describe("prompt integrity gate", () => {
       expected_length: rendered.length,
       got_length: got.length,
     });
+    expect(error.details).toMatchObject({
+      recovery: "bare_marker",
+      runbook: "swarmx-runbooks/references/prompt-mismatch.md",
+    });
+    expect(error.message).toContain(`first divergence at byte ${prefix.length}`);
+    expect(error.message).toContain("bare cell marker");
+    expect(error.message).toContain("swarmx_cell_specs");
+    expect(error.message).toContain("swarmx-runbooks/references/prompt-mismatch.md");
   });
 
   test("a prompt over 64 KB passes without a size cap", async () => {
@@ -222,6 +230,12 @@ describe("prompt integrity gate", () => {
     try {
       const error = await refusal(rig, cellMarker("cell-other", EPIC));
       expect(error.reason).toBe("prompt_mismatch");
+      expect(error.details).toMatchObject({
+        recovery: "provide_spec",
+        runbook: "swarmx-runbooks/references/prompt-mismatch.md",
+      });
+      expect(error.message).toContain("swarmx_cell_specs");
+      expect(error.message).toContain("swarmx-runbooks/references/prompt-mismatch.md");
     } finally {
       if (previous === undefined) delete process.env.SWARMX_PROMPT_REFERENCE;
       else process.env.SWARMX_PROMPT_REFERENCE = previous;

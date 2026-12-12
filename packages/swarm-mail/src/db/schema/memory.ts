@@ -119,7 +119,6 @@ export const memoryLinks = sqliteTable("memory_links", {
 ]);
 
 export type MemoryLink = typeof memoryLinks.$inferSelect;
-export type NewMemoryLink = typeof memoryLinks.$inferInsert;
 
 /**
  * Entities table - Named entities extracted from memories
@@ -148,7 +147,6 @@ export const entities = sqliteTable("entities", {
 ]);
 
 export type Entity = typeof entities.$inferSelect;
-export type NewEntity = typeof entities.$inferInsert;
 
 /**
  * Entity Taxonomy table - SKOS-compliant hierarchical relationships
@@ -170,8 +168,6 @@ export const entityTaxonomy = sqliteTable("entity_taxonomy", {
   uniqueIndex("unique_taxonomy_link").on(table.entity_id, table.related_entity_id, table.relationship_type),
 ]);
 
-export type EntityTaxonomy = typeof entityTaxonomy.$inferSelect;
-export type NewEntityTaxonomy = typeof entityTaxonomy.$inferInsert;
 
 /**
  * Relationships table - Entity-entity triples (subject-predicate-object)
@@ -197,7 +193,6 @@ export const relationships = sqliteTable("relationships", {
 ]);
 
 export type Relationship = typeof relationships.$inferSelect;
-export type NewRelationship = typeof relationships.$inferInsert;
 
 /**
  * Memory-Entities junction table
@@ -215,5 +210,3 @@ export const memoryEntities = sqliteTable("memory_entities", {
   primaryKey({ columns: [table.memory_id, table.entity_id] }),
 ]);
 
-export type MemoryEntity = typeof memoryEntities.$inferSelect;
-export type NewMemoryEntity = typeof memoryEntities.$inferInsert;

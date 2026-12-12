@@ -1,8 +1,8 @@
 import type { RetryCauseRecord } from "../../types.js";
 import type { Mission, WorkUnit } from "../schema.js";
-import { isRecord } from "./shared.js";
+import { isRecord } from "../commands/json.js";
 
-function isRetryCauseRecord(value: unknown): value is RetryCauseRecord {
+export function isRetryCauseRecord(value: unknown): value is RetryCauseRecord {
   if (!isRecord(value)) return false;
   return typeof value.cellID === "string" && value.cellID.length > 0
     && typeof value.epicID === "string" && value.epicID.length > 0

@@ -25,11 +25,6 @@
  * ];
  * ```
  *
- * ## Rollback
- *
- * Rollback is supported via `rollbackTo(db, targetVersion)`.
- * Note: Some migrations may not be fully reversible (data loss).
- *
  * ## Best Practices
  *
  * - Always test migrations on a copy of production data
@@ -60,12 +55,6 @@ export interface Migration {
   up: string;
   /** SQL to rollback the migration (best effort) */
   down: string;
-}
-
-interface SchemaVersion {
-  version: number;
-  applied_at: number;
-  description: string | null;
 }
 
 // ============================================================================
@@ -437,29 +426,6 @@ export async function getCurrentVersion(db: DatabaseAdapter): Promise<number> {
 }
 
 /**
- * Get all applied migrations
- */
-export async function getAppliedMigrations(
-  db: DatabaseAdapter,
-): Promise<SchemaVersion[]> {
-  await ensureVersionTable(db);
-
-  const result = await db.query<{
-    version: number;
-    applied_at: string;
-    description: string | null;
-  }>(
-    `SELECT version, applied_at, description FROM schema_version ORDER BY version ASC`,
-  );
-
-  return result.rows.map((row) => ({
-    version: row.version,
-    applied_at: parseInt(row.applied_at as string),
-    description: row.description,
-  }));
-}
-
-/**
  * Run all pending migrations
  *
  * Idempotent - safe to run multiple times.
@@ -593,89 +559,4 @@ async function healMemorySchema(db: DatabaseAdapter): Promise<void> {
     // Self-heal is best-effort — don't crash the migration system
     console.warn("[migrations] self-heal failed (non-fatal):", (error as Error).message);
   }
-}
-
-/**
- * Rollback to a specific version
- *
- * WARNING: This will DROP tables and LOSE DATA.
- * Only use for testing or emergency recovery.
- */
-export async function rollbackTo(
-  db: DatabaseAdapter,
-  targetVersion: number,
-): Promise<{
-  rolledBack: number[];
-  current: number;
-}> {
-  const currentVersion = await getCurrentVersion(db);
-  const rolledBack: number[] = [];
-
-  if (targetVersion >= currentVersion) {
-    return { rolledBack: [], current: currentVersion };
-  }
-
-  // Find migrations to rollback (in reverse order)
-  const migrationsToRollback = migrations
-    .filter((m) => m.version > targetVersion && m.version <= currentVersion)
-    .sort((a, b) => b.version - a.version); // Descending order
-
-  for (const migration of migrationsToRollback) {
-    await db.exec("BEGIN");
-    try {
-      // Run the down migration
-      await db.exec(migration.down);
-
-      // Remove from version table
-      await db.query(`DELETE FROM schema_version WHERE version = $1`, [
-        migration.version,
-      ]);
-
-      await db.exec("COMMIT");
-      rolledBack.push(migration.version);
-
-      console.log(
-        `[migrations] Rolled back migration ${migration.version}: ${migration.description}`,
-      );
-    } catch (error) {
-      await db.exec("ROLLBACK");
-      const err = error as Error;
-      console.error(
-        `[migrations] Failed to rollback migration ${migration.version}: ${err.message}`,
-      );
-      throw new Error(
-        `Rollback of migration ${migration.version} failed: ${err.message}`,
-      );
-    }
-  }
-
-  const finalVersion = await getCurrentVersion(db);
-  return { rolledBack, current: finalVersion };
-}
-
-/**
- * Check if a specific migration has been applied
- */
-export async function isMigrationApplied(
-  db: DatabaseAdapter,
-  version: number,
-): Promise<boolean> {
-  await ensureVersionTable(db);
-
-  const result = await db.query<{ count: string }>(
-    `SELECT COUNT(*) as count FROM schema_version WHERE version = $1`,
-    [version],
-  );
-
-  return parseInt(result.rows[0]?.count || "0") > 0;
-}
-
-/**
- * Get pending migrations (not yet applied)
- */
-export async function getPendingMigrations(db: DatabaseAdapter): Promise<Migration[]> {
-  const currentVersion = await getCurrentVersion(db);
-  return migrations
-    .filter((m) => m.version > currentVersion)
-    .sort((a, b) => a.version - b.version);
 }

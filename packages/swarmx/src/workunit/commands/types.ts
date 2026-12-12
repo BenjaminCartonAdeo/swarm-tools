@@ -3,6 +3,7 @@ import type { EffectHostIdentity, WorkUnitEffectPorts } from "../effects.js";
 import type { AssignmentRow, MissionBudgetPolicy } from "../mission.js";
 import type { NextAction } from "../next-actions.js";
 import type { Mission, WorkUnit, WorkUnitEffect } from "../schema.js";
+import type { ReviewVerdict } from "../store/types.js";
 import type { ReserveWorkUnitInput } from "../store.js";
 
 export type MissionActor = { kind: "worker"; sessionId: string } | { kind: "coordinator"; sessionId: string };
@@ -12,6 +13,8 @@ export type ReviewStatus = "approved" | "unverifiable" | "needs_changes" | "reje
 export interface ReviewInput {
   unitId: string;
   status: ReviewStatus;
+  /** Explicit verdict; when present it overrides the compatibility `status`. */
+  verdict?: ReviewVerdict;
   receipt?: Record<string, unknown>;
   feedback?: unknown;
   reason?: string;
@@ -60,8 +63,8 @@ export interface MissionCommands {
   beginReview(actor: MissionActor, input: { unitId: string; reviewDiffHash?: string }): Promise<WorkUnit>;
   review(actor: MissionActor, input: ReviewInput): Promise<ReviewResult>;
   reconcile(actor: MissionActor, input: { missionPk: string; cellId?: string; maxAttempts?: number }): Promise<ReconcileUnitReport[]>;
-  cancel(actor: MissionActor, input: { missionPk: string }): Promise<Mission>;
-  finish(actor: MissionActor, input: { missionPk: string }): Promise<Mission>;
+  cancel(actor: MissionActor, input: { missionPk: string; reason?: string }): Promise<Mission>;
+  finish(actor: MissionActor, input: { missionPk: string; reason?: string }): Promise<Mission>;
   retry(actor: MissionActor, input: { priorUnitId: string; workerAgent: string; callId: string; dispatchToken: string; budgetCharge: number }): Promise<WorkUnit>;
   assignCell(actor: MissionActor, input: { missionPk: string; cellId: string; agent: string }): Promise<AssignmentRow>;
   releaseAssignment(actor: MissionActor, input: { missionPk: string; cellId: string }): Promise<AssignmentRow>;

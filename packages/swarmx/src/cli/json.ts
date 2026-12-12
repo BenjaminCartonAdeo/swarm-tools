@@ -1,6 +1,8 @@
 import { DEFAULT_SWARM_BINARY } from "./constants";
 import { redact } from "./redact";
 
+import { isRecord } from "../workunit/commands/json";
+
 import { CliError } from "./clierror";
 
 /** Removes ANSI CSI/OSC sequences from CLI output. */
@@ -92,9 +94,8 @@ export function parseLeadingJson(text: string, tool = DEFAULT_SWARM_BINARY): unk
   throw invalidJsonError(tool, clean);
 }
 
-export function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+/** Kept as a named export for the CLI error parser; identical to the shared predicate. */
+export const isPlainObject = isRecord;
 
 /**
  * Minimally unwraps `{ok|success: boolean, data|result: payload}` envelopes.

@@ -20,6 +20,7 @@ import { deleteDraft } from "../workunit/drafts.js";
 import { MissionConflictError } from "../workunit/mission.js";
 import type { Mission } from "../workunit/schema.js";
 import { listCellSpecs, loadCellSpec } from "../workunit/specs.js";
+import { LocalToolError } from "../types.js";
 import type { NextAction } from "../workunit/next-actions.js";
 
 export const TOOL = "swarm_start_mission";
@@ -70,6 +71,40 @@ export interface MissionToolDeps {
 
 export function emptyOutput(status: StartMissionOutput["status"], summary: string): StartMissionOutput {
   return { status, violations: [], warnings: [], summary, next_actions: [] };
+}
+
+/**
+ * Refuses a second mission for the same session while the session already owns
+ * an `OPEN` or `CLOSING` mission for a different epic.
+ *
+ * `incomingMissionId` is the deterministic mission id of the draft about to be
+ * confirmed (`swarmx-<hash>`), so replaying the same confirmation stays
+ * idempotent while a different plan is a conflict. Terminal missions never
+ * block: cancelling or abandoning the live mission clears the way.
+ */
+export async function assertNoOtherActiveMission(
+  db: DatabaseAdapter,
+  project: string,
+  sessionId: string,
+  incomingMissionId: string,
+): Promise<void> {
+  const result = await db.query<{ mission_id: string; state: string }>(
+    `SELECT mission_id, state FROM swarmx_missions
+     WHERE project = ? AND session_id = ? AND state IN ('OPEN', 'CLOSING') AND mission_id != ?
+     LIMIT 1`,
+    [project, sessionId, incomingMissionId],
+  );
+  const live = result.rows[0];
+  if (live === undefined) return;
+  throw new LocalToolError(
+    TOOL,
+    "conflict",
+    `the session already has an ${live.state} mission (${live.mission_id}) for a different epic; finish or abandon it with swarm_finish before starting another`,
+    [
+      { tool: "swarm_mission_status", why: "Inspect the live mission before replacing it." },
+      { tool: "swarm_finish", args: { abandon: true }, why: "Abandon the live mission, then start the new one." },
+    ],
+  );
 }
 
 export async function loadRoster(runtime: SwarmxRuntime): Promise<readonly RosterAgent[]> {

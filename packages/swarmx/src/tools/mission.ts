@@ -11,8 +11,9 @@ import {
 import { derivedCellStatus } from "../workunit/derived-status";
 import { listEffects } from "../workunit/effects";
 import { listUnits } from "../workunit/mission";
-import { nextActionsForUnit, type NextAction } from "../workunit/next-actions";
+import { nextActionsForUnit, withFirstIssue, type NextAction } from "../workunit/next-actions";
 import { projectMission } from "../workunit/projection";
+import { firstIssueText, readReviewFeedback } from "../workunit/review-feedback";
 import type { Mission, WorkUnit } from "../workunit/schema";
 import { listCellSpecs } from "../workunit/specs";
 import { asArguments, nativeConflict, parseEpicCells, requireStringInput } from "./errors";
@@ -46,6 +47,8 @@ interface MissionStatusCell {
     readonly reason: string;
     readonly at: number;
   }[];
+  /** Reviewer feedback, normalised; `null` when the cell has no review. */
+  readonly review_feedback: ReturnType<typeof readReviewFeedback>;
   readonly next_actions: readonly NextAction[];
 }
 
@@ -133,6 +136,7 @@ async function missionStatusCellView(
               at: entry.at,
             })),
           }),
+      review_feedback: unit === undefined ? null : readReviewFeedback(unit),
       next_actions: unit === undefined ? [] : nextActionsForUnit(unit, effects),
     });
   }
@@ -141,10 +145,11 @@ async function missionStatusCellView(
     nextActions.push({ tool: "swarm_finish", why: "Every cell is done; close the mission." });
   } else {
     for (const view of views.filter((candidate) => candidate.derived_status === "needs_changes")) {
+      const firstIssue = firstIssueText(view.review_feedback?.issues ?? []);
       nextActions.push({
         tool: "swarm_spawn_retry",
         args: { cell_id: view.cell_id },
-        why: `Cell ${view.cell_id} was sent back; dispatch another attempt.`,
+        why: withFirstIssue(`Cell ${view.cell_id} was sent back; dispatch another attempt.`, firstIssue),
       });
     }
   }
@@ -282,6 +287,7 @@ export async function listEpicChildCells(
           id: cell.id,
           status: cell.status,
           ...(cell.title === undefined ? {} : { title: cell.title }),
+          ...(cell.closed_reason == null ? {} : { closedReason: cell.closed_reason }),
         }));
       } catch (error) {
         // A database that never received the Hive schema (the unit-test rigs, or a

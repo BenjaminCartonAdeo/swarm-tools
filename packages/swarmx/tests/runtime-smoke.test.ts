@@ -2096,9 +2096,9 @@ describe("WorkUnit completion lifecycle", () => {
     expect((await nativeUnit(n, "cell-a")).state).toBe("IN_REVIEW");
 
     const feedback = await nativeFeedback(n, "cell-a", "approved");
-    expect(feedback?.output).toMatchObject({ unit_state: "DONE", status: "unverifiable", approval_evidence: { status: "unverifiable" } });
+    expect(feedback?.output).toMatchObject({ unit_state: "DONE", verdict: "approved", approval_evidence: { status: "approved" } });
     const done = await nativeUnit(n, "cell-a");
-    expect(done).toMatchObject({ state: "DONE", review_verdict: "unverifiable", verification_receipt_json: null, evidence_json: submitted.evidence_json });
+    expect(done).toMatchObject({ state: "DONE", review_verdict: "approved", verification_receipt_json: null, evidence_json: submitted.evidence_json });
     const [effect] = await nativeEffects(n, done.id);
     expect(effect).toMatchObject({ kind: "backend_complete", state: "succeeded", operation_id: `op:${done.id}:backend_complete` });
     expect(JSON.parse(String(effect?.request_json))).toMatchObject({
@@ -2177,7 +2177,7 @@ describe("WorkUnit completion lifecycle", () => {
     await expect(finish?.execute({}, toolContext("swarm/swarm-coordinator", "call-finish-1"))).rejects.toThrow(/pending completion reviews/);
     expect((await getMission(n.native.runtime.db, PROJECT, SESSION))?.state).toBe("OPEN");
     await nativeReview(n, "cell-a", ["docs/guide.md"]);
-    await nativeFeedback(n, "cell-a", "unverifiable");
+    await nativeFeedback(n, "cell-a", "approved");
     const finished = await finish?.execute({}, toolContext("swarm/swarm-coordinator", "call-finish-2"));
     expect(finished?.output).toMatchObject({ finished: true, active: false, state: "FINISHED" });
 

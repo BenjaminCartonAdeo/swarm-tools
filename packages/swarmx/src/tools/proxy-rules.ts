@@ -7,7 +7,11 @@
  * submission of a completion stays in `proxy-backend.ts`; `proxy.ts` keeps only
  * the deprecated throw, the call-context/permission checks and the routing.
  */
-import { getMission } from "../workunit/mission";
+import { getMission, listUnits } from "../workunit/mission";
+import { readReviewFeedback } from "../workunit/review-feedback";
+import { renderReviewFeedbackSection } from "../workunit/review-feedback-section";
+import { loadCellSpec, saveCellSpec } from "../workunit/specs";
+import type { CellSpec } from "../start/types.js";
 import { attachHistorySummary, injectHistoryContext, queryDecompositionHistory } from "../history";
 import {
   parseRetryRootCause,
@@ -25,12 +29,14 @@ import {
 import { asArguments, parseBackendJson, requireStringInput } from "./errors";
 import {
   isLiveMission,
+  latestCellUnit,
   loadRosterEntries,
+  nativeWorkerUnit,
   requireAssignedAgentName,
   requireAssignedWorkerScope,
   requireCoordinator,
   requireNativeHiveCloseAllowed,
-  requireNoActiveProjectMission,
+  requireNoActiveScan,
   requireWorkUnitRuntime,
   resolveCallerMode,
   resolveProjectID,
@@ -41,7 +47,7 @@ import {
 } from "./runtime";
 
 /** Root-cause argument names owned by the plugin; stripped before the backend call. */
-export const RETRY_CAUSE_ARG_NAMES = ["failure_reason", "failed_command", "error_excerpt"] as const;
+const RETRY_CAUSE_ARG_NAMES = ["failure_reason", "failed_command", "error_excerpt"] as const;
 
 /**
  * Appends the root-cause section to the backend-generated retry prompt.
@@ -49,7 +55,7 @@ export const RETRY_CAUSE_ARG_NAMES = ["failure_reason", "failed_command", "error
  * Fail-closed: an output that carries no prompt is refused rather than returned
  * without the cause.
  */
-export function injectRetryRootCause(tool: string, output: unknown, section: string): unknown {
+function injectRetryRootCause(tool: string, output: unknown, section: string): unknown {
   const parsed = typeof output === "string" ? parseBackendJson(output) : asArguments(output);
   if (parsed !== undefined && typeof parsed.prompt === "string") {
     return { ...parsed, prompt: `${parsed.prompt}\n\n${section}` };
@@ -99,10 +105,114 @@ export async function runDecomposition(
 }
 
 /**
+ * Reads the failed attempt's review feedback and renders it for the retry
+ * prompt. Absent feedback, a missing WorkUnit runtime or an unknown cell all
+ * yield `""`: the retry still runs, without a feedback section. Each empty
+ * branch carries a `swarmx:` comment so a reader can tell "no feedback was
+ * stored" from "the feedback could not be resolved" — silent degradation on
+ * this path is the very bug the section exists to fix.
+ */
+async function retryFeedbackSection(
+  runtime: SwarmxRuntime,
+  sessionID: string,
+  cellID: string,
+): Promise<string> {
+  const nativeRuntime = runtime.workUnit;
+  const projectID = resolveProjectID(runtime);
+  // swarmx: unresolved scope — no WorkUnit runtime/project, so the feedback was never read.
+  if (nativeRuntime === undefined || projectID === undefined) return "";
+  const mission = await getMission(nativeRuntime.db, projectID, sessionID);
+  // swarmx: unresolved scope — no mission for this session, so no unit can be located.
+  if (mission === null) return "";
+  const units = await listUnits(nativeRuntime.db, mission.id);
+  const unit = latestCellUnit(units, cellID);
+  // swarmx: unresolved scope — the cell has no recorded work unit, so no feedback exists to carry.
+  if (unit === undefined) return "";
+  const feedback = readReviewFeedback(unit);
+  // swarmx: resolved scope with no feedback stored — an empty section is the correct prompt.
+  return feedback === null ? "" : renderReviewFeedbackSection(feedback);
+}
+
+/** Extracts the prompt an injected retry output carries, or refuses. */
+function injectedPrompt(tool: string, injected: unknown): string {
+  if (typeof injected === "string") return injected;
+  const parsed = asArguments(injected);
+  if (parsed !== undefined && typeof parsed.prompt === "string") return parsed.prompt;
+  throw new LocalToolError(
+    tool,
+    "runtime_unavailable",
+    "the retry backend returned no prompt to inject the review feedback into",
+  );
+}
+
+/**
+ * Puts the review feedback in front of the retry body.
+ *
+ * Order is `[feedbackSection, originalTaskBody]`; an empty section leaves the
+ * injected output untouched (it stays a string when the backend returned one).
+ */
+function composeRetryPrompt(
+  tool: string,
+  injected: unknown,
+  feedbackSection: string,
+): { output: unknown; prompt: string } {
+  const prompt = injectedPrompt(tool, injected);
+  if (feedbackSection.length === 0) return { output: injected, prompt };
+  const composed = `${feedbackSection}\n\n${prompt}`;
+  if (typeof injected === "string") return { output: composed, prompt: composed };
+  const parsed = asArguments(injected) ?? {};
+  return { output: { ...parsed, prompt: composed }, prompt: composed };
+}
+
+/**
+ * Freezes the retry prompt as the cell's spec **before** it is returned.
+ *
+ * The retry prompt diverges from the first attempt's prompt by construction, and
+ * the dispatch gate compares `swarmx_cell_specs.rendered_prompt` byte for byte.
+ * The row is therefore replaced wholesale, in one write, with the exact prompt
+ * the caller receives — never patched afterwards. The cell's own spec, waivers
+ * and creation order are preserved so mission views stay intact.
+ *
+ * Skipped when no WorkUnit runtime is wired: CLI-only runtimes write nothing.
+ */
+async function recordRetrySpec(
+  runtime: SwarmxRuntime,
+  sessionID: string,
+  input: { cellID: string; originalPrompt: string; files: string[] },
+  prompt: string,
+): Promise<void> {
+  const nativeRuntime = runtime.workUnit;
+  const projectID = resolveProjectID(runtime);
+  if (nativeRuntime === undefined || projectID === undefined) return;
+  const mission = await getMission(nativeRuntime.db, projectID, sessionID);
+  if (mission === null) return;
+  const existing = await loadCellSpec(nativeRuntime.db, input.cellID);
+  const spec: CellSpec = existing?.spec ?? {
+    key: input.cellID,
+    title: `Retry ${input.cellID}`,
+    description: input.originalPrompt,
+    files: input.files,
+    depends_on: [],
+    kind: "work",
+  };
+  await saveCellSpec(nativeRuntime.db, {
+    cellId: input.cellID,
+    missionPk: existing?.missionPk ?? mission.id,
+    specKey: existing?.specKey ?? input.cellID,
+    spec,
+    renderedPrompt: prompt,
+    waived: existing?.waived ?? [],
+    createdAt: existing?.createdAt ?? Date.now(),
+  });
+}
+
+/**
  * Generates a retry prompt that carries the failure's root cause.
  *
- * The cause is mandatory (see {@link parseRetryRootCause}), injected into the
- * backend prompt and recorded on the mission for audit.
+ * The cause is mandatory (see {@link parseRetryRootCause}); the previous
+ * review's blocking corrections are prepended to the prompt and frozen into the
+ * cell spec, so the next worker can neither miss them nor be dispatched with a
+ * stale prompt.
  */
 export async function runSpawnRetry(
   runtime: SwarmxRuntime,
@@ -135,6 +245,13 @@ export async function runSpawnRetry(
 
   const output = await runToolForSession(runtime, backendName, forwarded, sessionID);
   const injected = injectRetryRootCause(tool, output, section);
+  const feedbackSection = await retryFeedbackSection(runtime, sessionID, cellID);
+  const composed = composeRetryPrompt(tool, injected, feedbackSection);
+  const originalPrompt = typeof input.original_prompt === "string" ? input.original_prompt : "";
+  const files = Array.isArray(input.files)
+    ? input.files.filter((file): file is string => typeof file === "string")
+    : [];
+  await recordRetrySpec(runtime, sessionID, { cellID, originalPrompt, files }, composed.prompt);
 
   const projectID = resolveProjectID(runtime);
   const nativeRuntime = runtime.workUnit;
@@ -148,10 +265,10 @@ export async function runSpawnRetry(
     }
   }
 
-  return { output: injected };
+  return { output: composed.output };
 }
 
-export const COORDINATOR_ONLY_TOOL_NAMES = new Set([
+const COORDINATOR_ONLY_TOOL_NAMES = new Set([
   "hive_close",
   "hive_create",
   "hive_create_epic",
@@ -171,7 +288,7 @@ export const COORDINATOR_ONLY_TOOL_NAMES = new Set([
   "swarm_set_budget",
   "swarm_start_mission",
 ]);
-export const SUBAGENT_FORBIDDEN_TOOL_NAMES = new Set([
+const SUBAGENT_FORBIDDEN_TOOL_NAMES = new Set([
   "hivemind_remove",
   "skills_add_script",
   "skills_create",
@@ -215,7 +332,7 @@ export async function requireCoordinatorOrMissionOwner(
   }
 }
 
-export function matchesAgentIdentity(requested: unknown, expected: string): boolean {
+function matchesAgentIdentity(requested: unknown, expected: string): boolean {
   if (typeof requested !== "string") return false;
   const normalize = (value: string) =>
     value
@@ -280,19 +397,6 @@ async function restrictSwarmMailRelease(
   }
 }
 
-async function requireHiveCloseAllowed(
-  runtime: SwarmxRuntime,
-  input: Record<string, unknown>,
-): Promise<void> {
-  const cellID = typeof input.id === "string" ? input.id : "";
-  const projectID = resolveProjectID(runtime);
-  const workUnit = requireWorkUnitRuntime("hive_close", runtime);
-  if (projectID === undefined || cellID.length === 0) {
-    throw new LocalToolError("hive_close", "runtime_unavailable", "cannot verify active project missions");
-  }
-  return requireNativeHiveCloseAllowed(workUnit, projectID, cellID);
-}
-
 async function restrictHiveUpdate(
   runtime: SwarmxRuntime,
   context: ToolExecuteContextLike,
@@ -303,7 +407,7 @@ async function restrictHiveUpdate(
     (await resolveCallerMode(runtime, context, "hive_update")) === "primary"
   ) {
     if (input.status === "closed") {
-      await requireNoActiveProjectMission(runtime, "hive_update");
+      await requireNoActiveScan(runtime, "hive_update");
     }
     return;
   }
@@ -409,9 +513,11 @@ async function runCompletionFlow(
   }
   requireAssignedAgentName("swarm_complete", args.agent_name, scope.agent);
   if (args.start_time === undefined) {
-    // The submission time is only a fallback: a missing start_time means the
-    // worker never recorded when the cell started, so the duration evidence
-    // is lost. Record the violation, then keep the lenient fallback.
+    // The assignment clock is the only truthful fallback: a worker that never
+    // recorded when the cell started still has the WorkUnit creation time. The
+    // violation names it so the derived duration is auditable, then the
+    // lenient path still succeeds.
+    const { unit } = await nativeWorkerUnit(runtime, scope, "swarm_complete");
     emitViolation(runtime.sessionEvents, {
       sessionID: resolveSessionID(runtime, context),
       epicID: scope.marker.epicID,
@@ -420,6 +526,8 @@ async function runCompletionFlow(
         tool: "swarm_complete",
         bead_id: beadID,
         agent_name: args.agent_name,
+        fallback: "unit.created_at",
+        fallback_start_time: unit.created_at,
       },
     });
   }
@@ -504,7 +612,13 @@ export async function applyToolGuards(
     await restrictSwarmMailRelease(runtime, context, guarded);
   }
   if (spec.name === "hive_close") {
-    await requireHiveCloseAllowed(runtime, guarded);
+    const cellID = typeof guarded.id === "string" ? guarded.id : "";
+    const projectID = resolveProjectID(runtime);
+    const workUnit = requireWorkUnitRuntime("hive_close", runtime);
+    if (projectID === undefined || cellID.length === 0) {
+      throw new LocalToolError("hive_close", "runtime_unavailable", "cannot verify active project missions");
+    }
+    await requireNativeHiveCloseAllowed(workUnit, projectID, cellID);
   }
   if (spec.name === "hive_update") {
     await restrictHiveUpdate(runtime, context, guarded);

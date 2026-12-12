@@ -129,15 +129,19 @@ export function createMissionCommands(db: DatabaseAdapter, opts: MissionCommands
     return { unit: (await getWorkUnit(db, unit.id)) ?? current, effects: await listEffects(unit.id) };
   }
 
-  async function close(actor: MissionActor, missionPk: string, intent: "finish" | "cancel"): Promise<Mission> {
+  async function close(actor: MissionActor, missionPk: string, intent: "finish" | "cancel", reason?: string): Promise<Mission> {
     let mission = await ownedMission(actor, missionPk);
     if (mission.state === "OPEN") {
-      mission = await beginMissionClose(db, { missionPk, expectedFence: Number(mission.fence), ownerSessionId: actor.sessionId, intent });
+      mission = await beginMissionClose(db, {
+        missionPk, expectedFence: Number(mission.fence), ownerSessionId: actor.sessionId, intent,
+        ...(reason === undefined ? {} : { reason }), actor: actor.sessionId,
+      });
     }
     if (mission.state !== "CLOSING") return mission;
     if (intent === "cancel" && mission.close_intent === "finish") {
       mission = await escalateMissionCloseIntent(db, {
         missionPk, expectedFence: Number(mission.fence), ownerSessionId: actor.sessionId, intent,
+        ...(reason === undefined ? {} : { reason }), actor: actor.sessionId,
       });
     }
     const fence = { missionPk, expectedFence: Number(mission.fence), ownerSessionId: actor.sessionId };
@@ -181,8 +185,8 @@ export function createMissionCommands(db: DatabaseAdapter, opts: MissionCommands
     beginReview,
     review,
     reconcile,
-    cancel: (actor, input) => close(actor, input.missionPk, "cancel"),
-    finish: (actor, input) => close(actor, input.missionPk, "finish"),
+    cancel: (actor, input) => close(actor, input.missionPk, "cancel", input.reason),
+    finish: (actor, input) => close(actor, input.missionPk, "finish", input.reason),
     async retry(actor, input) {
       const { unit } = await ownedUnit(actor, input.priorUnitId);
       if (unit.state !== "CHANGES_REQUESTED" || input.workerAgent.trim().length === 0) {

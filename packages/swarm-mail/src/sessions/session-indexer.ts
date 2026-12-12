@@ -4,9 +4,7 @@
  * Ties together all session components:
  * - SessionParser (T1) - Parse JSONL
  * - ChunkProcessor (T2) - Chunk + embed
- * - AgentDiscovery (T3) - Detect agent type (TODO: not yet implemented)
  * - FileWatcher (T4) - Watch for changes (optional)
- * - StalenessDetector (T5) - Track freshness (TODO: integrate when needed)
  * - SessionViewer (T6) - View specific lines
  * - Pagination (T7) - Field selection
  *
@@ -142,6 +140,12 @@ export interface StalenessResult {
 	readonly fileModified?: Date;
 }
 
+/**
+ * Agent type attributed to every indexed session. There is no agent
+ * discovery, so all sessions are stored under this collection.
+ */
+const DEFAULT_AGENT_TYPE = "opencode-swarm";
+
 // ============================================================================
 // SessionIndexer
 // ============================================================================
@@ -168,9 +172,7 @@ export class SessionIndexer {
 		this.ollamaLayer = ollamaLayer;
 
 		// Initialize components
-		// For now, default to "opencode-swarm" agent type
-		// TODO: Integrate AgentDiscovery when implemented
-		this.parser = new SessionParser("opencode-swarm");
+		this.parser = new SessionParser(DEFAULT_AGENT_TYPE);
 		this.processor = new ChunkProcessor();
 		this.memoryStore = createMemoryStore(db);
 	}
@@ -272,7 +274,7 @@ export class SessionIndexer {
 
 			return {
 				path: filePath,
-				agent_type: "opencode-swarm", // TODO: Use AgentDiscovery
+				agent_type: DEFAULT_AGENT_TYPE,
 				indexed,
 				skipped,
 				duration_ms,
@@ -398,21 +400,17 @@ export class SessionIndexer {
 				}),
 			);
 
-			// Group by collection (agent_type)
-			// This is a simplified version - full implementation would
-			// query the database to count unique sessions
-			const by_agent: Record<string, { sessions: number; chunks: number }> =
-				{};
-
-			// For now, use a simplified approach
-			// TODO: Enhance with proper session counting
-			by_agent["opencode-swarm"] = {
-				sessions: 0, // Would need to count unique session_ids
-				chunks: stats.memories,
+			// The memory store exposes chunk counts only; per-session counts are
+			// not tracked.
+			const by_agent: Record<string, { sessions: number; chunks: number }> = {
+				[DEFAULT_AGENT_TYPE]: {
+					sessions: 0,
+					chunks: stats.memories,
+				},
 			};
 
 			return {
-				total_sessions: 0, // Would count unique session_ids
+				total_sessions: 0,
 				total_chunks: stats.memories,
 				by_agent,
 			};
@@ -445,7 +443,7 @@ export class SessionIndexer {
 
 			return {
 				total_indexed,
-				stale_count: 0, // TODO: Implement staleness checking
+				stale_count: 0,
 				fresh_count: total_indexed,
 				oldest_indexed,
 				newest_indexed,

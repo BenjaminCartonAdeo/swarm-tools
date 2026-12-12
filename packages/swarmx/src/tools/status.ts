@@ -13,6 +13,7 @@ import { LocalToolError, type SwarmxRuntime, type ToolExecuteResult, type ToolSp
 import { derivedCellStatus, type DerivedStatus } from "../workunit/derived-status.js";
 import { listEffects } from "../workunit/effects.js";
 import { listMissions, listUnits } from "../workunit/mission.js";
+import { readReviewFeedback } from "../workunit/review-feedback.js";
 import type { WorkUnit, WorkUnitEffect } from "../workunit/schema.js";
 import { effectiveCompletionFiles } from "../workunit/store.js";
 
@@ -26,6 +27,8 @@ interface LegacyAgent {
   status: LegacyAgentStatus;
   files: string[];
   derived_status: DerivedStatus;
+  /** Reviewer feedback, normalised; `null` when the cell has no review. */
+  review_feedback: ReturnType<typeof readReviewFeedback>;
 }
 
 /** One ledger unit exposed on the native result. */
@@ -171,6 +174,7 @@ export async function runSwarmStatus(
       status: LEGACY_STATUS[derived],
       files: unit === undefined ? [] : effectiveCompletionFiles(unit),
       derived_status: derived,
+      review_feedback: unit === undefined ? null : readReviewFeedback(unit),
     });
   }
 

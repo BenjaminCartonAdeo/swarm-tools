@@ -43,6 +43,10 @@ export interface MissionCloseFence {
   missionPk: string;
   expectedFence: number;
   ownerSessionId: string;
+  /** Why the mission is closing; persisted as `meta_json.cancel.reason` for cancel/abandon. */
+  reason?: string;
+  /** Session that asked for the close; persisted as `meta_json.cancel.actor`. */
+  actor?: string;
 }
 
 export interface SubmitWorkUnitInput {
@@ -68,6 +72,9 @@ export interface ReviewEffectSpec {
   requestJson: string;
   unitFence: number;
 }
+
+/** The reviewer's verdict, kept separate from the verification fact. */
+export type ReviewVerdict = "approved" | "needs_changes" | "rejected";
 
 export type ReviewDecision =
   | { kind: "approve"; verdict: string }

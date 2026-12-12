@@ -753,10 +753,3 @@ export const structuredTools = {
   structured_parse_decomposition: structured_parse_decomposition,
   structured_parse_cell_tree: structured_parse_cell_tree,
 };
-
-// ============================================================================
-// Backward Compatibility Aliases
-// ============================================================================
-
-/** @deprecated Use structured_parse_cell_tree instead */
-export const structured_parse_bead_tree = structured_parse_cell_tree;

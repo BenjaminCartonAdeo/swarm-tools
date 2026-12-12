@@ -45,7 +45,9 @@ async function submitNativeCompletion(
     throw new LocalToolError("swarm_complete", "runtime_unavailable", "worker session is not available");
   }
   const { unit, workUnit } = await nativeWorkerUnit(runtime, worker, "swarm_complete");
-  const startTime = typeof args.start_time === "number" ? args.start_time : Date.now();
+  // A missing start_time falls back to the assignment clock: the submission
+  // time would turn the whole task life into the reported duration.
+  const startTime = typeof args.start_time === "number" ? args.start_time : unit.created_at;
   const verification = parseWorkerVerification(args.verification);
   const filesTouched = Array.isArray(args.files_touched) ? (args.files_touched as string[]) : [];
   const evidence = {

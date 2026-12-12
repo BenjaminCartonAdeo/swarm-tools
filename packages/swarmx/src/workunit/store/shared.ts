@@ -1,6 +1,4 @@
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
+export { isRecord } from "../commands/json.js";
 
 export function valueAsString(value: unknown): string | null {
   return typeof value === "string" ? value : null;

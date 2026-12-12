@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { createLibSQLAdapter, type DatabaseAdapter } from "swarm-mail";
 
 import { createSwarmxPlugin } from "../src/index";
+import type { SessionEvent } from "../src/session-events";
 import { createMission } from "../src/workunit/mission";
 import { createFakeContext } from "./helpers";
 
@@ -39,6 +40,7 @@ interface Rig {
   readonly db: DatabaseAdapter;
   readonly projectPath: string;
   readonly calls: Call[];
+  readonly events: SessionEvent[];
   readonly review: { execute(args: Record<string, unknown>, context: Record<string, unknown>): Promise<{ output?: unknown }> };
   readonly feedback: { execute(args: Record<string, unknown>, context: Record<string, unknown>): Promise<{ output?: unknown }> };
 }
@@ -90,12 +92,16 @@ async function createRig(evidenceFiles: readonly string[]): Promise<Rig> {
   databases.push(db);
   const projectPath = await createProject();
   const calls: Call[] = [];
+  const events: SessionEvent[] = [];
   const hive = new Map<string, { status: string; completion_operation_id?: string }>();
 
   const ctx = createFakeContext({ projectId: PROJECT, projectPath, agents: AGENTS });
   const plugin = createSwarmxPlugin({
     workUnitDatabase: async () => db,
     runtime: {
+      sessionEvents: (event) => {
+        events.push(event);
+      },
       runTool: async (name, args) => {
         calls.push({ name, args: args as Record<string, unknown> });
         if (name === "swarm_review") {
@@ -158,7 +164,7 @@ async function createRig(evidenceFiles: readonly string[]): Promise<Rig> {
   const review = editor.list().find((entry) => entry.name === "swarm_review");
   const feedback = editor.list().find((entry) => entry.name === "swarm_review_feedback");
   if (review === undefined || feedback === undefined) throw new Error("review tools are not registered");
-  return { db, projectPath, calls, review, feedback };
+  return { db, projectPath, calls, events, review, feedback };
 }
 
 function context(): Record<string, unknown> {
@@ -224,5 +230,83 @@ describe("swarm_review defaults", () => {
         context(),
       ),
     ).rejects.toThrow(/complete scoped review receipt/);
+  });
+
+  test("a bare unverifiable review requests changes instead of approving", async () => {
+    const rig = await createRig(["guide.md"]);
+    await rig.review.execute(
+      { project_key: rig.projectPath, epic_id: "epic-1", task_id: "cell-a" },
+      context(),
+    );
+
+    const feedback = await rig.feedback.execute(
+      { project_key: rig.projectPath, task_id: "cell-a", status: "unverifiable", summary: "cannot verify" },
+      context(),
+    );
+
+    expect(feedback.output).toMatchObject({ unit_state: "CHANGES_REQUESTED", verdict: "needs_changes" });
+    expect(rig.events).toContainEqual(expect.objectContaining({
+      event_type: "DECISION",
+      decision_type: "review_needs_changes",
+      payload: expect.objectContaining({ verdict: "needs_changes" }),
+    }));
+    const row = (await rig.db.query(
+      "SELECT review_verdict, review_feedback_json FROM swarmx_work_units WHERE id = 'unit-1'",
+    )).rows[0] as { review_verdict?: string; review_feedback_json?: string | null };
+    expect(row.review_verdict).toBe("needs_changes");
+    expect(row.review_feedback_json).not.toBeNull();
+    const effect = await rig.db.query(
+      "SELECT request_json FROM swarmx_effects WHERE unit_id = 'unit-1' AND kind = 'backend_feedback'",
+    );
+    const request = JSON.parse(String((effect.rows[0] as { request_json: string }).request_json)) as Record<string, unknown>;
+    expect(request).toMatchObject({ status: "needs_changes", issues: "[]" });
+  });
+
+  test("an explicit approved verdict approves a doc-only review without a receipt", async () => {
+    const rig = await createRig(["guide.md"]);
+    await rig.review.execute(
+      { project_key: rig.projectPath, epic_id: "epic-1", task_id: "cell-a" },
+      context(),
+    );
+
+    const feedback = await rig.feedback.execute(
+      { project_key: rig.projectPath, task_id: "cell-a", status: "unverifiable", verdict: "approved", summary: "reviewed" },
+      context(),
+    );
+
+    expect(feedback.output).toMatchObject({
+      unit_state: "DONE",
+      verdict: "approved",
+      approval_evidence: { status: "approved" },
+    });
+    expect(rig.events).toContainEqual(expect.objectContaining({
+      event_type: "DECISION",
+      decision_type: "review_approved",
+      payload: expect.objectContaining({ verdict: "approved" }),
+    }));
+    const row = (await rig.db.query(
+      "SELECT review_verdict, verification_receipt_json FROM swarmx_work_units WHERE id = 'unit-1'",
+    )).rows[0] as { review_verdict?: string; verification_receipt_json?: string | null };
+    expect(row).toMatchObject({ review_verdict: "approved", verification_receipt_json: null });
+  });
+
+  test("an explicit rejected verdict emits review_rejected", async () => {
+    const rig = await createRig(["guide.md"]);
+    await rig.review.execute(
+      { project_key: rig.projectPath, epic_id: "epic-1", task_id: "cell-a" },
+      context(),
+    );
+
+    const feedback = await rig.feedback.execute(
+      { project_key: rig.projectPath, task_id: "cell-a", status: "needs_changes", verdict: "rejected", summary: "declined", reason: "unsafe" },
+      context(),
+    );
+
+    expect(feedback.output).toMatchObject({ unit_state: "REJECTED", verdict: "rejected" });
+    expect(rig.events).toContainEqual(expect.objectContaining({
+      event_type: "DECISION",
+      decision_type: "review_rejected",
+      payload: expect.objectContaining({ verdict: "rejected" }),
+    }));
   });
 });

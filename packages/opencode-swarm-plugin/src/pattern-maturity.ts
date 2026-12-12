@@ -513,13 +513,3 @@ export class InMemoryMaturityStorage implements MaturityStorage {
     return this.feedback.filter((f) => f.pattern_id === patternId);
   }
 }
-
-// ============================================================================
-// Exports
-// ============================================================================
-
-export const maturitySchemas = {
-  MaturityStateSchema,
-  PatternMaturitySchema,
-  MaturityFeedbackSchema,
-};

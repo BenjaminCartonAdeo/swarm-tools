@@ -1,10 +1,9 @@
 /** Deterministic insert/replay primitives for the legacy lifecycle import. */
-import { createHash } from "node:crypto";
 import type { DatabaseAdapter } from "swarm-mail";
 
 import { LegacyImportConflictError } from "./errors.js";
 
-export const sha256 = (value: string): string => createHash("sha256").update(value).digest("hex");
+export { sha256 } from "../commands/json.js";
 
 function isUniqueViolation(error: unknown): boolean {
   const text = error instanceof Error ? `${error.message} ${String(Reflect.get(error, "code") ?? "")}` : String(error);

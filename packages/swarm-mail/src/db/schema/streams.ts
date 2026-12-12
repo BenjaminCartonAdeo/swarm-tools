@@ -289,7 +289,6 @@ export const decisionTracesTable = sqliteTable(
 );
 
 export type DecisionTrace = typeof decisionTracesTable.$inferSelect;
-export type NewDecisionTrace = typeof decisionTracesTable.$inferInsert;
 
 /**
  * Review Feedback Operations Table
@@ -359,4 +358,3 @@ export const entityLinksTable = sqliteTable(
 );
 
 export type EntityLink = typeof entityLinksTable.$inferSelect;
-export type NewEntityLink = typeof entityLinksTable.$inferInsert;

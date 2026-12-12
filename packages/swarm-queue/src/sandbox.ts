@@ -1,18 +1,13 @@
 /**
- * Resource-limited process execution using nice, ulimit, and optionally systemd-run
+ * Resource-limited process execution using nice and ulimit
  *
  * Provides sandboxing capabilities for job handlers with:
  * - CPU priority control via nice
  * - Memory limits via ulimit -v
  * - Timeout enforcement
- * - Optional cgroup isolation via systemd-run --user --scope
  */
 
 import { spawn } from "child_process";
-import { promisify } from "util";
-import { exec } from "child_process";
-
-const execAsync = promisify(exec);
 
 /**
  * Configuration for sandboxed process execution
@@ -35,13 +30,6 @@ export interface SandboxConfig {
    * Process will be killed if it exceeds this duration
    */
   timeoutMs?: number;
-
-  /**
-   * Use systemd-run for cgroup isolation
-   * Requires systemd and user session support
-   * Default: false
-   */
-  useSystemd?: boolean;
 
   /**
    * Working directory for the process
@@ -85,24 +73,6 @@ export interface SandboxResult {
 }
 
 /**
- * Check if systemd-run is available and user session is active
- */
-export async function isSystemdAvailable(): Promise<boolean> {
-  try {
-    // Check if systemd-run exists
-    await execAsync("which systemd-run");
-
-    // Check if user session is active
-    const { stdout } = await execAsync("systemctl --user is-system-running 2>/dev/null || echo degraded");
-    const status = stdout.trim();
-
-    return status === "running" || status === "degraded";
-  } catch {
-    return false;
-  }
-}
-
-/**
  * Run a command in a sandboxed environment with resource limits
  *
  * @param command - Command to execute
@@ -119,7 +89,6 @@ export async function runSandboxed(
     cpuNice = 10,
     memoryLimitMB,
     timeoutMs,
-    useSystemd = false,
     cwd,
     env = {},
   } = config;
@@ -127,31 +96,14 @@ export async function runSandboxed(
   // Build the command chain
   const cmdParts: string[] = [];
 
-  // Use systemd-run if requested and available
-  if (useSystemd) {
-    const systemdAvailable = await isSystemdAvailable();
-    if (systemdAvailable) {
-      // systemd-run --user --scope --quiet
-      cmdParts.push("systemd-run", "--user", "--scope", "--quiet");
-
-      // Add memory limit via systemd property (convert MB to bytes)
-      // Note: Nice property isn't universally supported in systemd-run
-      // We'll use the nice command fallback for CPU priority instead
-      if (memoryLimitMB) {
-        const memoryBytes = memoryLimitMB * 1024 * 1024;
-        cmdParts.push(`--property=MemoryMax=${memoryBytes}`);
-      }
-    }
-  }
-
-  // Add nice for CPU priority (works with or without systemd)
+  // Add nice for CPU priority
   if (cpuNice !== 0) {
     cmdParts.push("nice", "-n", cpuNice.toString());
   }
 
-  // Build ulimit wrapper for memory limits (if not using systemd)
+  // Build ulimit wrapper for memory limits
   let bashWrapper: string | undefined;
-  if (memoryLimitMB && (!useSystemd || cmdParts.length === 0)) {
+  if (memoryLimitMB) {
     const memoryKB = memoryLimitMB * 1024;
     // Use bash to apply ulimit before exec
     bashWrapper = `ulimit -v ${memoryKB}; exec "$@"`;
@@ -247,5 +199,4 @@ export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
   cpuNice: 10,
   memoryLimitMB: 512,
   timeoutMs: 5 * 60 * 1000, // 5 minutes
-  useSystemd: false,
 };
