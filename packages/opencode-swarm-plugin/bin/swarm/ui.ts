@@ -35,6 +35,8 @@ export const green = (s: string) => `\x1b[32m${s}\x1b[0m`;
 export const magenta = (s: string) => `\x1b[35m${s}\x1b[0m`;
 export const red = (s: string) => `\x1b[31m${s}\x1b[0m`;
 export const bold = (s: string) => `\x1b[1m${s}\x1b[0m`;
+export const gray = (s: string) => `\x1b[90m${s}\x1b[0m`;
+export const white = (s: string) => `\x1b[37m${s}\x1b[0m`;
 
 
 // ============================================================================

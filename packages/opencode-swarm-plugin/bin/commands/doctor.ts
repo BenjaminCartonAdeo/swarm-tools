@@ -16,6 +16,7 @@
  */
 
 import type { DatabaseAdapter } from "swarm-mail";
+import { green, red, yellow, dim, bold, cyan } from "../swarm/ui.js";
 
 // ============================================================================
 // Types
@@ -45,17 +46,6 @@ export interface DoctorReport {
   fixed: number;
   timestamp: string;
 }
-
-// ============================================================================
-// Color utilities (inline to avoid cross-module deps)
-// ============================================================================
-
-const green = (s: string) => `\x1b[32m${s}\x1b[0m`;
-const red = (s: string) => `\x1b[31m${s}\x1b[0m`;
-const yellow = (s: string) => `\x1b[33m${s}\x1b[0m`;
-const dim = (s: string) => `\x1b[2m${s}\x1b[0m`;
-const bold = (s: string) => `\x1b[1m${s}\x1b[0m`;
-const cyan = (s: string) => `\x1b[36m${s}\x1b[0m`;
 
 // ============================================================================
 // Individual Health Checks

@@ -8,7 +8,7 @@
  */
 import type { DatabaseAdapter } from "swarm-mail";
 import { DEFAULT_WORKER_SHARE, type LegacyLifecycleReader, type MissionStore } from "../state.js";
-import { isRecord } from "./commands/json.js";
+import { canonicalJson, isRecord } from "./commands/json.js";
 import type { ConsolidationState, MissionCellSnapshot, MissionState } from "../types.js";
 import {
   type AssignmentRow,
@@ -52,15 +52,6 @@ export interface WorkUnitMissionStore extends MissionStore {
 }
 
 const DEFAULT_SHARE_AGENT = "swarm-worker";
-
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (isRecord(value)) {
-    return `{${Object.keys(value).filter((key) => value[key] !== undefined).sort()
-      .map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "null";
-}
 
 function nonEmpty(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
@@ -130,8 +121,8 @@ function validateCreation(state: MissionState): number {
 function assertDerived(state: MissionState, fresh: MissionState): void {
   if (state.createdAt !== fresh.createdAt) throw new MissionSaveValidationError("Mission createdAt is immutable");
   if (state.active !== fresh.active) throw new DerivedFieldWriteError("active");
-  if (canonical(state.counts) !== canonical(fresh.counts)) throw new DerivedFieldWriteError("counts");
-  if (canonical(state.retryCauses ?? []) !== canonical(fresh.retryCauses ?? [])) throw new DerivedFieldWriteError("retryCauses");
+  if (canonicalJson(state.counts) !== canonicalJson(fresh.counts)) throw new DerivedFieldWriteError("counts");
+  if (canonicalJson(state.retryCauses ?? []) !== canonicalJson(fresh.retryCauses ?? [])) throw new DerivedFieldWriteError("retryCauses");
   if (state.updatedAt !== fresh.updatedAt) throw new DerivedFieldWriteError("updatedAt");
 }
 
@@ -195,13 +186,13 @@ export function createWorkUnitMissionStore(
     }
     const current = storedPolicy(mission);
     const desired = policyFrom(state, current?.workerShare?.agent ?? DEFAULT_SHARE_AGENT);
-    if (current === null || canonical(current) !== canonical(desired)) {
+    if (current === null || canonicalJson(current) !== canonicalJson(desired)) {
       mission = await updateMissionPolicy(db, { missionPk: mission.id, expectedFence: Number(mission.fence), budgetPolicy: desired, now: now() });
     }
     const storedConsolidation: ConsolidationState | null = mission.consolidation_json === null
       ? null
       : JSON.parse(mission.consolidation_json) as ConsolidationState;
-    if (canonical(storedConsolidation) !== canonical(state.consolidation ?? null)) {
+    if (canonicalJson(storedConsolidation) !== canonicalJson(state.consolidation ?? null)) {
       mission = await setConsolidation(db, {
         missionPk: mission.id, expectedFence: Number(mission.fence), consolidation: state.consolidation ?? null, now: now(),
       });

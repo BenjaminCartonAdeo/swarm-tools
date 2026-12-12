@@ -16,12 +16,7 @@ import {
 	getSwarmMailLibSQL,
 	createHiveAdapter,
 } from "swarm-mail";
-
-// Color utilities (inline, same as swarm.ts)
-const cyan = (s: string) => `\x1b[36m${s}\x1b[0m`;
-const green = (s: string) => `\x1b[32m${s}\x1b[0m`;
-const yellow = (s: string) => `\x1b[33m${s}\x1b[0m`;
-const dim = (s: string) => `\x1b[2m${s}\x1b[0m`;
+import { cyan, green, yellow, dim } from "../swarm/ui.js";
 
 /**
  * Main session command handler

@@ -33,14 +33,10 @@ import {
 } from "swarm-mail";
 import { isInCoordinatorContext } from "./planning-guardrails";
 import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-  unlinkSync,
-} from "node:fs";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
+  loadSessionState as loadSessionStateGeneric,
+  saveSessionState as saveSessionStateGeneric,
+  deleteSessionStateFile,
+} from "./session-state.js";
 
 // ============================================================================
 // Types
@@ -145,50 +141,16 @@ export function getSwarmMailProjectDirectory(): string | undefined {
 // Session State Management
 // ============================================================================
 
-const SESSION_STATE_DIR =
-  process.env.SWARM_STATE_DIR || join(tmpdir(), "swarm-sessions");
-
-function getSessionStatePath(sessionID: string): string {
-  const safeID = sessionID.replace(/[^a-zA-Z0-9_-]/g, "_");
-  return join(SESSION_STATE_DIR, `${safeID}.json`);
-}
-
 function loadSessionState(sessionID: string): SwarmMailState | null {
-  const path = getSessionStatePath(sessionID);
-  try {
-    if (existsSync(path)) {
-      const data = readFileSync(path, "utf-8");
-      return JSON.parse(data) as SwarmMailState;
-    }
-  } catch (error) {
-    console.warn(`[swarm-mail] Could not load session state: ${error}`);
-  }
-  return null;
+  return loadSessionStateGeneric<SwarmMailState>(sessionID, "swarm-mail");
 }
 
 function saveSessionState(sessionID: string, state: SwarmMailState): boolean {
-  try {
-    if (!existsSync(SESSION_STATE_DIR)) {
-      mkdirSync(SESSION_STATE_DIR, { recursive: true });
-    }
-    const path = getSessionStatePath(sessionID);
-    writeFileSync(path, JSON.stringify(state, null, 2));
-    return true;
-  } catch (error) {
-    console.warn(`[swarm-mail] Could not save session state: ${error}`);
-    return false;
-  }
+  return saveSessionStateGeneric(sessionID, state, "swarm-mail");
 }
 
 export function clearSessionState(sessionID: string): void {
-  const path = getSessionStatePath(sessionID);
-  try {
-    if (existsSync(path)) {
-      unlinkSync(path);
-    }
-  } catch {
-    // Ignore errors
-  }
+  deleteSessionStateFile(sessionID);
 }
 
 function hasCoordinatorOverride(sessionID?: string): boolean {

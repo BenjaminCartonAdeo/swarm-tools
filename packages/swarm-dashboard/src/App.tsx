@@ -7,8 +7,10 @@
  * - CellsPane: Epic/subtask tree hierarchy
  */
 
-import { AgentsPane, EventsPane, CellsPane } from "./components";
-import { useSwarmEvents } from "./hooks";
+import { AgentsPane } from "./components/AgentsPane";
+import { EventsPane } from "./components/EventsPane";
+import { CellsPane } from "./components/CellsPane";
+import { useSwarmEvents } from "./hooks/useSwarmEvents";
 import { Layout, Pane } from "./components/Layout";
 import "./App.css";
 

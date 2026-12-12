@@ -4,49 +4,19 @@
  * Session state is cached in memory and mirrored to disk so CLI invocations
  * share it across processes.
  */
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-  unlinkSync,
-} from "fs";
-import { join } from "path";
-import { tmpdir } from "os";
 import type { AgentMailState } from "./types.js";
 import { AgentMailNotInitializedError } from "./errors.js";
-
-/**
- * Directory for persisting session state across CLI invocations
- * This allows `swarm tool` commands to share state
- */
-const SESSION_STATE_DIR =
-  process.env.SWARM_STATE_DIR || join(tmpdir(), "swarm-sessions");
-
-/**
- * Get the file path for a session's state
- */
-function getSessionStatePath(sessionID: string): string {
-  // Sanitize sessionID to be filesystem-safe
-  const safeID = sessionID.replace(/[^a-zA-Z0-9_-]/g, "_");
-  return join(SESSION_STATE_DIR, `${safeID}.json`);
-}
+import {
+  loadSessionState as loadSessionStateGeneric,
+  saveSessionState as saveSessionStateGeneric,
+  deleteSessionStateFile,
+} from "../session-state.js";
 
 /**
  * Load session state from disk
  */
 function loadSessionState(sessionID: string): AgentMailState | null {
-  const path = getSessionStatePath(sessionID);
-  try {
-    if (existsSync(path)) {
-      const data = readFileSync(path, "utf-8");
-      return JSON.parse(data) as AgentMailState;
-    }
-  } catch (error) {
-    // File might be corrupted or inaccessible - ignore and return null
-    console.warn(`[agent-mail] Could not load session state: ${error}`);
-  }
-  return null;
+  return loadSessionStateGeneric<AgentMailState>(sessionID, "agent-mail");
 }
 
 /**
@@ -55,38 +25,14 @@ function loadSessionState(sessionID: string): AgentMailState | null {
  * @returns true if save succeeded, false if failed
  */
 function saveSessionState(sessionID: string, state: AgentMailState): boolean {
-  try {
-    // Ensure directory exists
-    if (!existsSync(SESSION_STATE_DIR)) {
-      mkdirSync(SESSION_STATE_DIR, { recursive: true });
-    }
-    const path = getSessionStatePath(sessionID);
-    writeFileSync(path, JSON.stringify(state, null, 2));
-    return true;
-  } catch (error) {
-    // Non-fatal - state just won't persist
-    console.error(
-      `[agent-mail] CRITICAL: Could not save session state: ${error}`,
-    );
-    console.error(
-      `[agent-mail] Session state will not persist across CLI invocations!`,
-    );
-    return false;
-  }
+  return saveSessionStateGeneric(sessionID, state, "agent-mail", true);
 }
 
 /**
  * Delete session state from disk
  */
 function deleteSessionState(sessionID: string): void {
-  const path = getSessionStatePath(sessionID);
-  try {
-    if (existsSync(path)) {
-      unlinkSync(path);
-    }
-  } catch {
-    // Ignore errors on cleanup
-  }
+  deleteSessionStateFile(sessionID);
 }
 
 /**
