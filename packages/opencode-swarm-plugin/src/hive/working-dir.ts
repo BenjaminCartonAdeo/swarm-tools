@@ -32,9 +32,8 @@ export function getHiveWorkingDirectory(): string {
   return hiveWorkingDirectory || process.cwd();
 }
 
-// Legacy aliases for backward compatibility
+// Legacy alias for backward compatibility
 export const setBeadsWorkingDirectory = setHiveWorkingDirectory;
-export const getBeadsWorkingDirectory = getHiveWorkingDirectory;
 
 /**
  * Run a git command in the correct working directory.

@@ -330,13 +330,6 @@ export function resetSessionStats(): void {
   };
 }
 
-/**
- * Get current session stats
- */
-export function getSessionStats(): Readonly<SessionStats> {
-  return { ...sessionStats };
-}
-
 // ============================================================================
 // Semantic Memory Storage Implementation
 // ============================================================================

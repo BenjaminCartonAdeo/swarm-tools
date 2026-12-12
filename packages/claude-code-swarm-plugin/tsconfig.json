@@ -10,7 +10,7 @@
     "resolveJsonModule": true,
     "declaration": true,
     "outDir": "./dist",
-    "rootDir": "."
+    "rootDir": "../.."
   },
   "include": ["bin/**/*.ts"],
   "exclude": ["node_modules", "dist", "bin/**/*.test.ts"]

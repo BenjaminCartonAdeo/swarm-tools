@@ -435,13 +435,3 @@ export class InMemoryPatternStorage implements PatternStorage {
     );
   }
 }
-
-// ============================================================================
-// Exports
-// ============================================================================
-
-export const antiPatternSchemas = {
-  PatternKindSchema,
-  DecompositionPatternSchema,
-  PatternInversionResultSchema,
-};

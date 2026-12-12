@@ -141,13 +141,3 @@ export function createQueueEvent<T extends QueueEventType>(
     ...data,
   } as Extract<QueueEvent, { type: T }>;
 }
-
-/**
- * Type guard for specific event types
- */
-export function isQueueEventType<T extends QueueEventType>(
-  event: QueueEvent,
-  type: T
-): event is Extract<QueueEvent, { type: T }> {
-  return event.type === type;
-}

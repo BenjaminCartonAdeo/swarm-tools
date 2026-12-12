@@ -1043,35 +1043,3 @@ export function formatMemoryQueryForDecomposition(
   };
 }
 
-/**
- * Format memory validation hint when CASS history helped
- *
- * @param beadId - Cell ID that benefited from CASS
- * @returns Memory validation hint
- */
-export function formatMemoryValidationHint(beadId: string): {
-  instruction: string;
-  context: string;
-} {
-  return {
-    instruction:
-      "If any semantic-memory entries helped with this task, validate them to reset decay timer",
-    context: `Task ${beadId} completed successfully with assistance from past learnings`,
-  };
-}
-
-// ============================================================================
-// Exports
-// ============================================================================
-
-export const learningSchemas = {
-  FeedbackTypeSchema,
-  FeedbackEventSchema,
-  CriterionWeightSchema,
-  OutcomeSignalsSchema,
-  ScoredOutcomeSchema,
-  DecompositionStrategySchema,
-  ErrorTypeSchema,
-  ErrorEntrySchema,
-  StrikeRecordSchema,
-};

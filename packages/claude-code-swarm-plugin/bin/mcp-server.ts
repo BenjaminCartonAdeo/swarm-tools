@@ -4,12 +4,20 @@
  *
  * This avoids bundling issues with native deps (@libsql/client) by
  * delegating all tool execution to the installed swarm CLI.
+ *
+ * Tool names, descriptions and JSON schemas come from the dependency-free
+ * schema module in the swarm-tools package, so the shared surface is
+ * maintained exactly once. Only claude-code-specific tools (`ralph_*`) live here.
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { execFileSync } from "child_process";
-import { z } from "zod";
 import { randomBytes } from "crypto";
+import {
+  SWARM_TOOL_SCHEMAS,
+  jsonSchemaToZodShape,
+  type SwarmToolDefinition,
+} from "../../swarm-tools/src/tool-schemas.js";
 
 // Generate a persistent session ID for this MCP server instance
 // This ensures all tool calls within the same MCP connection share state
@@ -21,388 +29,21 @@ interface ToolInfo {
   inputSchema: Record<string, unknown>;
 }
 
-/**
- * Tool definitions with proper JSON schemas.
- *
- * These are the canonical schemas for all MCP-exposed swarm tools.
- * Previously these were scraped from the CLI at startup, but `swarm tool --list --json`
- * was never implemented, causing all schemas to be empty and all params to arrive as undefined.
- *
- * Organized by user-facing vs agent-internal.
- */
-const TOOL_DEFINITIONS: ToolInfo[] = [
-  // ========== USER-FACING ==========
+interface JsonSchemaObject {
+  type?: string;
+  properties?: Record<string, Record<string, unknown>>;
+  required?: string[];
+  [key: string]: unknown;
+}
 
-  // Hive - task/cell management
-  {
-    name: "hive_cells",
-    description: "Query cells from hive with filters (status, type, ready, parent_id). Supports cross-project queries via project_key.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        status: { type: "string", description: "Filter by status: open, in_progress, blocked, closed" },
-        type: { type: "string", description: "Filter by type: task, bug, feature, epic, chore" },
-        ready: { type: "boolean", description: "Get only unblocked cells" },
-        parent_id: { type: "string", description: "Get children of an epic" },
-        id: { type: "string", description: "Get specific cell by partial ID" },
-        limit: { type: "number", description: "Max results" },
-        project_key: { type: "string", description: "Override project scope (use hive_projects to list available)" },
-      },
-    },
-  },
-  {
-    name: "hive_create",
-    description: "Create a new cell in the hive",
-    inputSchema: {
-      type: "object",
-      properties: {
-        title: { type: "string", description: "Cell title (required)" },
-        description: { type: "string", description: "Cell description" },
-        type: { type: "string", description: "Cell type: task, bug, feature, epic, chore" },
-        priority: { type: "number", description: "Priority (lower = higher priority)" },
-        parent_id: { type: "string", description: "Parent epic ID" },
-      },
-      required: ["title"],
-    },
-  },
-  {
-    name: "hive_create_epic",
-    description: "Create epic with subtasks atomically",
-    inputSchema: {
-      type: "object",
-      properties: {
-        epic_title: { type: "string", description: "Epic title (required)" },
-        epic_description: { type: "string", description: "Epic description" },
-        subtasks: { type: "array", items: { type: "object" }, description: "Array of subtasks: [{title: string, files?: string[], priority?: number}]" },
-        strategy: { type: "string", description: "Decomposition strategy: file-based, feature-based, risk-based" },
-      },
-      required: ["epic_title", "subtasks"],
-    },
-  },
-  {
-    name: "hive_close",
-    description: "Close a cell with reason",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "string", description: "Cell ID (required)" },
-        reason: { type: "string", description: "Closure reason (required)" },
-      },
-      required: ["id", "reason"],
-    },
-  },
-  {
-    name: "hive_query",
-    description: "Query hive cells with filters (same as hive_cells)",
-    inputSchema: {
-      type: "object",
-      properties: {
-        status: { type: "string", description: "Filter by status: open, in_progress, blocked, closed" },
-        type: { type: "string", description: "Filter by type: task, bug, feature, epic, chore" },
-        ready: { type: "boolean", description: "Get only unblocked cells" },
-        parent_id: { type: "string", description: "Get children of an epic" },
-        limit: { type: "number", description: "Max results" },
-      },
-    },
-  },
-  {
-    name: "hive_ready",
-    description: "Get the next ready (unblocked, highest priority) cell",
-    inputSchema: { type: "object", properties: {} },
-  },
-  {
-    name: "hive_update",
-    description: "Update cell status or description",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "string", description: "Cell ID (required)" },
-        status: { type: "string", description: "New status: open, in_progress, blocked, closed" },
-        description: { type: "string", description: "New description" },
-        priority: { type: "number", description: "New priority" },
-      },
-      required: ["id"],
-    },
-  },
-  {
-    name: "hive_projects",
-    description: "List all projects with hive cells. Shows project_key, cell counts, and which is current.",
-    inputSchema: { type: "object", properties: {} },
-  },
-
-  // Hivemind - unified memory
-  {
-    name: "hivemind_find",
-    description: "Search memories by semantic similarity or full-text",
-    inputSchema: {
-      type: "object",
-      properties: {
-        query: { type: "string", description: "Search query (required)" },
-        limit: { type: "number", description: "Max results (default 5)" },
-        fts: { type: "boolean", description: "Use full-text search instead of semantic" },
-        expand: { type: "boolean", description: "Return expanded context" },
-        collection: { type: "string", description: "Filter by collection" },
-        decayTier: { type: "string", description: "Filter by decay tier: hot, warm, cold, stale" },
-        project_key: { type: "string", description: "Override project scope (default: current working directory)" },
-      },
-      required: ["query"],
-    },
-  },
-  {
-    name: "hivemind_store",
-    description: "Store a memory with semantic embedding",
-    inputSchema: {
-      type: "object",
-      properties: {
-        information: { type: "string", description: "Information to store (required)" },
-        tags: { type: "string", description: "Comma-separated tags" },
-        collection: { type: "string", description: "Collection name (default: 'default')" },
-        confidence: { type: "number", description: "Confidence score 0-1" },
-        extractEntities: { type: "boolean", description: "Extract entities from content" },
-        autoTag: { type: "boolean", description: "Auto-tag based on content analysis" },
-        autoLink: { type: "boolean", description: "Auto-link to related memories" },
-        project_key: { type: "string", description: "Override project scope (default: current working directory)" },
-      },
-      required: ["information"],
-    },
-  },
-  {
-    name: "hivemind_get",
-    description: "Retrieve a specific memory by ID",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "string", description: "Memory ID (required)" },
-        project_key: { type: "string", description: "Override project scope (default: current working directory)" },
-      },
-      required: ["id"],
-    },
-  },
-  {
-    name: "hivemind_stats",
-    description: "Get hivemind memory statistics - counts, embeddings, health",
-    inputSchema: {
-      type: "object",
-      properties: {
-        project_key: { type: "string", description: "Override project scope (default: current working directory)" },
-      },
-    },
-  },
-
-  // Swarmmail - agent coordination
-  {
-    name: "swarmmail_init",
-    description: "Initialize swarm mail session for agent coordination",
-    inputSchema: {
-      type: "object",
-      properties: {
-        agent_name: { type: "string", description: "Agent name" },
-        project_path: { type: "string", description: "Project path" },
-        task_description: { type: "string", description: "Task description" },
-      },
-    },
-  },
-  {
-    name: "swarmmail_inbox",
-    description: "Fetch inbox messages from other agents",
-    inputSchema: {
-      type: "object",
-      properties: {
-        limit: { type: "number", description: "Max messages" },
-        urgent_only: { type: "boolean", description: "Only urgent messages" },
-      },
-    },
-  },
-  {
-    name: "swarmmail_send",
-    description: "Send message to other swarm agents",
-    inputSchema: {
-      type: "object",
-      properties: {
-        to: { type: "array", items: { type: "string" }, description: "Recipient agent names (e.g., [\"coordinator\"] or [\"worker-1\", \"worker-2\"])" },
-        subject: { type: "string", description: "Message subject (required)" },
-        body: { type: "string", description: "Message body (required)" },
-        importance: { type: "string", description: "low, normal, high, urgent" },
-        thread_id: { type: "string", description: "Thread ID for replies" },
-      },
-      required: ["to", "subject", "body"],
-    },
-  },
-  {
-    name: "swarmmail_reserve",
-    description: "Reserve file paths for exclusive editing",
-    inputSchema: {
-      type: "object",
-      properties: {
-        paths: { type: "array", items: { type: "string" }, description: "File paths to reserve (e.g., [\"src/auth.ts\", \"src/auth.test.ts\"])" },
-        reason: { type: "string", description: "Reservation reason" },
-        exclusive: { type: "boolean", description: "Exclusive lock" },
-        ttl_seconds: { type: "number", description: "Time-to-live in seconds" },
-      },
-      required: ["paths"],
-    },
-  },
-  {
-    name: "swarmmail_release",
-    description: "Release file reservations",
-    inputSchema: {
-      type: "object",
-      properties: {
-        paths: { type: "array", items: { type: "string" }, description: "File paths to release" },
-        reservation_ids: { type: "array", items: { type: "string" }, description: "Reservation IDs to release" },
-      },
-    },
-  },
-
-  // ========== CORE SWARM ==========
-  {
-    name: "swarm_decompose",
-    description: "Generate decomposition prompt for parallel subtasks",
-    inputSchema: {
-      type: "object",
-      properties: {
-        task: { type: "string", description: "Task to decompose (required)" },
-        context: { type: "string", description: "Additional context" },
-        query_cass: { type: "boolean", description: "Query hivemind for similar tasks" },
-      },
-      required: ["task"],
-    },
-  },
-  {
-    name: "swarm_status",
-    description: "Get status of a swarm by epic ID",
-    inputSchema: {
-      type: "object",
-      properties: {
-        epic_id: { type: "string", description: "Epic ID (required)" },
-        project_key: { type: "string", description: "Project key (required)" },
-      },
-      required: ["epic_id", "project_key"],
-    },
-  },
-
-  // ========== AGENT-INTERNAL ==========
-  // Used by coordinator/worker agents
-  {
-    name: "swarm_plan_prompt",
-    description: "Generate strategy-specific decomposition prompt with hivemind context",
-    inputSchema: {
-      type: "object",
-      properties: {
-        task: { type: "string", description: "Task to plan (required)" },
-        strategy: { type: "string", description: "Strategy: file-based, feature-based, risk-based, auto" },
-        context: { type: "string", description: "Additional context" },
-        query_cass: { type: "boolean", description: "Query hivemind for similar tasks" },
-        cass_limit: { type: "number", description: "Max hivemind results" },
-        include_skills: { type: "boolean", description: "Include skill recommendations" },
-      },
-      required: ["task"],
-    },
-  },
-  {
-    name: "swarm_validate_decomposition",
-    description: "Validate decomposition JSON before creating epic - checks file conflicts and dependencies",
-    inputSchema: {
-      type: "object",
-      properties: {
-        response: { type: "string", description: "JSON string with {epic: {title, description}, subtasks: [{title, files, dependencies}]} (required)" },
-        task: { type: "string", description: "Original task description" },
-        strategy: { type: "string", description: "Strategy used: file-based, feature-based, risk-based, auto" },
-        project_path: { type: "string", description: "Project path for file validation" },
-        epic_id: { type: "string", description: "Existing epic ID if updating" },
-        context: { type: "string", description: "Additional context" },
-      },
-      required: ["response"],
-    },
-  },
-  {
-    name: "swarm_spawn_subtask",
-    description: "Prepare a subtask for spawning with agent mail tracking",
-    inputSchema: {
-      type: "object",
-      properties: {
-        bead_id: { type: "string", description: "Bead/cell ID (required)" },
-        epic_id: { type: "string", description: "Epic ID (required)" },
-        subtask_title: { type: "string", description: "Subtask title (required)" },
-        files: { type: "array", items: { type: "string" }, description: "Files to work on (e.g., [\"src/auth.ts\", \"src/auth.test.ts\"])" },
-        subtask_description: { type: "string", description: "Subtask description" },
-        project_path: { type: "string", description: "Project path" },
-        shared_context: { type: "string", description: "Shared context for worker" },
-      },
-      required: ["bead_id", "epic_id", "subtask_title", "files"],
-    },
-  },
-  {
-    name: "swarm_review",
-    description: "Generate a review prompt for a completed subtask with epic context and diff",
-    inputSchema: {
-      type: "object",
-      properties: {
-        project_key: { type: "string", description: "Project key (required)" },
-        epic_id: { type: "string", description: "Epic ID (required)" },
-        task_id: { type: "string", description: "Task/cell ID (required)" },
-        files_touched: { type: "array", items: { type: "string" }, description: "Files that were modified" },
-      },
-      required: ["project_key", "epic_id", "task_id"],
-    },
-  },
-  {
-    name: "swarm_review_feedback",
-    description: "Send review feedback to a worker - tracks attempts (max 3 rejections)",
-    inputSchema: {
-      type: "object",
-      properties: {
-        project_key: { type: "string", description: "Project key (required)" },
-        task_id: { type: "string", description: "Task/cell ID (required)" },
-        worker_id: { type: "string", description: "Worker agent ID (required)" },
-        status: { type: "string", description: "Review status: approved, needs_changes (required)" },
-        summary: { type: "string", description: "Review summary" },
-        issues: { type: "string", description: "Issues to address if needs_changes" },
-      },
-      required: ["project_key", "task_id", "worker_id", "status"],
-    },
-  },
-  {
-    name: "swarm_progress",
-    description: "Report progress on a subtask to coordinator",
-    inputSchema: {
-      type: "object",
-      properties: {
-        project_key: { type: "string", description: "Project key (required)" },
-        agent_name: { type: "string", description: "Agent name (required)" },
-        bead_id: { type: "string", description: "Bead/cell ID (required)" },
-        status: { type: "string", description: "Status: in_progress, blocked, completed, failed (required)" },
-        progress_percent: { type: "number", description: "Progress percentage" },
-        message: { type: "string", description: "Status message" },
-        files_touched: { type: "array", items: { type: "string" }, description: "Files that were modified" },
-      },
-      required: ["project_key", "agent_name", "bead_id", "status"],
-    },
-  },
-  {
-    name: "swarm_complete",
-    description: "Mark subtask complete with verification gate",
-    inputSchema: {
-      type: "object",
-      properties: {
-        project_key: { type: "string", description: "Project key (required)" },
-        agent_name: { type: "string", description: "Agent name (required)" },
-        bead_id: { type: "string", description: "Bead/cell ID (required)" },
-        summary: { type: "string", description: "Work summary (required)" },
-        start_time: { type: "number", description: "Start timestamp (required)" },
-        files_touched: { type: "array", items: { type: "string" }, description: "Files that were modified" },
-        skip_verification: { type: "boolean", description: "Skip verification gate" },
-      },
-      required: ["project_key", "agent_name", "bead_id", "summary", "start_time"],
-    },
-  },
-
-  // ========== RALPH SUPERVISOR ==========
-  // Claude supervises, Codex executes
+// ========== RALPH SUPERVISOR ==========
+// Claude supervises, Codex executes. Claude-code-only, so not in the shared surface.
+const RALPH_TOOLS: SwarmToolDefinition[] = [
   {
     name: "ralph_init",
+    label: "Ralph Init",
     description: "Initialize a ralph supervisor project. Creates prd.json and progress.txt for tracking stories.",
-    inputSchema: {
+    parameters: {
       type: "object",
       properties: {
         workdir: { type: "string", description: "Working directory (defaults to project root)" },
@@ -415,8 +56,9 @@ const TOOL_DEFINITIONS: ToolInfo[] = [
   },
   {
     name: "ralph_story",
+    label: "Ralph Story",
     description: "Add a story (task) to the ralph project. Stories are discrete units of work that Codex will implement.",
-    inputSchema: {
+    parameters: {
       type: "object",
       properties: {
         workdir: { type: "string", description: "Working directory" },
@@ -431,8 +73,9 @@ const TOOL_DEFINITIONS: ToolInfo[] = [
   },
   {
     name: "ralph_iterate",
+    label: "Ralph Iterate",
     description: "Run a single ralph iteration. Picks the next pending story, spawns Codex to implement it, runs validation, and commits on success.",
-    inputSchema: {
+    parameters: {
       type: "object",
       properties: {
         workdir: { type: "string", description: "Working directory" },
@@ -445,8 +88,9 @@ const TOOL_DEFINITIONS: ToolInfo[] = [
   },
   {
     name: "ralph_loop",
+    label: "Ralph Loop",
     description: "Run the ralph loop until all stories pass or limits are reached. Spawns Codex for each story, validates, commits on success, and continues.",
-    inputSchema: {
+    parameters: {
       type: "object",
       properties: {
         workdir: { type: "string", description: "Working directory" },
@@ -461,8 +105,9 @@ const TOOL_DEFINITIONS: ToolInfo[] = [
   },
   {
     name: "ralph_status",
+    label: "Ralph Status",
     description: "Get the status of a ralph project or running loop job.",
-    inputSchema: {
+    parameters: {
       type: "object",
       properties: {
         workdir: { type: "string", description: "Working directory" },
@@ -472,8 +117,9 @@ const TOOL_DEFINITIONS: ToolInfo[] = [
   },
   {
     name: "ralph_cancel",
+    label: "Ralph Cancel",
     description: "Cancel a running ralph loop.",
-    inputSchema: {
+    parameters: {
       type: "object",
       properties: {
         job_id: { type: "string", description: "Job ID to cancel (required)" },
@@ -483,8 +129,9 @@ const TOOL_DEFINITIONS: ToolInfo[] = [
   },
   {
     name: "ralph_review",
+    label: "Ralph Review",
     description: "Review a completed story. Approve to keep it passed, or reject with feedback to retry.",
-    inputSchema: {
+    parameters: {
       type: "object",
       properties: {
         workdir: { type: "string", description: "Working directory" },
@@ -497,57 +144,61 @@ const TOOL_DEFINITIONS: ToolInfo[] = [
   },
 ];
 
-/**
- * Set of allowed tool names for quick filtering.
- */
-const ALLOWED_TOOLS = new Set(TOOL_DEFINITIONS.map(t => t.name));
+/** Shared tools this server does not expose (queue tools are opencode-only). */
+const EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "queue_submit",
+  "queue_status",
+  "queue_list",
+  "queue_cancel",
+]);
 
 /**
- * Convert JSON Schema to Zod schema for MCP SDK.
- * Handles the common types used in tool parameter schemas.
+ * Shared schemas declare JSON arrays as JSON-encoded strings, because the
+ * openclaw plugin transport accepts strings. The MCP SDK surfaces arrays
+ * natively, so these parameters are re-declared as `type: "array"` here.
+ * This is a transport-shape adapter, not a second schema source.
  */
-function jsonSchemaToZodShape(schema: Record<string, unknown>): Record<string, z.ZodTypeAny> {
-  const props = schema.properties as Record<string, { type?: string; enum?: string[]; items?: Record<string, unknown> }> | undefined;
-  const required = (schema.required as string[]) || [];
+const JSON_ARRAY_PARAMS: Readonly<Record<string, Readonly<Record<string, "string" | "object">>>> = {
+  hive_create_epic: { subtasks: "object" },
+  swarm_spawn_subtask: { files: "string" },
+  swarm_progress: { files_touched: "string" },
+  swarm_complete: { files_touched: "string" },
+  swarm_review: { files_touched: "string" },
+  swarmmail_send: { to: "string" },
+  swarmmail_reserve: { paths: "string" },
+  swarmmail_release: { paths: "string", reservation_ids: "string" },
+};
 
-  if (!props || Object.keys(props).length === 0) {
-    // Empty schema - accept any properties
-    return {};
+function toInputSchema(tool: SwarmToolDefinition): Record<string, unknown> {
+  const arrayParams = JSON_ARRAY_PARAMS[tool.name];
+  const schema = tool.parameters as JsonSchemaObject;
+  if (!arrayParams || !schema.properties) return tool.parameters;
+
+  const properties: Record<string, Record<string, unknown>> = { ...schema.properties };
+  for (const [key, itemType] of Object.entries(arrayParams)) {
+    const prop = properties[key];
+    if (!prop) continue;
+    properties[key] = { ...prop, type: "array", items: { type: itemType } };
   }
-
-  const shape: Record<string, z.ZodTypeAny> = {};
-
-  for (const [key, prop] of Object.entries(props)) {
-    let fieldSchema: z.ZodTypeAny;
-
-    switch (prop.type) {
-      case "string":
-        fieldSchema = prop.enum ? z.enum(prop.enum as [string, ...string[]]) : z.string();
-        break;
-      case "number":
-        fieldSchema = z.number();
-        break;
-      case "boolean":
-        fieldSchema = z.boolean();
-        break;
-      case "array":
-        // MCP protocol flattens array schemas to string, so accept both.
-        // Actual coercion from string→array happens in coerceArrayParams().
-        fieldSchema = z.union([z.string(), z.array(z.unknown())]);
-        break;
-      case "object":
-        fieldSchema = z.object(jsonSchemaToZodShape(prop as Record<string, unknown>)).passthrough();
-        break;
-      default:
-        fieldSchema = z.unknown();
-    }
-
-    // Make optional if not in required array
-    shape[key] = required.includes(key) ? fieldSchema : fieldSchema.optional();
-  }
-
-  return shape; // passthrough allows extra properties
+  return { ...schema, properties };
 }
+
+/**
+ * The registered tool surface: the shared schemas minus claude-excluded tools,
+ * plus claude-only tools.
+ */
+const TOOL_DEFINITIONS: ToolInfo[] = [
+  ...SWARM_TOOL_SCHEMAS.filter((tool) => !EXCLUDED_TOOL_NAMES.has(tool.name)).map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    inputSchema: toInputSchema(tool),
+  })),
+  ...RALPH_TOOLS.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    inputSchema: tool.parameters,
+  })),
+];
 
 /**
  * Build a lookup of which tool params are arrays, so we can coerce
@@ -707,11 +358,10 @@ async function main(): Promise<void> {
     version: getSwarmVersion(),
   });
 
-  // Register tools with proper schemas (inline definitions, not scraped from CLI)
+  // Register tools with the shared schemas plus claude-only tools
   console.error(`[swarm-mcp] Registering ${TOOL_DEFINITIONS.length} tools`);
 
   for (const tool of TOOL_DEFINITIONS) {
-    // Convert JSON Schema from CLI to Zod for MCP SDK
     const zodSchema = jsonSchemaToZodShape(tool.inputSchema);
 
     server.registerTool(

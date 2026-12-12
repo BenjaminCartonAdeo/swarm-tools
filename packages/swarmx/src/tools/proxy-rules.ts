@@ -36,7 +36,7 @@ import {
   requireAssignedWorkerScope,
   requireCoordinator,
   requireNativeHiveCloseAllowed,
-  requireNoActiveProjectMission,
+  requireNoActiveScan,
   requireWorkUnitRuntime,
   resolveCallerMode,
   resolveProjectID,
@@ -397,19 +397,6 @@ async function restrictSwarmMailRelease(
   }
 }
 
-async function requireHiveCloseAllowed(
-  runtime: SwarmxRuntime,
-  input: Record<string, unknown>,
-): Promise<void> {
-  const cellID = typeof input.id === "string" ? input.id : "";
-  const projectID = resolveProjectID(runtime);
-  const workUnit = requireWorkUnitRuntime("hive_close", runtime);
-  if (projectID === undefined || cellID.length === 0) {
-    throw new LocalToolError("hive_close", "runtime_unavailable", "cannot verify active project missions");
-  }
-  return requireNativeHiveCloseAllowed(workUnit, projectID, cellID);
-}
-
 async function restrictHiveUpdate(
   runtime: SwarmxRuntime,
   context: ToolExecuteContextLike,
@@ -420,7 +407,7 @@ async function restrictHiveUpdate(
     (await resolveCallerMode(runtime, context, "hive_update")) === "primary"
   ) {
     if (input.status === "closed") {
-      await requireNoActiveProjectMission(runtime, "hive_update");
+      await requireNoActiveScan(runtime, "hive_update");
     }
     return;
   }
@@ -625,7 +612,13 @@ export async function applyToolGuards(
     await restrictSwarmMailRelease(runtime, context, guarded);
   }
   if (spec.name === "hive_close") {
-    await requireHiveCloseAllowed(runtime, guarded);
+    const cellID = typeof guarded.id === "string" ? guarded.id : "";
+    const projectID = resolveProjectID(runtime);
+    const workUnit = requireWorkUnitRuntime("hive_close", runtime);
+    if (projectID === undefined || cellID.length === 0) {
+      throw new LocalToolError("hive_close", "runtime_unavailable", "cannot verify active project missions");
+    }
+    await requireNativeHiveCloseAllowed(workUnit, projectID, cellID);
   }
   if (spec.name === "hive_update") {
     await restrictHiveUpdate(runtime, context, guarded);

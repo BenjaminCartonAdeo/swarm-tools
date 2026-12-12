@@ -37,7 +37,7 @@ export type {
   JobStalledEvent,
 } from "./events";
 
-export { createQueueEvent, isQueueEventType } from "./events";
+export { createQueueEvent } from "./events";
 
 // ============================================================================
 // Notifications
