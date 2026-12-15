@@ -2,6 +2,7 @@
 name: swarm-planner
 description: Strategic task decomposition for swarm coordination
 #model: github-copilot/claude-sonnet-4.6
+model: opencode-go/deepseek-v4.1-flash
 mode: subagent
 permission:
   edit: deny
