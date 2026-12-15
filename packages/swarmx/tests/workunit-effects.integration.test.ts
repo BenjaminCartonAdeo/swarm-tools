@@ -434,6 +434,22 @@ describe("work unit effect runner", () => {
     expect(ports.calls).toEqual([{ name: "swarm_complete", args: { ...COMPLETE_ARGS, operation_id: "eff-c" } }]);
   });
 
+  test("a rejected backend completion payload fails definitely instead of retrying as unknown", async () => {
+    const db = await seedUnit([
+      { effectId: "eff-rej", kind: "backend_complete", mandatory: true, request: COMPLETE_ARGS },
+    ]);
+    const ports = fakePorts({
+      cells: [{ status: "open" }],
+      tool: async () => JSON.stringify({ success: false, error: "Verification Gate FAILED" }),
+    });
+
+    const effect = await runWorkUnitEffect(db, { effectId: "eff-rej", host: HOST, ports });
+
+    expect(effect.state).toBe("failed_mandatory");
+    expect(JSON.parse(effect.error_json!).message).toContain("Verification Gate FAILED");
+    expect(ports.calls).toHaveLength(1);
+  });
+
   test("null cell fails definitively without a backend call, ambiguous tool error stays unknown", async () => {
     const missing = await seedUnit([{ effectId: "eff-c", kind: "backend_complete", mandatory: true, request: COMPLETE_ARGS }]);
     const missingPorts = fakePorts({ cells: [null], tool: async () => { throw new Error("socket hang up"); } });

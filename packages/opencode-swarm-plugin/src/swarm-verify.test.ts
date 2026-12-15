@@ -114,6 +114,31 @@ describe("runTestVerification containment", () => {
 		expect(step.passed).toBe(true);
 		expect(step.command).toContain("good.test.ts");
 	});
+
+	test("runs monorepo package tests from the package directory, not the guarded root", async () => {
+		const monorepo = mkdtempSync(join(tmpdir(), "swarm-verify-monorepo-"));
+		try {
+			mkdirSync(join(monorepo, "packages", "pkg"), { recursive: true });
+			writeFileSync(join(monorepo, "package.json"), '{"name":"root"}');
+			writeFileSync(join(monorepo, "bunfig.toml"), '[test]\npreload = ["./guard.ts"]\n');
+			writeFileSync(
+				join(monorepo, "guard.ts"),
+				'if (process.cwd() === import.meta.dir) {\n  console.error("root test run refused");\n  process.exit(1);\n}\n',
+			);
+			writeFileSync(join(monorepo, "packages", "pkg", "package.json"), '{"name":"pkg"}');
+			writeFileSync(
+				join(monorepo, "packages", "pkg", "sample.test.ts"),
+				'import { expect, test } from "bun:test";\ntest("ok", () => { expect(1).toBe(1); });\n',
+			);
+
+			const step = await runTestVerification(["packages/pkg/sample.test.ts"], monorepo);
+
+			expect(step.passed).toBe(true);
+			expect(step.command).toContain("sample.test.ts");
+		} finally {
+			rmSync(monorepo, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("runVerificationGate containment", () => {

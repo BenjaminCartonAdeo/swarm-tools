@@ -22,6 +22,26 @@ const SWARM_REVIEW_FEEDBACK_TOOL = "swarm_review_feedback";
 const HIVE_CREATE_TOOL = "hive_create";
 const HIVE_START_TOOL = "hive_start";
 
+/** Recognises a definite rejection returned by the backend completion tool. */
+function backendCompletionRejection(result: unknown): { message: string } | undefined {
+  let value: unknown = result;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!isRecord(value) || value.success !== false) return undefined;
+  const message =
+    typeof value.error === "string" && value.error.length > 0
+      ? value.error
+      : typeof value.message === "string" && value.message.length > 0
+        ? value.message
+        : "backend completion rejected";
+  return { message };
+}
+
 async function runBackendComplete(
   unit: WorkUnit,
   request: Record<string, unknown>,
@@ -47,11 +67,14 @@ async function runBackendComplete(
     };
   }
   if (isClosed(before)) return reconcileClosedCell(before, operationId);
+  let result: unknown;
   try {
-    await ports.runBackendTool(SWARM_COMPLETE_TOOL, { ...request, operation_id: operationId });
+    result = await ports.runBackendTool(SWARM_COMPLETE_TOOL, { ...request, operation_id: operationId });
   } catch (error) {
     return ambiguousOrDefinite(error);
   }
+  const rejection = backendCompletionRejection(result);
+  if (rejection !== undefined) return { state: "failed_mandatory", error: rejection };
   const after = await ports.readHiveCell(projectPath, unit.cell_id);
   if (isClosed(after)) return reconcileClosedCell(after, operationId);
   return { state: "unknown", error: { message: "Hive cell not closed after completion" } };

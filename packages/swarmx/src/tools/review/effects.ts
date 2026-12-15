@@ -126,6 +126,10 @@ export async function executeNativeReviewFeedback(
         start_time: evidence.startTime,
         files_touched: files,
         skip_review: true,
+        // Swarmx already recorded the verification receipt before approval;
+        // the backend completion only closes the cell and must not re-run the
+        // plugin verification gate in the coordinator's checkout.
+        skip_verification: true,
       },
     });
   } catch (error) {

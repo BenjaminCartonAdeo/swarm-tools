@@ -202,6 +202,7 @@ describe("swarm_review defaults", () => {
     const request = JSON.parse(String((effect.rows[0] as { request_json: string }).request_json)) as Record<string, unknown>;
     expect(request.agent_name).toBe(WORKER_AGENT);
     expect(request.files_touched).toEqual(["guide.md"]);
+    expect(request.skip_verification).toBe(true);
   });
 
   test("an explicit differing files_touched is honoured with a warning", async () => {
