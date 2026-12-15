@@ -30,10 +30,9 @@ describe("streams/index.ts module", () => {
   const indexPath = join(__dirname, "index.ts");
   const content = readFileSync(indexPath, "utf-8");
 
-  it("exports utility functions (withTimeout, withTiming, getDatabasePath)", () => {
+  it("exports utility functions (withTiming, getDatabasePath)", () => {
     // Import them to verify they exist
     import("./index").then((mod) => {
-      expect(mod.withTimeout).toBeDefined();
       expect(mod.withTiming).toBeDefined();
       expect(mod.getDatabasePath).toBeDefined();
     });

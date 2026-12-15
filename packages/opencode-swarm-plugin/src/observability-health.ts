@@ -15,7 +15,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 // Types
 // ============================================================================
 
-export interface HookCoverageResult {
+interface HookCoverageResult {
 	percentage: number;
 	wired: number;
 	total: number;
@@ -26,7 +26,7 @@ export interface HookCoverageResult {
 	}>;
 }
 
-export interface EventCaptureStats {
+interface EventCaptureStats {
 	days: number;
 	DECISION: number;
 	VIOLATION: number;
@@ -34,7 +34,7 @@ export interface EventCaptureStats {
 	COMPACTION: number;
 }
 
-export interface SessionQualityResult {
+interface SessionQualityResult {
 	totalSessions: number;
 	qualitySessions: number;
 	ghostSessions: number;
@@ -42,7 +42,7 @@ export interface SessionQualityResult {
 	warning: boolean;
 }
 
-export interface RegressionStatus {
+interface RegressionStatus {
 	detected: boolean;
 	count: number;
 	details?: string[];
@@ -106,7 +106,7 @@ const WIRED_HOOKS = [
 // Hook Coverage
 // ============================================================================
 
-export interface HookCoverageInput {
+interface HookCoverageInput {
 	wiredHooks: readonly string[];
 	expectedHooks: readonly string[];
 	captureCounts?: Record<string, number>;
@@ -196,7 +196,7 @@ export async function getEventCaptureStats(
 // Session Quality
 // ============================================================================
 
-export interface SessionQualityInput {
+interface SessionQualityInput {
 	totalSessions: number;
 	qualitySessions: number;
 }
@@ -227,7 +227,7 @@ export function calculateSessionQuality(
  * Query actual session quality from session files
  * Quality session = has DECISION events (spawns, reviews, etc.)
  */
-export function querySessionQuality(options: {
+function querySessionQuality(options: {
 	days: number;
 }): SessionQualityInput {
 	const sessionsPath = join(homedir(), ".config", "swarm-tools", "sessions");

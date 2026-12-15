@@ -121,7 +121,7 @@ export const agentmail_init = tool({
             resetAgentMailCache();
             resetConsecutiveFailures();
             // Small delay to let server stabilize
-            await new Promise((resolve) => setTimeout(resolve, 1000));
+            await Bun.sleep(1000);
             continue;
           }
         }

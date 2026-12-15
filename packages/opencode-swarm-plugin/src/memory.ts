@@ -27,6 +27,7 @@
  * ```
  */
 
+import { randomUUID } from "node:crypto";
 import { Effect } from "effect";
 import {
 	type DatabaseAdapter,
@@ -306,7 +307,7 @@ export async function createMemoryAdapter(
 	 */
 	const generateId = (): string => {
 		const timestamp = Date.now().toString(36);
-		const random = Math.random().toString(36).substring(2, 9);
+		const random = randomUUID().slice(0, 7);
 		return `mem_${timestamp}_${random}`;
 	};
 

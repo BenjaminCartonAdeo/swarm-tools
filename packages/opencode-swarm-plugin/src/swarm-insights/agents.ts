@@ -10,7 +10,6 @@ import type {
   CompactionAnalytics,
   CompactionPromptPreview,
 } from "./types.js";
-import { truncateText } from "./util.js";
 // ============================================================================
 // Pattern Insights
 // ============================================================================
@@ -395,7 +394,11 @@ export async function getCompactionAnalytics(
 
 						// Add truncated preview if full_prompt exists
 						if (data.payload?.full_prompt) {
-							preview.preview = truncateText(data.payload.full_prompt, 200);
+							const fullPrompt = data.payload.full_prompt;
+							preview.preview =
+								fullPrompt.length <= 200
+									? fullPrompt
+									: fullPrompt.slice(0, 200) + "...";
 						}
 
 						recentPrompts.push(preview);

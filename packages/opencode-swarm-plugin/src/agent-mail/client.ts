@@ -289,7 +289,7 @@ export async function mcpCall<T>(
       console.warn(
         `[agent-mail] Retry ${attempt}/${RETRY_CONFIG.maxRetries} for ${toolName} after ${delay}ms`,
       );
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      await Bun.sleep(delay);
     }
 
     try {
@@ -320,7 +320,7 @@ export async function mcpCall<T>(
           resetAgentMailCache();
           resetConsecutiveFailures();
           // Small delay to let server stabilize
-          await new Promise((resolve) => setTimeout(resolve, 1000));
+          await Bun.sleep(1000);
           // Don't count this attempt - retry immediately
           attempt--;
           continue;

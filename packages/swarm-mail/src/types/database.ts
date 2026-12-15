@@ -195,12 +195,3 @@ export interface DatabaseConfig {
 		wal?: boolean;
 	};
 }
-
-/**
- * Type guard to check if adapter supports transactions
- */
-export function supportsTransactions(
-	adapter: DatabaseAdapter,
-): adapter is Required<Pick<DatabaseAdapter, "transaction">> & DatabaseAdapter {
-	return typeof adapter.transaction === "function";
-}

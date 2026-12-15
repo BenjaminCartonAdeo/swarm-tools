@@ -24,7 +24,7 @@ export interface CompactionResult {
 /**
  * Expected criteria from test case
  */
-export interface CompactionExpected {
+interface CompactionExpected {
   confidence: "high" | "medium" | "low" | "none";
   contextInjected: boolean;
   contextType: "full" | "fallback" | "none";

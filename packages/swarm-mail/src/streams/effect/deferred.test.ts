@@ -29,6 +29,22 @@ import {
   DurableDeferred,
   DurableDeferredLive,
 } from "./deferred";
+import * as publicEntry from "../../index";
+import { DurableDeferred as PublicDurableDeferred } from "../../index";
+
+describe("DurableDeferred public entry point", () => {
+  it("is reachable from the swarm-mail public entry point", () => {
+    expect(PublicDurableDeferred).toBe(DurableDeferred);
+    expect(publicEntry.DurableDeferred).toBe(DurableDeferred);
+    expect(publicEntry.DurableDeferredLive).toBe(DurableDeferredLive);
+    expect(publicEntry.createDeferred).toBe(createDeferred);
+    expect(publicEntry.resolveDeferred).toBe(resolveDeferred);
+    expect(publicEntry.rejectDeferred).toBe(rejectDeferred);
+    expect(publicEntry.cleanupDeferreds).toBe(cleanupDeferreds);
+    expect(publicEntry.TimeoutError).toBe(TimeoutError);
+    expect(publicEntry.NotFoundError).toBe(NotFoundError);
+  });
+});
 
 let db: DatabaseAdapter;
 let closeDb: () => Promise<void>;

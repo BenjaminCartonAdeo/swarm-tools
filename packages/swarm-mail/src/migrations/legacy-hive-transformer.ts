@@ -57,25 +57,6 @@
  * // newEvent.created_at is epoch milliseconds
  * ```
  *
- * ### Full Database Migration (Planned)
- * ```typescript
- * import { migrateLegacyHive, getSwarmMailLibSQL } from 'swarm-mail';
- *
- * const globalDb = await getSwarmMailLibSQL();
- * const summary = await migrateLegacyHive(
- *   '/Users/joel/Code/joelhooks/opencode-swarm-plugin/.hive/swarm-mail.db',
- *   globalDb,
- *   '/Users/joel/Code/joelhooks/opencode-swarm-plugin'
- * );
- *
- * console.log(`Migrated ${summary.beads.migrated} beads`);
- * console.log(`Migrated ${summary.events.migrated} events`);
- * console.log(`Migrated ${summary.dependencies.migrated} dependencies`);
- * if (summary.errors.length > 0) {
- *   console.error('Migration errors:', summary.errors);
- * }
- * ```
- *
  * @module migrations/legacy-hive-transformer
  */
 
@@ -204,68 +185,4 @@ export function transformDependency(dep: LegacyDependency): NewBeadDependency {
 		created_at: iso8601ToEpochMs(dep.created_at),
 		created_by: "HistoricalImport",
 	};
-}
-
-/**
- * Migration result summary
- */
-export interface MigrationSummary {
-	beads: { migrated: number; skipped: number; failed: number };
-	events: { migrated: number; skipped: number; failed: number };
-	dependencies: { migrated: number; skipped: number; failed: number };
-	errors: string[];
-}
-
-/**
- * Migrate legacy hive database to modern global database
- *
- * **Full migration workflow:**
- * 1. Open legacy database at legacyDbPath (.hive/swarm-mail.db)
- * 2. Read all issues, events, dependencies
- * 3. Transform each to modern schema
- * 4. Insert into global database (passed as parameter)
- * 5. Return migration summary
- *
- * **Note:** This function signature is stubbed. Implementation requires:
- * - libSQL client for reading legacy database
- * - Drizzle ORM for inserting into global database
- * - Transaction handling for atomicity
- * - Error handling for partial failures
- *
- * @param legacyDbPath - Path to legacy .hive/swarm-mail.db
- * @param globalDb - Drizzle database instance for global swarm.db
- * @param projectPath - Project path to use as project_key
- * @returns Migration summary with counts and errors
- *
- * @example
- * ```typescript
- * import { migrateLegacyHive } from './legacy-hive-transformer';
- * import { getSwarmMailLibSQL } from '../libsql';
- *
- * const globalDb = getSwarmMailLibSQL();
- * const summary = await migrateLegacyHive(
- *   '/path/to/.hive/swarm-mail.db',
- *   globalDb,
- *   '/path/to/project'
- * );
- *
- * console.log(`Migrated ${summary.beads.migrated} beads`);
- * ```
- */
-export async function migrateLegacyHive(
-	legacyDbPath: string,
-	// biome-ignore lint/suspicious/noExplicitAny: Database type depends on Drizzle ORM setup
-	globalDb: any,
-	projectPath: string
-): Promise<MigrationSummary> {
-	// TODO: Implement database migration
-	// This requires:
-	// 1. Open legacy database with libSQL client
-	// 2. Query all issues, events, dependencies
-	// 3. Transform using transformIssue, transformEvent, transformDependency
-	// 4. Insert into globalDb using Drizzle ORM
-	// 5. Handle transaction rollback on errors
-	// 6. Return summary
-
-	throw new Error("migrateLegacyHive not yet implemented - see function JSDoc for design");
 }

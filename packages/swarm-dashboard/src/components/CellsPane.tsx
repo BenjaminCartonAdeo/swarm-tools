@@ -4,7 +4,7 @@ import { countCells, useCells } from '../hooks/useCells';
 import type { AgentEvent } from '../lib/types';
 
 interface CellsPaneProps {
-  /** Events array from useSwarmSocket hook */
+  /** Events array from useSwarmEvents hook */
   events: AgentEvent[];
   onCellSelect?: (cellId: string) => void;
 }

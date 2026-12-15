@@ -55,14 +55,12 @@ import {
   formatMemoryStoreOnSuccess,
   getArchitecturePrompt,
   getStrikes,
-  InMemoryStrikeStorage,
   isStrikedOut,
   type OutcomeSignals,
   OutcomeSignalsSchema,
   outcomeToFeedback,
   type ScoredOutcome,
   scoreImplicitFeedback,
-  type StrikeStorage,
 } from "./learning";
 import {
   checkAllTools,
@@ -80,7 +78,7 @@ import {
   getReviewStatus,
   getDurableReviewApproval,
 } from "./swarm-review";
-import { getGitCommitInfo } from "./utils/git-commit-info";
+import { attributeCommit, getGitCommitInfo } from "./utils/git-commit-info";
 import { handleCompletionFailure } from "./orchestrate/completion-errors.js";
 import { resolveCompletionDeferred } from "./orchestrate/completion-deferred.js";
 import { recordCompletionPatterns } from "./orchestrate/completion-patterns.js";
@@ -89,7 +87,6 @@ import { buildCompletionResponse } from "./orchestrate/completion-response.js";
 import { scoreCompletionOutcome } from "./orchestrate/completion-scoring.js";
 export { validateContract } from "./orchestrate/completion-gates.js";
 import { captureCoordinatorEvent, type EvalRecord } from "./eval-capture.js";
-import { formatResearcherPrompt } from "./swarm-prompts";
 
 // ============================================================================
 // Helper Functions
@@ -290,7 +287,6 @@ const globalErrorAccumulator = new ErrorAccumulator();
 /**
  * Global strike storage for tracking consecutive fix failures
  */
-const globalStrikeStorage: StrikeStorage = new InMemoryStrikeStorage();
 
 // ============================================================================
 // Tool Definitions
@@ -992,11 +988,19 @@ export const swarm_complete = tool({
       }
     }
 
-    // Auto-detect git commit info (non-blocking, best-effort)
-    const gitInfo = getGitCommitInfo(args.project_key) || {} as Partial<import("./utils/git-commit-info").GitCommitInfo>;
-    const commitSha = args.commit_sha || gitInfo.sha;
-    const commitMessage = args.commit_message || gitInfo.message;
-    const commitBranch = args.commit_branch || gitInfo.branch;
+    // Auto-detect git commit info (non-blocking, best-effort).
+    // Only attribute HEAD when it was created at or after the task started:
+    // a read-only task must not inherit an older release commit as its own.
+    const headCommit = getGitCommitInfo(args.project_key) ?? undefined;
+    const attributedCommit = attributeCommit({
+      explicit: args.commit_sha,
+      head: headCommit,
+      startTime: args.start_time,
+      cwd: args.project_key,
+    });
+    const commitSha = attributedCommit?.sha;
+    const commitMessage = args.commit_message || attributedCommit?.message;
+    const commitBranch = args.commit_branch || attributedCommit?.branch;
 
     // Build result text with optional commit info
     const resultText = commitSha
@@ -1673,225 +1677,6 @@ export const swarm_record_outcome = tool({
   },
 });
 
-// ============================================================================
-// Research Phase
-// ============================================================================
-
-/**
- * Known technology patterns for extraction from task descriptions
- * Maps common mentions to normalized package names
- */
-const TECH_PATTERNS: Record<string, RegExp> = {
-  next: /next\.?js|nextjs/i,
-  react: /react(?!ive)/i,
-  zod: /zod/i,
-  typescript: /typescript|ts(?!\w)/i,
-  tailwind: /tailwind(?:css)?/i,
-  prisma: /prisma/i,
-  drizzle: /drizzle(?:-orm)?/i,
-  trpc: /trpc/i,
-  "react-query": /react-query|tanstack.*query/i,
-  axios: /axios/i,
-  "node-fetch": /node-fetch|fetch api/i,
-};
-
-/**
- * Extract technology stack from task description
- *
- * Searches for common framework/library mentions and returns
- * a deduplicated array of normalized names.
- *
- * @param task - Task description
- * @returns Array of detected technology names (normalized, lowercase)
- *
- * @example
- * ```typescript
- * extractTechStack("Add Next.js API routes with Zod validation")
- * // => ["next", "zod"]
- * ```
- */
-export function extractTechStack(task: string): string[] {
-  const detected = new Set<string>();
-
-  for (const [tech, pattern] of Object.entries(TECH_PATTERNS)) {
-    if (pattern.test(task)) {
-      detected.add(tech);
-    }
-  }
-
-  return Array.from(detected);
-}
-
-/**
- * Spawn instruction for a researcher worker
- */
-export interface ResearchSpawnInstruction {
-  /** Unique ID for this research task */
-  research_id: string;
-  /** Technology being researched */
-  tech: string;
-  /** Full prompt for the researcher agent */
-  prompt: string;
-  /** Agent type for the Task tool */
-  subagent_type: "swarm-researcher";
-}
-
-/**
- * Research result from documentation discovery phase
- */
-export interface ResearchResult {
-  /** Technologies identified and researched */
-  tech_stack: string[];
-  /** Spawn instructions for researcher workers */
-  spawn_instructions: ResearchSpawnInstruction[];
-  /** Summaries keyed by technology name */
-  summaries: Record<string, string>;
-  /** Hivemind IDs where research is stored */
-  memory_ids: string[];
-}
-
-/**
- * Run research phase before task decomposition
- *
- * This is the INTEGRATION point that:
- * 1. Analyzes task to identify technologies
- * 2. Spawns researcher agents for each technology (parallel)
- * 3. Waits for researchers to complete
- * 4. Collects summaries from hivemind
- * 5. Returns combined context for shared_context
- *
- * Flow:
- * ```
- * Task received
- *   ↓
- * extractTechStack(task) → ["next", "zod"]
- *   ↓
- * For each tech: swarm_spawn_researcher(tech_stack=[tech])
- *   ↓
- * Spawn Task agents in parallel
- *   ↓
- * Wait for all to complete
- *   ↓
- * Collect summaries from swarm mail
- *   ↓
- * Return ResearchResult → inject into shared_context
- * ```
- *
- * @param task - Task description to analyze
- * @param projectPath - Absolute path to project root
- * @param options - Optional configuration
- * @returns Research results with summaries and memory IDs
- *
- * @example
- * ```typescript
- * const result = await runResearchPhase(
- *   "Add Next.js API routes with Zod validation",
- *   "/path/to/project"
- * );
- * // result.tech_stack => ["next", "zod"]
- * // result.summaries => { next: "...", zod: "..." }
- * // Use result as shared_context for decomposition
- * ```
- */
-export async function runResearchPhase(
-  task: string,
-  projectPath: string,
-  options?: { checkUpgrades?: boolean }
-): Promise<ResearchResult> {
-  // Step 1: Extract technologies from task description
-  const techStack = extractTechStack(task);
-
-  // Early return if no technologies detected
-  if (techStack.length === 0) {
-    return {
-      tech_stack: [],
-      spawn_instructions: [],
-      summaries: {},
-      memory_ids: [],
-    };
-  }
-
-  // Step 2: Generate spawn instructions for each technology
-  // The coordinator will use these to spawn researcher workers via Task()
-  const spawnInstructions: ResearchSpawnInstruction[] = [];
-  
-  for (const tech of techStack) {
-    // Generate unique research ID
-    const researchId = `research-${tech}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-    
-    // Generate researcher prompt
-    const prompt = formatResearcherPrompt({
-      research_id: researchId,
-      epic_id: "standalone-research", // No epic context for standalone research
-      tech_stack: [tech], // Single tech per researcher
-      project_path: projectPath,
-      check_upgrades: options?.checkUpgrades ?? false,
-    });
-    
-    spawnInstructions.push({
-      research_id: researchId,
-      tech,
-      prompt,
-      subagent_type: "swarm-researcher",
-    });
-  }
-
-  // Step 3: Return spawn instructions for coordinator
-  // The coordinator will spawn Task() agents using these instructions
-  // and collect results from swarm mail after completion
-  return {
-    tech_stack: techStack,
-    spawn_instructions: spawnInstructions,
-    summaries: {}, // Will be populated by coordinator after researchers complete
-    memory_ids: [], // Will be populated by coordinator after researchers store in hivemind
-  };
-}
-
-/**
- * Plugin tool for running research phase
- *
- * Exposes research phase as a tool for manual triggering or
- * integration into orchestration flows.
- */
-export const swarm_research_phase = tool({
-  description:
-    "Run research phase to gather documentation for detected technologies. Returns summaries for injection into shared_context.",
-  args: {
-    task: tool.schema.string().min(1).describe("Task description to analyze"),
-    project_path: tool.schema
-      .string()
-      .describe("Absolute path to project root"),
-    check_upgrades: tool.schema
-      .boolean()
-      .optional()
-      .describe(
-        "Compare installed vs latest versions (default: false)"
-      ),
-  },
-  async execute(args) {
-    const result = await runResearchPhase(args.task, args.project_path, {
-      checkUpgrades: args.check_upgrades,
-    });
-
-    return JSON.stringify(
-      {
-        tech_stack: result.tech_stack,
-        summaries: result.summaries,
-        memory_ids: result.memory_ids,
-        summary: {
-          technologies_detected: result.tech_stack.length,
-          summaries_collected: Object.keys(result.summaries).length,
-          memories_stored: result.memory_ids.length,
-        },
-        usage_hint:
-          "Inject summaries into shared_context for task decomposition. Each technology has documentation in hivemind.",
-      },
-      null,
-      2
-    );
-  },
-});
-
 /**
  * Record an error during subtask execution
  *
@@ -2058,10 +1843,9 @@ export const swarm_check_strikes = tool({
   async execute(args) {
     switch (args.action) {
       case "check": {
-        const count = await getStrikes(args.bead_id, globalStrikeStorage);
+        const count = await getStrikes(args.bead_id);
         const strikedOut = await isStrikedOut(
           args.bead_id,
-          globalStrikeStorage,
         );
 
         return JSON.stringify(
@@ -2098,7 +1882,6 @@ export const swarm_check_strikes = tool({
           args.bead_id,
           args.attempt,
           args.reason,
-          globalStrikeStorage,
         );
 
         const strikedOut = record.strike_count >= 3;
@@ -2129,7 +1912,7 @@ export const swarm_check_strikes = tool({
       }
 
       case "clear": {
-        await clearStrikes(args.bead_id, globalStrikeStorage);
+        await clearStrikes(args.bead_id);
 
         return JSON.stringify(
           {
@@ -2146,7 +1929,6 @@ export const swarm_check_strikes = tool({
       case "get_prompt": {
         const prompt = await getArchitecturePrompt(
           args.bead_id,
-          globalStrikeStorage,
         );
 
         if (!prompt) {
@@ -2931,7 +2713,6 @@ export const orchestrateTools = {
   swarm_broadcast,
   swarm_complete,
   swarm_record_outcome,
-  swarm_research_phase,
   swarm_accumulate_error,
   swarm_get_error_context,
   swarm_resolve_error,

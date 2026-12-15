@@ -1,8 +1,10 @@
 import type { CliToolError } from "../types";
 
+import { isRecord } from "../workunit/commands/json";
+
 import { CliError } from "./clierror";
 import { EXPECTED_SWARM_VERSION, SWARMX_SWARM_BIN_ENV } from "./constants";
-import { isPlainObject, parseLeadingJson } from "./json";
+import { parseLeadingJson } from "./json";
 import { redact } from "./redact";
 
 /**
@@ -24,9 +26,9 @@ export function parseCliToolError(stdout: string): CliToolError | undefined {
     return undefined;
   }
 
-  if (!isPlainObject(parsed) || parsed.success !== false) return undefined;
+  if (!isRecord(parsed) || parsed.success !== false) return undefined;
   const error = parsed.error;
-  if (!isPlainObject(error) || typeof error.message !== "string") return undefined;
+  if (!isRecord(error) || typeof error.message !== "string") return undefined;
 
   const toolError: { code: string; message: string; details?: unknown } = {
     code: typeof error.code === "string" && error.code.length > 0 ? error.code : "UNKNOWN",

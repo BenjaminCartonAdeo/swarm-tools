@@ -30,23 +30,18 @@ export const COMPACTION_HOOK_NAME = "compaction" as const;
 export const MAX_FACTS_BYTES = 8192;
 
 /** Default number of cell lines before truncation. */
-export const MAX_CELL_LINES = 25;
+const MAX_CELL_LINES = 25;
 
 /** Default number of ready-cell lines before truncation. */
-export const MAX_READY_LINES = 10;
+const MAX_READY_LINES = 10;
 
 /** Default number of characters kept from a cell title. */
-export const MAX_TITLE_CHARS = 60;
+const MAX_TITLE_CHARS = 60;
 
 const MAX_ID_CHARS = 64;
 const MAX_AGENT_CHARS = 48;
 const OPENING_TAG = "<swarmx_facts>";
 const CLOSING_TAG = "</swarmx_facts>";
-
-/** Text to push onto `event.system` as `{ type: "text", text }`. */
-export interface CompactionContribution {
-  readonly text: string;
-}
 
 /**
  * Optional factual sources for the builder.
@@ -55,15 +50,11 @@ export interface CompactionContribution {
  * `pendingOrphans` is the count of `pending` ledger entries (see
  * `selectPendingOrphans`); absent cells are derived from the ledger.
  */
-export interface CompactionOptions {
+interface CompactionOptions {
   readonly cells?: readonly MissionCellSnapshot[];
   readonly attempts?: readonly DispatchAttempt[];
   readonly assignments?: Readonly<Record<string, string>>;
   readonly pendingOrphans?: number;
-  /** Line ceiling override (the byte ceiling is absolute). */
-  readonly maxCells?: number;
-  readonly maxReadyCells?: number;
-  readonly maxTitleChars?: number;
 }
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]+/g;
@@ -114,10 +105,6 @@ function readyLine(cell: MissionCellSnapshot, maxTitleChars: number): string {
   );
 }
 
-function wrap(lines: readonly string[]): string {
-  return [OPENING_TAG, ...lines, CLOSING_TAG].join("\n");
-}
-
 /** Last-resort clamp used only when even the header cannot fit the ceiling. */
 function hardCap(text: string, cap: number): string {
   if (Buffer.byteLength(text, "utf8") <= cap) return text;
@@ -136,7 +123,7 @@ function fitWithinCap(body: readonly string[], tail: readonly string[], cap = MA
   let omitted = 0;
   for (;;) {
     const notice = omitted === 0 ? [] : [`truncated=${omitted} lines omitted`];
-    const text = wrap([...kept, ...notice, ...tail]);
+    const text = [OPENING_TAG, ...kept, ...notice, ...tail, CLOSING_TAG].join("\n");
     if (Buffer.byteLength(text, "utf8") <= cap) return text;
     if (kept.length === 0) return hardCap(text, cap);
     kept.pop();
@@ -149,19 +136,15 @@ function fitWithinCap(body: readonly string[], tail: readonly string[], cap = MA
  *
  * @param state - persisted mission state (`undefined` = no mission document).
  * @param opts - already-loaded ledger/assignment/cell snapshot.
- * @returns The contribution, or `undefined` when there is no active mission
- * (strict no-op: the host then compacts normally).
+ * @returns The contribution text, or `undefined` when there is no active
+ * mission (strict no-op: the host then compacts normally).
  */
 export function buildCompactionContribution(
   state: MissionState | undefined,
   opts: CompactionOptions = {},
-): CompactionContribution | undefined {
+): string | undefined {
   const summary = selectMissionSummary(state);
   if (summary === undefined || !summary.active) return undefined;
-
-  const maxCells = boundedCount(opts.maxCells ?? MAX_CELL_LINES);
-  const maxReadyCells = boundedCount(opts.maxReadyCells ?? MAX_READY_LINES);
-  const maxTitleChars = Math.max(1, boundedCount(opts.maxTitleChars ?? MAX_TITLE_CHARS));
 
   const cells = selectCells({
     state,
@@ -170,8 +153,8 @@ export function buildCompactionContribution(
     cells: opts.cells ?? [],
   });
   const ready = selectReadyCells(cells);
-  const shownCells = cells.slice(0, maxCells);
-  const shownReady = ready.slice(0, maxReadyCells);
+  const shownCells = cells.slice(0, MAX_CELL_LINES);
+  const shownReady = ready.slice(0, MAX_READY_LINES);
 
   const attemptsByCell = summary.counts.attemptsByCell;
   const attemptPairs = shownCells.map(
@@ -187,9 +170,9 @@ export function buildCompactionContribution(
     attemptPairs.length === 0 ? "attemptsByCell=-" : `attemptsByCell=${attemptPairs.join(",")}`,
     `cells=${cells.length} shown=${shownCells.length}`,
   ];
-  for (const cell of shownCells) body.push(cellLine(cell, maxTitleChars));
+  for (const cell of shownCells) body.push(cellLine(cell, MAX_TITLE_CHARS));
   body.push(`ready=${ready.length} shown=${shownReady.length}`);
-  for (const cell of shownReady) body.push(readyLine(cell, maxTitleChars));
+  for (const cell of shownReady) body.push(readyLine(cell, MAX_TITLE_CHARS));
 
   const invariants = [
     `invariants remainingSpawns=${summary.remainingSpawns}`,
@@ -197,5 +180,5 @@ export function buildCompactionContribution(
     `pendingOrphans=${boundedCount(opts.pendingOrphans)}`,
   ].join(" ");
 
-  return { text: fitWithinCap(body, [invariants]) };
+  return fitWithinCap(body, [invariants]);
 }

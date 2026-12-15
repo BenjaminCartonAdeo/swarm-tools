@@ -88,25 +88,6 @@ export function hashProjectPath(projectPath: string): string {
 }
 
 /**
- * Get database file path for a project
- *
- * @deprecated This function is deprecated. Use `getDatabasePath` from `./streams/index.js` instead.
- * All databases should use the global path: ~/.config/swarm-tools/swarm.db
- * 
- * This function previously created temp databases which caused stray DB proliferation.
- * It now delegates to the canonical global path function.
- *
- * @param projectPath - Optional project path (ignored - always returns global path)
- * @returns Database file path (global)
- */
-export function getDatabasePath(projectPath?: string): string {
-  // CRITICAL: Always use global database path
-  // See: .hive/analysis/stray-database-audit.md for why local DBs are banned
-  const { getDatabasePath: getGlobalPath } = require("./streams/index.js");
-  return getGlobalPath(projectPath);
-}
-
-/**
  * Get SwarmMailAdapter for a project (singleton)
  *
  * Creates or returns existing adapter for the project.

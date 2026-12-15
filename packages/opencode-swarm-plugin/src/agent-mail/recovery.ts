@@ -134,7 +134,7 @@ export async function restartServer(): Promise<boolean> {
       }
 
       // Wait for process to die
-      await new Promise((resolve) => setTimeout(resolve, 2000));
+      await Bun.sleep(2000);
     }
 
     // Find the agent-mail installation directory
@@ -177,7 +177,7 @@ export async function restartServer(): Promise<boolean> {
 
     // Wait for server to come up
     for (let i = 0; i < 10; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await Bun.sleep(1000);
       if (await isServerHealthy()) {
         console.warn("[agent-mail] Server restarted successfully");
         consecutiveFailures = 0;

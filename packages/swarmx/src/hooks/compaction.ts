@@ -46,7 +46,7 @@ export async function pushCompactionContribution(
           orphanGraceMs: runtime.orphanGraceMs ?? 0,
         }).length,
       });
-      if (contribution !== undefined) event.system.push({ type: "text", text: contribution.text });
+      if (contribution !== undefined) event.system.push({ type: "text", text: contribution });
       return;
     }
     const mission = await readMission(store, projectID, event.sessionID);
@@ -60,7 +60,7 @@ export async function pushCompactionContribution(
       pendingOrphans: selectPendingOrphans(attempts).length,
     });
     if (contribution === undefined) return;
-    event.system.push({ type: "text", text: contribution.text });
+    event.system.push({ type: "text", text: contribution });
   } catch {
     // swarmx: intentional-swallow a compaction hook must never fail the host request, and the projection may contain user data.
   }

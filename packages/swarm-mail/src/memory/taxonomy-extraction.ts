@@ -10,6 +10,7 @@
  * @module memory/taxonomy-extraction
  */
 
+import { randomUUID } from "node:crypto";
 import { generateText, Output, type LanguageModel } from "ai";
 import { z } from "zod";
 import type { Client } from "@libsql/client";
@@ -197,7 +198,7 @@ export async function storeTaxonomy(
     const relatedEntityId = relatedEntityResult.rows[0].id as string;
 
     // Generate ID
-    const id = `tax-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+    const id = `tax-${Date.now()}-${randomUUID().slice(0, 7)}`;
     const now = new Date().toISOString();
 
     // Insert with INSERT OR IGNORE for deduplication

@@ -6,14 +6,7 @@
  */
 
 import { useMemo } from "react";
-import type {
-  AgentActiveEvent,
-  AgentEvent,
-  AgentRegisteredEvent,
-  TaskCompletedEvent,
-  TaskProgressEvent,
-  TaskStartedEvent,
-} from "../lib/types";
+import type { AgentEvent } from "../lib/types";
 
 export interface Agent {
   name: string;
@@ -23,7 +16,7 @@ export interface Agent {
   projectKey: string;
 }
 
-export interface ProjectGroup {
+interface ProjectGroup {
   projectKey: string;
   displayName: string;
   agents: Agent[];
@@ -34,21 +27,17 @@ export interface ProjectGroup {
 /**
  * Agent is considered active if last seen within 5 minutes
  */
-export const ACTIVE_THRESHOLD_MS = 5 * 60 * 1000;
+const ACTIVE_THRESHOLD_MS = 5 * 60 * 1000;
 
 /**
  * Get display name for project path (last 2 segments for long paths)
  */
-export function getProjectDisplayName(projectKey: string): string {
+function getProjectDisplayName(projectKey: string): string {
   const parts = projectKey.split('/').filter(Boolean);
   if (parts.length <= 2) {
     return parts.join('/') || projectKey;
   }
   return parts.slice(-2).join('/');
-}
-
-function getEventsByType<T extends AgentEvent["type"]>(events: AgentEvent[], type: T) {
-  return events.filter((e) => e.type === type) as Extract<AgentEvent, { type: T }>[];
 }
 
 /**
@@ -57,49 +46,57 @@ function getEventsByType<T extends AgentEvent["type"]>(events: AgentEvent[], typ
 function buildAgentMap(events: AgentEvent[]): Map<string, Agent> {
   const agentMap = new Map<string, Agent>();
 
-  // Initialize from registrations
-  for (const event of getEventsByType(events, "agent_registered") as AgentRegisteredEvent[]) {
-    agentMap.set(event.agent_name, {
-      name: event.agent_name,
-      status: "idle",
-      lastActiveTime: event.timestamp,
-      currentTask: event.task_description,
-      projectKey: event.project_key,
-    });
-  }
+  for (const event of events) {
+    switch (event.type) {
+      // Initialize from registrations
+      case "agent_registered":
+        agentMap.set(event.agent_name, {
+          name: event.agent_name,
+          status: "idle",
+          lastActiveTime: event.timestamp,
+          currentTask: event.task_description,
+          projectKey: event.project_key,
+        });
+        break;
 
-  // Update with active pings
-  for (const event of getEventsByType(events, "agent_active") as AgentActiveEvent[]) {
-    const agent = agentMap.get(event.agent_name);
-    if (agent) {
-      agent.lastActiveTime = Math.max(agent.lastActiveTime, event.timestamp);
-    }
-  }
-
-  // Update with task events
-  for (const event of getEventsByType(events, "task_started") as TaskStartedEvent[]) {
-    const agent = agentMap.get(event.agent_name);
-    if (agent) {
-      agent.lastActiveTime = Math.max(agent.lastActiveTime, event.timestamp);
-      agent.currentTask = event.bead_id;
-    }
-  }
-
-  for (const event of getEventsByType(events, "task_progress") as TaskProgressEvent[]) {
-    const agent = agentMap.get(event.agent_name);
-    if (agent) {
-      agent.lastActiveTime = Math.max(agent.lastActiveTime, event.timestamp);
-      if (event.message) {
-        agent.currentTask = event.message;
+      // Active pings
+      case "agent_active": {
+        const agent = agentMap.get(event.agent_name);
+        if (agent) {
+          agent.lastActiveTime = Math.max(agent.lastActiveTime, event.timestamp);
+        }
+        break;
       }
-    }
-  }
 
-  for (const event of getEventsByType(events, "task_completed") as TaskCompletedEvent[]) {
-    const agent = agentMap.get(event.agent_name);
-    if (agent) {
-      agent.lastActiveTime = Math.max(agent.lastActiveTime, event.timestamp);
-      agent.currentTask = undefined;
+      // Task events
+      case "task_started": {
+        const agent = agentMap.get(event.agent_name);
+        if (agent) {
+          agent.lastActiveTime = Math.max(agent.lastActiveTime, event.timestamp);
+          agent.currentTask = event.bead_id;
+        }
+        break;
+      }
+
+      case "task_progress": {
+        const agent = agentMap.get(event.agent_name);
+        if (agent) {
+          agent.lastActiveTime = Math.max(agent.lastActiveTime, event.timestamp);
+          if (event.message) {
+            agent.currentTask = event.message;
+          }
+        }
+        break;
+      }
+
+      case "task_completed": {
+        const agent = agentMap.get(event.agent_name);
+        if (agent) {
+          agent.lastActiveTime = Math.max(agent.lastActiveTime, event.timestamp);
+          agent.currentTask = undefined;
+        }
+        break;
+      }
     }
   }
 
@@ -155,8 +152,7 @@ function groupByProject(agentMap: Map<string, Agent>, now: number): ProjectGroup
 /**
  * Derive project groups from an event stream.
  */
-export function buildAgentGroups(events: AgentEvent[], now = Date.now()): ProjectGroup[] {
-  console.log("[AgentsPane] Computing agents from", events.length, "events");
+function buildAgentGroups(events: AgentEvent[], now = Date.now()): ProjectGroup[] {
   return groupByProject(buildAgentMap(events), now);
 }
 

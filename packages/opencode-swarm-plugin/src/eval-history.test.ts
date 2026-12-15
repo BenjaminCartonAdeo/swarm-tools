@@ -10,6 +10,7 @@ import {
   type EvalRunRecord,
   type Phase,
   calculateVariance,
+  getEvalHistoryPath,
   getPhase,
   getScoreHistory,
   recordEvalRun,
@@ -431,6 +432,37 @@ describe("eval-history", () => {
 
       const phase = getPhase(testProjectPath, "test-eval");
       expect(phase).toBe("production");
+    });
+  });
+
+  describe("SWARM_EVAL_HISTORY_PATH override", () => {
+    test("redirects active workspace history to the override path", () => {
+      const previous = process.env.SWARM_EVAL_HISTORY_PATH;
+      const overridePath = path.join(testDir, "override", "eval-history.jsonl");
+      process.env.SWARM_EVAL_HISTORY_PATH = overridePath;
+
+      try {
+        expect(getEvalHistoryPath(process.cwd())).toBe(overridePath);
+        expect(getEvalHistoryPath(testProjectPath)).toBe(
+          path.join(testProjectPath, ".opencode/eval-history.jsonl"),
+        );
+
+        recordEvalRun(process.cwd(), {
+          timestamp: new Date().toISOString(),
+          eval_name: "override-eval",
+          score: 0.9,
+          run_count: 1,
+        });
+
+        expect(fs.existsSync(overridePath)).toBe(true);
+        expect(getScoreHistory(process.cwd(), "override-eval")).toHaveLength(1);
+      } finally {
+        if (previous === undefined) {
+          delete process.env.SWARM_EVAL_HISTORY_PATH;
+        } else {
+          process.env.SWARM_EVAL_HISTORY_PATH = previous;
+        }
+      }
     });
   });
 

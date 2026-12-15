@@ -21,8 +21,8 @@
  * @module memory/sync
  */
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import type { DatabaseAdapter } from "../types/database.js";
 
 // ============================================================================
@@ -339,7 +339,13 @@ export async function syncMemories(
   db: DatabaseAdapter,
   hivePath: string
 ): Promise<{ imported: MemoryImportResult; exported: number }> {
-  const memoriesPath = join(hivePath, "memories.jsonl");
+  // SWARM_HIVE_DIR redirects tests away from tracked .hive/memories.jsonl
+  const overrideDir = process.env.SWARM_HIVE_DIR?.trim();
+  const memoriesPath = join(
+    overrideDir ? resolve(overrideDir) : hivePath,
+    "memories.jsonl"
+  );
+  mkdirSync(dirname(memoriesPath), { recursive: true });
 
   // Step 1: Import from file if exists
   let importResult: MemoryImportResult = { created: 0, skipped: 0, errors: [] };

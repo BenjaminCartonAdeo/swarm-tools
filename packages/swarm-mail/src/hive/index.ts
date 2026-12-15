@@ -32,20 +32,6 @@ export type {
   QueryAdapter,
   QueryCellsOptions,
   UpdateCellOptions,
-  // Backward compatibility aliases
-  Bead,
-  BeadAdapter,
-  BeadComment,
-  BeadDependency,
-  BeadLabel,
-  BeadsAdapter,
-  BeadsAdapterFactory,
-  BeadsSchemaAdapter,
-  BeadStatus,
-  BeadType,
-  CreateBeadOptions,
-  UpdateBeadOptions,
-  QueryBeadsOptions,
 } from "../types/hive-adapter.js";
 
 // Event types
@@ -75,9 +61,6 @@ export type {
 
 // Adapter factory
 export { createHiveAdapter } from "./adapter.js";
-
-// Backward compatibility alias
-export { createHiveAdapter as createBeadsAdapter } from "./adapter.js";
 
 // Migrations
 export { beadsMigration, beadsMigrations, cellsViewMigration, hiveMigrations } from "./migrations.js";
@@ -120,18 +103,6 @@ export {
   invalidateBlockedCache,
 } from "./dependencies.js";
 
-// Label operations
-export {
-  getCellsByLabel,
-  getAllLabels,
-} from "./labels.js";
-
-// Comment operations
-export {
-  getCommentById,
-  getCommentThread,
-} from "./comments.js";
-
 // JSONL export/import
 export {
   exportToJSONL,
@@ -160,7 +131,6 @@ export {
   isTombstone,
   isExpiredTombstone,
   DEFAULT_TOMBSTONE_TTL_MS,
-  MIN_TOMBSTONE_TTL_MS,
   CLOCK_SKEW_GRACE_MS,
   STATUS_TOMBSTONE,
   type IssueKey,

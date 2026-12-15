@@ -10,7 +10,7 @@ import type { Cell } from "swarm-mail";
 /**
  * Compaction test case structure
  */
-export interface CompactionTestCase {
+interface CompactionTestCase {
   name: string;
   description: string;
   /**

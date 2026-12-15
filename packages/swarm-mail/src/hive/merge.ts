@@ -30,7 +30,6 @@
 
 export {
   DEFAULT_TOMBSTONE_TTL_MS,
-  MIN_TOMBSTONE_TTL_MS,
   CLOCK_SKEW_GRACE_MS,
   STATUS_TOMBSTONE,
 } from "./merge/constants.js";

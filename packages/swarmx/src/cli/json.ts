@@ -1,13 +1,15 @@
+import { stripVTControlCharacters } from "node:util";
+
 import { DEFAULT_SWARM_BINARY } from "./constants";
 import { redact } from "./redact";
 
+import { isRecord } from "../workunit/commands/json";
+
 import { CliError } from "./clierror";
 
-/** Removes ANSI CSI/OSC sequences from CLI output. */
+/** Removes ANSI escape sequences from CLI output. */
 export function stripAnsi(text: string): string {
-  return text
-    .replace(/\u001B\][^\u0007]*(?:\u0007|\u001B\\)/g, "")
-    .replace(/\u001B\[[0-9;?]*[ -/]*[@-~]/g, "");
+  return stripVTControlCharacters(text);
 }
 
 function invalidJsonError(tool: string, raw: string): CliError {
@@ -92,10 +94,6 @@ export function parseLeadingJson(text: string, tool = DEFAULT_SWARM_BINARY): unk
   throw invalidJsonError(tool, clean);
 }
 
-export function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /**
  * Minimally unwraps `{ok|success: boolean, data|result: payload}` envelopes.
  *
@@ -104,7 +102,7 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
  * unchanged so no field is ever lost silently.
  */
 export function normalisePayload(parsed: unknown): unknown {
-  if (!isPlainObject(parsed)) {
+  if (!isRecord(parsed)) {
     return parsed;
   }
 

@@ -15,10 +15,5 @@ export function parseTimestamp(timestamp: string | number): number {
   if (Number.isNaN(ts)) {
     throw new Error(`[BeadsStore] Invalid timestamp: ${timestamp}`);
   }
-  if (ts > Number.MAX_SAFE_INTEGER) {
-    console.warn(
-      `[BeadsStore] Timestamp ${timestamp} exceeds MAX_SAFE_INTEGER (year 2286+)`,
-    );
-  }
   return ts;
 }

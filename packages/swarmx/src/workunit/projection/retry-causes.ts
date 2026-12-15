@@ -1,8 +1,8 @@
 import type { RetryCauseRecord } from "../../types.js";
 import type { Mission, WorkUnit } from "../schema.js";
-import { isRecord } from "./shared.js";
+import { isRecord } from "../commands/json.js";
 
-function isRetryCauseRecord(value: unknown): value is RetryCauseRecord {
+export function isRetryCauseRecord(value: unknown): value is RetryCauseRecord {
   if (!isRecord(value)) return false;
   return typeof value.cellID === "string" && value.cellID.length > 0
     && typeof value.epicID === "string" && value.epicID.length > 0
@@ -38,17 +38,26 @@ function retryCauseFromUnit(mission: Mission, unit: WorkUnit): RetryCauseRecord 
   };
 }
 
+/** Canonical dedupe identity for a retry cause: `${cellID}|${attempt}|${ts}`. */
+export function retryCauseKey(cause: RetryCauseRecord): string {
+  return `${cause.cellID}|${cause.attempt}|${cause.ts}`;
+}
+
+/** Canonical ordering + cap: ascending (ts, cellID), keeping the most recent 20. */
+export function sortRetryCauses(causes: readonly RetryCauseRecord[]): RetryCauseRecord[] {
+  return [...causes]
+    .sort((left, right) => left.ts.localeCompare(right.ts) || left.cellID.localeCompare(right.cellID))
+    .slice(-20);
+}
+
 export function mergedRetryCauses(mission: Mission, units: readonly WorkUnit[]): RetryCauseRecord[] {
   const causes = new Map<string, RetryCauseRecord>();
-  const keyOf = (cause: RetryCauseRecord) => `${cause.cellID}|${cause.attempt}|${cause.ts}`;
   for (const cause of units.flatMap((unit) => {
     const derived = retryCauseFromUnit(mission, unit);
     return derived === null ? [] : [derived];
   })) {
-    causes.set(keyOf(cause), cause);
+    causes.set(retryCauseKey(cause), cause);
   }
-  for (const cause of parseStoredCauses(mission)) causes.set(keyOf(cause), cause);
-  return [...causes.values()]
-    .sort((left, right) => left.ts.localeCompare(right.ts) || left.cellID.localeCompare(right.cellID))
-    .slice(-20);
+  for (const cause of parseStoredCauses(mission)) causes.set(retryCauseKey(cause), cause);
+  return sortRetryCauses([...causes.values()]);
 }

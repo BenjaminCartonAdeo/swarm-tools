@@ -19,6 +19,9 @@
  */
 
 import { describe, test, expect, beforeAll, afterAll, afterEach } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { hivemindTools, resetHivemindCache } from "./hivemind-tools";
 import { closeAllSwarmMail, createInMemorySwarmMail } from "swarm-mail";
 import { server } from "./test-utils/msw-server";
@@ -472,6 +475,37 @@ describe("hivemind tools integration", () => {
 
 			const parsed = JSON.parse(result);
 			expect(parsed).toHaveProperty("success");
+		});
+
+		test("writes memories.jsonl under SWARM_HIVE_DIR override", async () => {
+			const previous = process.env.SWARM_HIVE_DIR;
+			const root = mkdtempSync(join(tmpdir(), "hivemind-sync-override-"));
+			const projectDir = join(root, "project");
+			const overrideDir = join(root, "hive-override");
+			mkdirSync(projectDir, { recursive: true });
+			process.env.SWARM_HIVE_DIR = overrideDir;
+
+			try {
+				const tool = hivemindTools["hivemind_sync"];
+				const result = await tool.execute(
+					{ project_key: projectDir },
+					{ sessionID: "test-session" } as any,
+				);
+
+				const parsed = JSON.parse(result);
+				expect(parsed.success).toBe(true);
+				expect(existsSync(join(overrideDir, "memories.jsonl"))).toBe(true);
+				expect(
+					existsSync(join(projectDir, ".hive", "memories.jsonl")),
+				).toBe(false);
+			} finally {
+				if (previous === undefined) {
+					delete process.env.SWARM_HIVE_DIR;
+				} else {
+					process.env.SWARM_HIVE_DIR = previous;
+				}
+				rmSync(root, { recursive: true, force: true });
+			}
 		});
 	});
 

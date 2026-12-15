@@ -45,7 +45,7 @@ class LocalStorageMock {
 Object.defineProperty(globalThis, "localStorage", { value: new LocalStorageMock(), writable: true, configurable: true });
 
 // Default cell fixtures for tests
-export const mockCellFixtures = [
+const mockCellFixtures = [
   {
     id: "epic-1",
     title: "Test Epic",

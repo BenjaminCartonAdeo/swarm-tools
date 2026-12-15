@@ -23,4 +23,3 @@ export type {
 	SwarmMailAdapterFactory,
 } from "./adapter";
 export type { DatabaseAdapter, DatabaseConfig, QueryResult } from "./database";
-export { supportsTransactions } from "./database";

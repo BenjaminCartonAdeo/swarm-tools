@@ -6,6 +6,7 @@
  *
  * @see https://github.com/Dicklesworthstone/cass_memory_system/blob/main/src/curate.ts#L95-L117
  */
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
 // ============================================================================
@@ -16,7 +17,6 @@ import { z } from "zod";
  * Pattern kind - whether this is a positive pattern or an anti-pattern
  */
 export const PatternKindSchema = z.enum(["pattern", "anti_pattern"]);
-export type PatternKind = z.infer<typeof PatternKindSchema>;
 
 /**
  * Decomposition pattern with success/failure tracking.
@@ -297,7 +297,7 @@ export function createPattern(
 ): DecompositionPattern {
   const now = new Date().toISOString();
   return {
-    id: `pattern-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    id: `pattern-${Date.now()}-${randomUUID().slice(0, 6)}`,
     content,
     kind: "pattern",
     is_negative: false,
@@ -436,13 +436,3 @@ export class InMemoryPatternStorage implements PatternStorage {
     );
   }
 }
-
-// ============================================================================
-// Exports
-// ============================================================================
-
-export const antiPatternSchemas = {
-  PatternKindSchema,
-  DecompositionPatternSchema,
-  PatternInversionResultSchema,
-};

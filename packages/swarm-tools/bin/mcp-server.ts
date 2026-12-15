@@ -5,15 +5,14 @@
  * This is a fallback for MCP-based tool registration.
  * The main plugin uses clawdbot's native plugin API instead.
  *
- * Tool schemas are imported from the canonical SWARM_TOOLS definitions
- * in ../index.ts (not scraped from CLI, which never supported --json).
+ * Tool schemas are imported from the dependency-free tool-schemas module,
+ * which is the single source of truth shared with the claude-code MCP server.
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { execFileSync } from "child_process";
-import { z } from "zod";
 import { randomBytes } from "crypto";
-import { SWARM_TOOLS } from "../index.js";
+import { SWARM_TOOL_SCHEMAS, jsonSchemaToZodShape } from "../src/tool-schemas.js";
 import { buildToolCliArgs } from "./tool-cli-args.js";
 
 // Generate a persistent session ID for this MCP server instance
@@ -34,35 +33,6 @@ const ALLOWED_TOOLS = new Set([
   "swarm_validate_decomposition", "swarm_spawn_subtask",
   "swarm_review", "swarm_review_feedback", "swarm_progress", "swarm_complete",
 ]);
-
-function jsonSchemaToZodShape(schema: Record<string, unknown>): Record<string, z.ZodTypeAny> {
-  const props = schema.properties as Record<string, { type?: string; enum?: string[] }> | undefined;
-  const required = (schema.required as string[]) || [];
-
-  if (!props || Object.keys(props).length === 0) {
-    return {};
-  }
-
-  const shape: Record<string, z.ZodTypeAny> = {};
-  for (const [key, prop] of Object.entries(props)) {
-    let fieldSchema: z.ZodTypeAny;
-    switch (prop.type) {
-      case "string":
-        fieldSchema = prop.enum ? z.enum(prop.enum as [string, ...string[]]) : z.string();
-        break;
-      case "number":
-        fieldSchema = z.number();
-        break;
-      case "boolean":
-        fieldSchema = z.boolean();
-        break;
-      default:
-        fieldSchema = z.unknown();
-    }
-    shape[key] = required.includes(key) ? fieldSchema : fieldSchema.optional();
-  }
-  return shape;
-}
 
 function executeTool(name: string, args: Record<string, unknown>): string {
   try {
@@ -92,9 +62,9 @@ async function main(): Promise<void> {
 
   const server = new McpServer({ name: "swarm-tools", version: "0.59.5" });
 
-  // Use canonical tool definitions from SWARM_TOOLS, filtered by ALLOWED_TOOLS
-  const tools = SWARM_TOOLS.filter(t => ALLOWED_TOOLS.has(t.name));
-  console.error(`[swarm-mcp] Registering ${tools.length} tools (from ${SWARM_TOOLS.length} available)`);
+  // Use canonical tool definitions, filtered by ALLOWED_TOOLS
+  const tools = SWARM_TOOL_SCHEMAS.filter(t => ALLOWED_TOOLS.has(t.name));
+  console.error(`[swarm-mcp] Registering ${tools.length} tools (from ${SWARM_TOOL_SCHEMAS.length} available)`);
 
   for (const tool of tools) {
     const zodSchema = jsonSchemaToZodShape(tool.parameters as Record<string, unknown>);

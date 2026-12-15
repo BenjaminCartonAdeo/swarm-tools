@@ -6,6 +6,7 @@
  * @module beads/adapter/ids
  */
 
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -29,7 +30,7 @@ export function generateBeadId(projectKey: string): string {
 
   // Use timestamp + random for uniqueness
   const timestamp = Date.now().toString(36);
-  const random = Math.random().toString(36).slice(2, 5);
+  const random = randomUUID().replace(/-/g, "").slice(0, 3);
 
   return `${prefix}-${hash}-${timestamp}${random}`;
 }

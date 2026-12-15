@@ -3,6 +3,8 @@ import type { DatabaseAdapter } from "swarm-mail";
 import type { ConsolidationState, MissionMode, RetryCauseRecord } from "../types.js";
 import type { Mission, WorkUnit } from "./schema.js";
 import { getMissionByPk, MissionFenceConflictError } from "./store.js";
+import { isRecord } from "./commands/json.js";
+import { retryCauseKey, sortRetryCauses } from "./projection/retry-causes.js";
 
 export { getMissionByPk };
 
@@ -39,10 +41,6 @@ export class MissionPolicyValidationError extends Error {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
 function validateBudgetPolicy(policy: MissionBudgetPolicy): void {
   if (policy.version !== 1) throw new MissionPolicyValidationError("Unsupported mission budget policy version");
   if (!Number.isFinite(policy.total) || policy.total < 0) {
@@ -67,15 +65,6 @@ function asMission(row: unknown): Mission | null {
 
 function asAssignment(row: unknown): AssignmentRow | null {
   return isRecord(row) ? row as unknown as AssignmentRow : null;
-}
-
-function causeKey(cause: RetryCauseRecord): string {
-  return `${cause.cellID}|${cause.attempt}|${cause.ts}`;
-}
-
-function sortedCauses(causes: readonly RetryCauseRecord[]): RetryCauseRecord[] {
-  return [...causes].sort((left, right) => left.ts.localeCompare(right.ts) || left.cellID.localeCompare(right.cellID))
-    .slice(-20);
 }
 
 export async function createMission(
@@ -109,7 +98,7 @@ export async function createMission(
       [
         id, input.project, input.sessionId, missionId, input.epicId ?? null, input.budgetPolicy.total,
         input.mode, JSON.stringify(input.budgetPolicy), input.consolidation == null ? null : JSON.stringify(input.consolidation),
-        input.retryCauses === undefined ? null : JSON.stringify(sortedCauses(input.retryCauses)), now, now,
+        input.retryCauses === undefined ? null : JSON.stringify(sortRetryCauses(input.retryCauses)), now, now,
         input.project, input.sessionId,
       ],
     );
@@ -193,9 +182,9 @@ export async function recordRetryCause(
       existing = [];
     }
   }
-  const byKey = new Map<string, RetryCauseRecord>(existing.map((cause) => [causeKey(cause), cause]));
-  if (!byKey.has(causeKey(input.cause))) byKey.set(causeKey(input.cause), input.cause);
-  return updateMission(db, input, "retry_causes_json = ?", [JSON.stringify(sortedCauses([...byKey.values()]))]);
+  const byKey = new Map<string, RetryCauseRecord>(existing.map((cause) => [retryCauseKey(cause), cause]));
+  if (!byKey.has(retryCauseKey(input.cause))) byKey.set(retryCauseKey(input.cause), input.cause);
+  return updateMission(db, input, "retry_causes_json = ?", [JSON.stringify(sortRetryCauses([...byKey.values()]))]);
 }
 
 export async function assignCell(

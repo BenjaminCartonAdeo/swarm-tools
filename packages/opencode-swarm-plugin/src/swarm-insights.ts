@@ -42,4 +42,3 @@ export {
   getCompactionAnalytics,
 } from "./swarm-insights/agents.js";
 export { formatInsightsForPrompt, formatFileHistoryWarnings } from "./swarm-insights/format.js";
-export { getCachedInsights, clearInsightsCache } from "./swarm-insights/cache.js";

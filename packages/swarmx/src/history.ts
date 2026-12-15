@@ -16,6 +16,7 @@
  * than throwing — a malformed memory record must never block planning.
  */
 import type { SwarmxRuntime } from "./types";
+import { asRecord } from "./start/mission-cells";
 
 /** Backend tool queried before decomposition. */
 export const HISTORY_TOOL_NAME = "hivemind_find";
@@ -24,7 +25,7 @@ export const HISTORY_TOOL_NAME = "hivemind_find";
 export const DECOMPOSITION_HISTORY_LIMIT = 5;
 
 /** Deadline for the lookup; decomposition waits at most this long. */
-export const DECOMPOSITION_HISTORY_TIMEOUT_MS = 15_000;
+const DECOMPOSITION_HISTORY_TIMEOUT_MS = 15_000;
 
 /** Heading of the block injected into the decomposition context. */
 export const HISTORY_CONTEXT_HEADING = "## Related history (hivemind_find)";
@@ -33,10 +34,10 @@ export const HISTORY_CONTEXT_HEADING = "## Related history (hivemind_find)";
 export const HISTORY_WARNING_PREFIX = "No related history found in hivemind";
 
 /** A long memory is truncated so the decomposition prompt stays bounded. */
-export const HISTORY_HIT_MAX_CHARS = 400;
+const HISTORY_HIT_MAX_CHARS = 400;
 
 /** One normalised memory hit. */
-export interface HistoryHit {
+interface HistoryHit {
   readonly id: string;
   readonly information: string;
   readonly score?: number;
@@ -53,16 +54,10 @@ export interface DecompositionHistory {
 }
 
 /** Options for {@link queryDecompositionHistory}. */
-export interface QueryHistoryOptions {
+interface QueryHistoryOptions {
   readonly sessionID?: string;
   readonly limit?: number;
   readonly timeoutMs?: number;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }
 
 /** Parses one JSON string level; non-JSON strings pass through untouched. */
@@ -130,7 +125,7 @@ function toHit(item: unknown, index: number): HistoryHit | undefined {
   if (asText !== undefined) return { id: fallbackID, information: truncate(asText) };
 
   const record = asRecord(item);
-  if (record === undefined) return undefined;
+  if (record === null) return undefined;
   const memory = asRecord(record.memory);
 
   const information =
@@ -299,7 +294,7 @@ export function attachHistorySummary(output: unknown, history: DecompositionHist
 
   const parsed = typeof output === "string" ? parseJson(output) : output;
   const record = asRecord(parsed);
-  if (record !== undefined && typeof record.prompt === "string") {
+  if (record !== null && typeof record.prompt === "string") {
     return { ...record, history: summary };
   }
   if (typeof output === "string" && output.trim().length > 0) {

@@ -6,7 +6,7 @@ import type { MemoryResult } from "../cli.js";
 import type { SwarmPluginConfig } from "../config.js";
 import { formatRecallContext, isSystemMessage } from "./patterns.js";
 
-export interface RecallResult {
+interface RecallResult {
   prependContext: string;
 }
 

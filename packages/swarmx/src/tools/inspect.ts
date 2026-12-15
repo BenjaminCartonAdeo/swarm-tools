@@ -29,8 +29,7 @@ import {
   canonicalProjectRoot,
   isLiveMission,
   nativeOrphanCandidates,
-  requireNoActiveProjectMission,
-  requireNoActiveTaskAttempt,
+  requireNoActiveScan,
   requireWorkUnitRuntime,
   resolveProjectID,
   resolveSessionID,
@@ -343,9 +342,9 @@ export async function runWorktreeCleanup(
   }
   try {
     if (normalized.cleanup_all === true) {
-      await requireNoActiveProjectMission(runtime, "swarm_worktree_cleanup");
+      await requireNoActiveScan(runtime, "swarm_worktree_cleanup");
     } else {
-      await requireNoActiveTaskAttempt(runtime, "swarm_worktree_cleanup", claimTaskID);
+      await requireNoActiveScan(runtime, "swarm_worktree_cleanup", claimTaskID);
     }
     return { output: await runToolForSession(runtime, backendName, normalized, sessionID, 120_000) };
   } finally {

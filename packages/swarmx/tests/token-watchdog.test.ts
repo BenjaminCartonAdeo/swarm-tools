@@ -82,17 +82,6 @@ describe("token watchdog classification", () => {
     expect(watchdog.evaluate("ses", 310_000)?.level).toBe("warning");
   });
 
-  test("reset(sessionID) forgets one session; reset() forgets all", () => {
-    const watchdog = createTokenWatchdog();
-    expect(watchdog.evaluate("ses-a", 310_000)?.level).toBe("warning");
-    expect(watchdog.evaluate("ses-b", 310_000)?.level).toBe("warning");
-    watchdog.reset("ses-a");
-    expect(watchdog.evaluate("ses-a", 310_000)?.level).toBe("warning");
-    expect(watchdog.evaluate("ses-b", 310_000)).toBeUndefined();
-    watchdog.reset();
-    expect(watchdog.evaluate("ses-b", 310_000)?.level).toBe("warning");
-  });
-
   test("non-finite and negative counts are ignored", () => {
     const watchdog = createTokenWatchdog();
     expect(watchdog.evaluate("ses", Number.NaN)).toBeUndefined();
@@ -100,11 +89,6 @@ describe("token watchdog classification", () => {
     expect(watchdog.evaluate("ses", -1)).toBeUndefined();
     // Ignored observations do not consume the warning.
     expect(watchdog.evaluate("ses", 310_000)?.level).toBe("warning");
-  });
-
-  test("invalid custom thresholds are rejected", () => {
-    expect(() => createTokenWatchdog({ warnAt: 0 })).toThrow(RangeError);
-    expect(() => createTokenWatchdog({ warnAt: 500, noticeAt: 300 })).toThrow(RangeError);
   });
 });
 

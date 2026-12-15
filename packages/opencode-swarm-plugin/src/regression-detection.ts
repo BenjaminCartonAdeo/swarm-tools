@@ -5,9 +5,7 @@
  *
  * @module regression-detection
  */
-import * as fs from "node:fs";
-import * as path from "node:path";
-import { getEvalHistoryPath, type EvalRunRecord } from "./eval-history.js";
+import { readAllRecords, type EvalRunRecord } from "./eval-history.js";
 
 /**
  * Regression detection result
@@ -23,24 +21,6 @@ export interface RegressionResult {
   delta: number;
   /** Percentage change ((newScore - oldScore) / oldScore * 100) */
   deltaPercent: number;
-}
-
-/**
- * Read all eval run records from JSONL file
- *
- * Internal helper for parsing the history file
- */
-function readAllRecords(projectPath: string): EvalRunRecord[] {
-  const historyPath = getEvalHistoryPath(projectPath);
-
-  if (!fs.existsSync(historyPath)) {
-    return [];
-  }
-
-  const content = fs.readFileSync(historyPath, "utf-8");
-  const lines = content.trim().split("\n").filter(Boolean);
-
-  return lines.map((line) => JSON.parse(line) as EvalRunRecord);
 }
 
 /**

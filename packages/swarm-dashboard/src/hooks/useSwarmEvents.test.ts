@@ -2,7 +2,7 @@
  * Tests for useSwarmEvents hook
  * 
  * Focus: Connection health visibility
- * - connectionState exposure
+ * - state exposure
  * - lastEventTime tracking
  * - reconnectAttempts tracking
  */
@@ -16,15 +16,15 @@ describe("useSwarmEvents - connection health", () => {
     // Reset any global state if needed
   });
 
-  it("exposes connectionState from underlying useEventSource", () => {
+  it("exposes state from underlying useEventSource", () => {
     const { result } = renderHook(() =>
       useSwarmEvents({ url: "http://localhost:4483/events" })
     );
 
     // Initially connecting
-    expect(result.current.connectionState).toBeDefined();
+    expect(result.current.state).toBeDefined();
     expect(["connecting", "connected", "error", "reconnecting", "closed"]).toContain(
-      result.current.connectionState
+      result.current.state
     );
   });
 
@@ -73,7 +73,7 @@ describe("useSwarmEvents - connection health", () => {
     );
 
     // Verify all health fields are present
-    expect(result.current).toHaveProperty("connectionState");
+    expect(result.current).toHaveProperty("state");
     expect(result.current).toHaveProperty("lastEventTime");
     expect(result.current).toHaveProperty("reconnectAttempts");
   });

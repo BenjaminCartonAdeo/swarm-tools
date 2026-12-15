@@ -11,7 +11,7 @@
  * order and every payload field are preserved from the inline implementation.
  */
 import { z } from "zod";
-import { minimatch } from "minimatch";
+import { matchesGlob } from "node:path";
 import { type Evaluation, EvaluationSchema } from "../schemas";
 import {
   runVerificationGate,
@@ -43,6 +43,22 @@ export interface CompletionGatesRejected {
 export type CompletionGatesOutcome =
   | CompletionGatesPassed
   | CompletionGatesRejected;
+
+/** Expands `{a,b}` alternatives; `node:path.matchesGlob` does not support braces. */
+function expandBraces(pattern: string): string[] {
+  const open = pattern.indexOf("{");
+  if (open === -1) return [pattern];
+  const close = pattern.indexOf("}", open);
+  if (close === -1) return [pattern];
+  const prefix = pattern.slice(0, open);
+  const suffix = pattern.slice(close + 1);
+  const alternatives = pattern.slice(open + 1, close).split(",");
+  return alternatives.flatMap((alternative) => expandBraces(`${prefix}${alternative}${suffix}`));
+}
+
+function matchesPattern(path: string, pattern: string): boolean {
+  return expandBraces(pattern).some((expanded) => matchesGlob(path, expanded));
+}
 
 /**
  * Validate that files_touched is a subset of files_owned (supports globs)
@@ -85,9 +101,13 @@ export function validateContract(
 
     for (const ownedPattern of files_owned) {
       // Check if pattern is a glob or exact match
-      if (ownedPattern.includes("*") || ownedPattern.includes("?")) {
-        // Glob pattern - use minimatch
-        if (minimatch(touchedFile, ownedPattern)) {
+      if (
+        ownedPattern.includes("*") ||
+        ownedPattern.includes("?") ||
+        ownedPattern.includes("{")
+      ) {
+        // Glob pattern - node:path.matchesGlob (with brace expansion)
+        if (matchesPattern(touchedFile, ownedPattern)) {
           matched = true;
           break;
         }

@@ -8,7 +8,6 @@ import type {
   FileFailureHistory,
   RejectionAnalytics,
 } from "./types.js";
-import { truncateText } from "./util.js";
 // ============================================================================
 // File Insights
 // ============================================================================
@@ -123,7 +122,11 @@ export async function getFileGotchas(
 			.slice(0, 3);
 		
 		// Truncate each gotcha to ~100 chars for context efficiency
-		return fileSpecific.map(memory => truncateText(memory.content, 100));
+		return fileSpecific.map((memory) =>
+			memory.content.length <= 100
+				? memory.content
+				: memory.content.slice(0, 100) + "...",
+		);
 	} catch (error) {
 		// Gracefully handle errors - return empty array on failure
 		console.warn(`Failed to query file gotchas for ${file}:`, error);

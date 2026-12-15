@@ -330,31 +330,4 @@ export async function learnFromEvalFailure(
 	return result;
 }
 
-// ============================================================================
-// Convenience Exports
-// ============================================================================
 
-/**
- * Create custom learning config with specific threshold
- *
- * Helper for common use case: custom drop threshold.
- *
- * @param dropThreshold - Drop threshold (0-1)
- * @param windowSize - Optional window size (default 5)
- * @returns Custom config
- *
- * @example
- * ```typescript
- * const config = createLearningConfig(0.10); // 10% threshold
- * await learnFromEvalFailure("test", score, history, adapter, { config });
- * ```
- */
-export function createLearningConfig(
-	dropThreshold: number,
-	windowSize?: number,
-): EvalLearningConfig {
-	return {
-		dropThreshold,
-		windowSize: windowSize ?? DEFAULT_EVAL_LEARNING_CONFIG.windowSize,
-	};
-}

@@ -337,11 +337,3 @@ describe("transformDependency", () => {
 		expect(result.created_by).toBe("HistoricalImport");
 	});
 });
-
-describe("migrateLegacyHive", () => {
-	it("should be tested with integration test once database operations are implemented", () => {
-		// This will be tested in legacy-hive-transformer.integration.test.ts
-		// once we implement the database migration function
-		expect(true).toBe(true);
-	});
-});

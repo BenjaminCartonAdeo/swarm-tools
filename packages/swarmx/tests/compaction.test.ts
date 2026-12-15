@@ -130,7 +130,7 @@ describe("buildCompactionContribution", () => {
     });
 
     expect(contribution).toBeDefined();
-    const text = contribution!.text;
+    const text = contribution!;
 
     expect(text.startsWith("<swarmx_facts>")).toBe(true);
     expect(text.endsWith("</swarmx_facts>")).toBe(true);
@@ -163,45 +163,37 @@ describe("buildCompactionContribution", () => {
       counts: counts({ spawns: 200, cells: 200, attemptsByCell: {}, workerSpawns: 20 }),
     });
     const longTitle = "x".repeat(400);
-    const manyCells: MissionCellSnapshot[] = Array.from({ length: 200 }, (_, index) => ({
-      id: `cell-${String(index).padStart(3, "0")}`,
+    // Long ids/titles/agents make ~40 cells enough to overflow the byte ceiling
+    // with the default line caps (25 cells + 10 ready cells).
+    const manyCells: MissionCellSnapshot[] = Array.from({ length: 40 }, (_, index) => ({
+      id: `cell-${String(index).padStart(3, "0")}-${"y".repeat(40)}`,
       title: `${longTitle}-${index}`,
       status: index % 3 === 0 ? "completed" : "pending",
-      agent: "swarm-worker",
+      agent: `swarm-worker-${"z".repeat(30)}`,
       attempts: 1,
     }));
     huge.counts.attemptsByCell = Object.fromEntries(manyCells.map((cell) => [cell.id, 1]));
 
-    const contribution = buildCompactionContribution(huge, {
-      cells: manyCells,
-      // Raised line caps prove the byte ceiling is enforced independently of
-      // the default list caps.
-      maxCells: 200,
-      maxReadyCells: 200,
-    });
-    expect(contribution).toBeDefined();
-    const text = contribution!.text;
+    const text = buildCompactionContribution(huge, { cells: manyCells })!;
     expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(MAX_FACTS_BYTES);
+    // The byte ceiling bites at the default caps, so lines get omitted.
     expect(text).toContain("truncated=");
+    expect(text).toContain("cells=40 shown=25");
     expect(text.startsWith("<swarmx_facts>")).toBe(true);
     expect(text.endsWith("</swarmx_facts>")).toBe(true);
-
-    // Default caps also stay well under the ceiling.
-    const defaulted = buildCompactionContribution(huge, { cells: manyCells })!;
-    expect(Buffer.byteLength(defaulted.text, "utf8")).toBeLessThanOrEqual(MAX_FACTS_BYTES);
   });
 
   test("same state produces byte-identical text and a stable order", () => {
     const state = activeMission();
     const first = buildCompactionContribution(state, { cells: cells() })!;
     const second = buildCompactionContribution(state, { cells: cells() })!;
-    expect(second.text).toBe(first.text);
+    expect(second).toBe(first);
 
     const shuffled = [cells()[1], cells()[0]] as const;
     const reordered = buildCompactionContribution(state, { cells: shuffled })!;
-    expect(reordered.text).toBe(first.text);
+    expect(reordered).toBe(first);
     // Deterministic (sorted by id) regardless of input order.
-    expect(first.text.indexOf("id=cell-a")).toBeLessThan(first.text.indexOf("id=cell-b"));
+    expect(first.indexOf("id=cell-a")).toBeLessThan(first.indexOf("id=cell-b"));
   });
 
   test("no sensitive field is emitted and secret-shaped values are redacted", () => {
@@ -224,7 +216,7 @@ describe("buildCompactionContribution", () => {
       ],
     });
     expect(contribution).toBeDefined();
-    const text = contribution!.text;
+    const text = contribution!;
 
     expect(text).not.toContain("super-secret-token-value");
     expect(text).not.toContain("hunter2-password");

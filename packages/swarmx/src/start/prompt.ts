@@ -11,6 +11,11 @@
 import { RenderPromptError, cellMarker, renderSubtaskPrompt } from "../roster.js";
 import type { Acceptance, CellSpec, Violation } from "./types.js";
 
+/** Canonicalizes a prompt for byte comparison (`\r\n` → `\n`, then trailing whitespace). */
+export function normalizePrompt(text: string): string {
+  return text.replace(/\r\n/g, "\n").trimEnd();
+}
+
 export { cellMarker };
 
 /** First tokens an acceptance command may start with. */

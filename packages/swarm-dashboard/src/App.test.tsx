@@ -4,29 +4,21 @@
  * Verifies:
  * - Layout renders with all three panes
  * - WebSocket connection is established  
- * - EventsPane receives events from useSwarmSocket hook
+ * - EventsPane receives events from useSwarmEvents hook
  * - AgentsPane derives state from events
  * - CellsPane derives state from events
  */
 
-import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { render, cleanup } from "@testing-library/react";
 import App from "./App";
-
-// Mock partysocket to avoid real WebSocket connections
-mock.module("partysocket/react", () => ({
-  useWebSocket: () => ({
-    readyState: 0, // CONNECTING
-    close: () => {},
-  }),
-}));
 
 // Keep the shared preload localStorage so other test files still see it
 const originalLocalStorage = globalThis.localStorage;
 
 describe("App", () => {
   beforeEach(() => {
-    // Mock localStorage (partysocket uses it for connection state)
+    // Mock localStorage (used for cursor persistence)
     global.localStorage = {
       getItem: () => null,
       setItem: () => {},
@@ -96,7 +88,7 @@ describe("App", () => {
     expect(getByText("No cells found")).toBeTruthy();
   });
 
-  it("passes events from useSwarmSocket to AgentsPane and EventsPane", () => {
+  it("passes events from useSwarmEvents to AgentsPane and EventsPane", () => {
     const { getByRole } = render(<App />);
     
     // Both panes should be present (they'll derive from same events array)
@@ -104,9 +96,9 @@ describe("App", () => {
     expect(getByRole("heading", { name: /^events$/i })).toBeTruthy();
   });
 
-  it("uses correct WebSocket endpoint URL", () => {
-    // This test verifies the URL passed to useSwarmSocket
-    // In real implementation, we'd check the WebSocket constructor call
+  it("uses correct SSE endpoint URL", () => {
+    // This test verifies the URL passed to useSwarmEvents
+    // In real implementation, we'd check the EventSource constructor call
     // For now, just verify the panes render (they internally use the hook)
     const { getByRole } = render(<App />);
     

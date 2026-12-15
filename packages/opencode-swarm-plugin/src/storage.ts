@@ -52,7 +52,7 @@ let cachedCommand: string[] | null = null;
  * Checks for native install first, falls back to bunx.
  * Result is cached for the session.
  */
-async function resolveSemanticMemoryCommand(): Promise<string[]> {
+export async function resolveSemanticMemoryCommand(): Promise<string[]> {
   if (cachedCommand) return cachedCommand;
 
   // Try native install first
@@ -70,7 +70,7 @@ async function resolveSemanticMemoryCommand(): Promise<string[]> {
 /**
  * Execute semantic-memory command with args
  */
-async function execSemanticMemory(
+export async function execSemanticMemory(
   args: string[],
   timeoutMs = 30_000,
 ): Promise<{ exitCode: number; stdout: Buffer; stderr: Buffer }> {
@@ -256,12 +256,6 @@ export function getDefaultStorageConfig(): StorageConfig {
   };
 }
 
-/**
- * @deprecated Use getDefaultStorageConfig() instead. This static export
- * captures collections at module load time, breaking test isolation.
- */
-export const DEFAULT_STORAGE_CONFIG: StorageConfig = getDefaultStorageConfig();
-
 // ============================================================================
 // Unified Storage Interface
 // ============================================================================
@@ -328,13 +322,6 @@ export function resetSessionStats(): void {
     sessionStart: Date.now(),
     lastAlertCheck: Date.now(),
   };
-}
-
-/**
- * Get current session stats
- */
-export function getSessionStats(): Readonly<SessionStats> {
-  return { ...sessionStats };
 }
 
 // ============================================================================
