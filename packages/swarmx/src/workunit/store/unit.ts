@@ -143,14 +143,26 @@ export async function startPublishing(
   throw new FenceConflictError(input.unitId, "APPROVED", input.unitFence);
 }
 
-/** Fenced SUBMITTED -> CANCELLED with a reason; a same-reason replay returns the cancelled row. */
+/**
+ * Fenced SUBMITTED, RESERVED or BOUND -> CANCELLED with a reason.
+ *
+ * `RESERVED` and `BOUND` cover a worker session that died or never submitted
+ * (crash, timeout, lost turn): the coordinator must be able to release the cell,
+ * otherwise it stays busy forever and the only escape is a new mission. A
+ * same-reason replay returns the cancelled row.
+ */
 export async function cancelSubmittedWorkUnit(
   db: DatabaseAdapter,
-  input: { unitId: string; unitFence: number; reason: string },
+  input: {
+    unitId: string;
+    unitFence: number;
+    reason: string;
+    expectedState?: "SUBMITTED" | "RESERVED" | "BOUND" | "IN_REVIEW";
+  },
 ): Promise<WorkUnit> {
   try {
     return await transitionWorkUnit(db, {
-      unitId: input.unitId, expectedState: "SUBMITTED", unitFence: input.unitFence,
+      unitId: input.unitId, expectedState: input.expectedState ?? "SUBMITTED", unitFence: input.unitFence,
       nextState: "CANCELLED", patch: { kind: "cancel", reason: input.reason },
     });
   } catch (error) {

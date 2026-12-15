@@ -1853,6 +1853,39 @@ describe("WorkUnit runtime setup (additive)", () => {
     }
   });
 
+  test("a legacy import conflict does not abort runtime setup", async () => {
+    const { createLibSQLAdapter } = await import("swarm-mail");
+    const { setupWorkUnitRuntime } = await import("../src/index");
+    const { LegacyImportConflictError } = await import("../src/workunit/migrate");
+    const db = await createLibSQLAdapter({ url: ":memory:" });
+    try {
+      const empty = async () => [];
+      const legacyStore = {
+        listMissions: async () => {
+          throw new LegacyImportConflictError(PROJECT, "swarmx_work_units", "id", "uniqueness conflict");
+        },
+        getMission: async () => undefined,
+        listAttempts: empty,
+        listAssignments: empty,
+        listPendingCompletions: empty,
+        listReviewReceipts: empty,
+        getBuildLock: async () => undefined,
+        getCleanupClaim: async () => undefined,
+        setTombstone: async () => undefined,
+        isTombstoned: async () => false,
+      };
+      const runtime = await setupWorkUnitRuntime(db, {
+        host: { hostInstanceId: "h", hostname: "box", pid: 42 },
+        isProcessAlive: () => false,
+        projectID: PROJECT,
+        migrate: { project: PROJECT, legacyStore },
+      });
+      expect(runtime.store).toBeDefined();
+    } finally {
+      await db.close?.();
+    }
+  });
+
   test("setup recovers stale same-host effects after ensuring the schema", async () => {
     const { createLibSQLAdapter } = await import("swarm-mail");
     const { setupWorkUnitRuntime } = await import("../src/index");
@@ -2076,9 +2109,9 @@ describe("WorkUnit completion lifecycle", () => {
     expect((await nativeUnit(n, "cell-a")).state).toBe("IN_REVIEW");
 
     const feedback = await nativeFeedback(n, "cell-a", "approved");
-    expect(feedback?.output).toMatchObject({ unit_state: "DONE", status: "unverifiable", approval_evidence: { status: "unverifiable" } });
+    expect(feedback?.output).toMatchObject({ unit_state: "DONE", verdict: "approved", approval_evidence: { status: "approved" } });
     const done = await nativeUnit(n, "cell-a");
-    expect(done).toMatchObject({ state: "DONE", review_verdict: "unverifiable", verification_receipt_json: null, evidence_json: submitted.evidence_json });
+    expect(done).toMatchObject({ state: "DONE", review_verdict: "approved", verification_receipt_json: null, evidence_json: submitted.evidence_json });
     const [effect] = await nativeEffects(n, done.id);
     expect(effect).toMatchObject({ kind: "backend_complete", state: "succeeded", operation_id: `op:${done.id}:backend_complete` });
     expect(JSON.parse(String(effect?.request_json))).toMatchObject({
@@ -2157,7 +2190,7 @@ describe("WorkUnit completion lifecycle", () => {
     await expect(finish?.execute({}, toolContext("swarm/swarm-coordinator", "call-finish-1"))).rejects.toThrow(/pending completion reviews/);
     expect((await getMission(n.native.runtime.db, PROJECT, SESSION))?.state).toBe("OPEN");
     await nativeReview(n, "cell-a", ["docs/guide.md"]);
-    await nativeFeedback(n, "cell-a", "unverifiable");
+    await nativeFeedback(n, "cell-a", "approved");
     const finished = await finish?.execute({}, toolContext("swarm/swarm-coordinator", "call-finish-2"));
     expect(finished?.output).toMatchObject({ finished: true, active: false, state: "FINISHED" });
 

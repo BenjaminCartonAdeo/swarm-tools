@@ -11,6 +11,7 @@
  */
 import type { DatabaseAdapter } from "swarm-mail";
 import { drainWorkUnitEffects } from "./effects.js";
+import { forceMissionClose } from "./effects.js";
 import {
   assignCell as assignMissionCell,
   createMission,
@@ -25,6 +26,7 @@ import { createReconciler } from "./commands/reconcile.js";
 import { reviewEffectPlan, reviewFenceOffset } from "./commands/review-plan.js";
 import type { MissionActor, MissionCommands, MissionCommandsOptions, ReviewInput, ReviewResult } from "./commands/types.js";
 import {
+  MissionNotDrainedError,
   amendWorkUnitCompletion,
   applyReviewDecision,
   beginMissionClose,
@@ -129,20 +131,38 @@ export function createMissionCommands(db: DatabaseAdapter, opts: MissionCommands
     return { unit: (await getWorkUnit(db, unit.id)) ?? current, effects: await listEffects(unit.id) };
   }
 
-  async function close(actor: MissionActor, missionPk: string, intent: "finish" | "cancel"): Promise<Mission> {
+  async function close(actor: MissionActor, missionPk: string, intent: "finish" | "cancel", reason?: string): Promise<Mission> {
     let mission = await ownedMission(actor, missionPk);
     if (mission.state === "OPEN") {
-      mission = await beginMissionClose(db, { missionPk, expectedFence: Number(mission.fence), ownerSessionId: actor.sessionId, intent });
+      mission = await beginMissionClose(db, {
+        missionPk, expectedFence: Number(mission.fence), ownerSessionId: actor.sessionId, intent,
+        ...(reason === undefined ? {} : { reason }), actor: actor.sessionId,
+      });
     }
     if (mission.state !== "CLOSING") return mission;
     if (intent === "cancel" && mission.close_intent === "finish") {
       mission = await escalateMissionCloseIntent(db, {
         missionPk, expectedFence: Number(mission.fence), ownerSessionId: actor.sessionId, intent,
+        ...(reason === undefined ? {} : { reason }), actor: actor.sessionId,
       });
     }
     const fence = { missionPk, expectedFence: Number(mission.fence), ownerSessionId: actor.sessionId };
-    if (intent === "cancel") await cascadeMissionClose(db, { ...fence, intent });
-    return finishMissionClose(db, fence);
+    if (intent !== "cancel") return finishMissionClose(db, fence);
+    await cascadeMissionClose(db, { ...fence, intent });
+    try {
+      return await finishMissionClose(db, fence);
+    } catch (error) {
+      if (!(error instanceof MissionNotDrainedError)) throw error;
+      // A unit stuck in PUBLISHING on a failed mandatory effect is not cascaded
+      // (its work may still land), so the plain finish refuses forever. Retry as
+      // a forced close, which fails exactly those evidenced units; if the guard
+      // refuses (a live effect may still land), the original refusal stands.
+      try {
+        return await forceMissionClose(db, fence);
+      } catch {
+        throw error;
+      }
+    }
   }
 
   return {
@@ -181,8 +201,8 @@ export function createMissionCommands(db: DatabaseAdapter, opts: MissionCommands
     beginReview,
     review,
     reconcile,
-    cancel: (actor, input) => close(actor, input.missionPk, "cancel"),
-    finish: (actor, input) => close(actor, input.missionPk, "finish"),
+    cancel: (actor, input) => close(actor, input.missionPk, "cancel", input.reason),
+    finish: (actor, input) => close(actor, input.missionPk, "finish", input.reason),
     async retry(actor, input) {
       const { unit } = await ownedUnit(actor, input.priorUnitId);
       if (unit.state !== "CHANGES_REQUESTED" || input.workerAgent.trim().length === 0) {
@@ -222,8 +242,20 @@ export function createMissionCommands(db: DatabaseAdapter, opts: MissionCommands
     async cancelCompletion(actor, input) {
       const { unit } = await ownedUnit(actor, input.unitId);
       if (unit.state === "CANCELLED" && unit.reason === input.reason) return unit;
-      if (unit.state !== "SUBMITTED") throw new FenceConflictError(unit.id, "SUBMITTED", unit.fence);
-      return cancelSubmittedWorkUnit(db, { unitId: unit.id, unitFence: unit.fence, reason: input.reason });
+      // A RESERVED unit never bound and a BOUND unit whose worker never
+      // submitted are both stale attempts: the coordinator must be able to free
+      // the cell instead of abandoning the whole mission.
+      if (
+        unit.state !== "SUBMITTED" &&
+        unit.state !== "RESERVED" &&
+        unit.state !== "BOUND" &&
+        unit.state !== "IN_REVIEW"
+      ) {
+        throw new FenceConflictError(unit.id, "SUBMITTED", unit.fence);
+      }
+      return cancelSubmittedWorkUnit(db, {
+        unitId: unit.id, unitFence: unit.fence, reason: input.reason, expectedState: unit.state,
+      });
     },
     async setConsolidation(actor, input) {
       const mission = await ownedMission(actor, input.missionPk);

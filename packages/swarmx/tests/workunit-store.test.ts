@@ -30,6 +30,7 @@ import {
   MissionNotDrainedError,
   amendWorkUnitCompletion,
   AmendmentConflictError,
+  cancelSubmittedWorkUnit,
   effectiveCompletionFiles,
 } from "../src/workunit/store.js";
 import { LEGAL_WORK_UNIT_TRANSITIONS, type WorkUnitState } from "../src/workunit/schema.js";
@@ -569,6 +570,75 @@ describe("WorkUnit reservation, retry, and legacy assignment", () => {
         .rejects.toMatchObject({ name: "BudgetGateError", gate: "cell" });
       const followup = await reserveWorkUnit(db, reservation("p", { callId: "read-only", idemKey: "read-only-idem", budgetCharge: 0 }));
       expect(followup.budget_charge).toBe(0);
+    });
+  });
+
+  test("a cancelled submission does not consume a per-cell iteration", async () => {
+    await withWorkUnitDb(async (db) => {
+      await seedMission(db);
+      await setBudgetPolicy(db, { total: 20, perCellIterations: 1, workerShare: null, version: 1 });
+      const first = await reserveWorkUnit(db, reservation());
+      // The coordinator withdrew the first submission: no verdict was issued,
+      // so it must not burn the single iteration the policy allows.
+      await cancelSubmittedWorkUnit(db, {
+        unitId: first.id,
+        unitFence: first.fence,
+        reason: "withdrawn before review",
+        expectedState: "RESERVED",
+      });
+      const retry = await reserveWorkUnit(db, reservation("p", { callId: "after-cancel", idemKey: "after-cancel-idem", attemptNo: 2 }));
+      expect(retry.state).toBe("RESERVED");
+    });
+  });
+
+  test("a stale RESERVED unit can be cancelled to free the cell", async () => {
+    await withWorkUnitDb(async (db) => {
+      await seedMission(db);
+      const unit = await reserveWorkUnit(db, reservation());
+      expect(unit.state).toBe("RESERVED");
+
+      // The worker never bound (crash/timeout): the coordinator releases the cell.
+      const cancelled = await cancelSubmittedWorkUnit(db, {
+        unitId: unit.id,
+        unitFence: unit.fence,
+        reason: "worker died before binding",
+        expectedState: "RESERVED",
+      });
+
+      expect(cancelled.state).toBe("CANCELLED");
+      const again = await reserveWorkUnit(db, reservation("p", { callId: "replacement", idemKey: "replacement-idem", attemptNo: 2 }));
+      expect(again.state).toBe("RESERVED");
+    });
+  });
+
+  test("a BOUND unit whose worker never submitted can be cancelled", async () => {
+    await withWorkUnitDb(async (db) => {
+      await seedMission(db);
+      const unit = await reserveWorkUnit(db, reservation());
+      const bound = await bindWorkUnit(db, {
+        unitId: unit.id,
+        expectedState: "RESERVED",
+        unitFence: unit.fence,
+        workerSessionId: "ses-lost-worker",
+        workerAgent: "agent-1",
+      });
+      expect(bound.state).toBe("BOUND");
+
+      // The worker's turn ended without swarm_complete: the coordinator reaps it
+      // so the cell can be dispatched again instead of abandoning the mission.
+      const cancelled = await cancelSubmittedWorkUnit(db, {
+        unitId: bound.id,
+        unitFence: bound.fence,
+        reason: "worker ended without submitting",
+        expectedState: "BOUND",
+      });
+      expect(cancelled.state).toBe("CANCELLED");
+
+      const again = await reserveWorkUnit(
+        db,
+        reservation("p", { callId: "after-bound", idemKey: "after-bound-idem", attemptNo: 2 }),
+      );
+      expect(again.state).toBe("RESERVED");
     });
   });
 

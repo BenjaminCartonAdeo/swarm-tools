@@ -103,7 +103,8 @@ export async function reserveWorkUnit(db: DatabaseAdapter, input: ReserveWorkUni
           THEN
             COALESCE((SELECT SUM(existing.budget_charge) FROM swarmx_work_units AS existing WHERE existing.mission_pk = m.id), 0) + ? <= json_extract(m.budget_policy_json, '$.total')
             AND (? <= 0 OR (SELECT COUNT(existing.id) FROM swarmx_work_units AS existing
-              WHERE existing.mission_pk = m.id AND existing.cell_id = ? AND existing.budget_charge > 0)
+              WHERE existing.mission_pk = m.id AND existing.cell_id = ? AND existing.budget_charge > 0
+                AND existing.state <> 'CANCELLED')
               < json_extract(m.budget_policy_json, '$.perCellIterations'))
             AND (json_type(m.budget_policy_json, '$.workerShare') = 'null'
               OR json_extract(m.budget_policy_json, '$.workerShare.agent') <> ?
@@ -180,10 +181,13 @@ export async function reserveWorkUnit(db: DatabaseAdapter, input: ReserveWorkUni
   );
   if (assignmentResult.rows.length > 0) throw new AssignmentMismatchError();
 
+  // An iteration is a reviewed attempt. A cancelled submission produced no
+  // verdict, so counting it would let one withdrawal burn the per-cell budget
+  // and leave the cell impossible to retry; the total spawn budget still charges it.
   const budgetStatsResult = await db.query(
     `SELECT COALESCE(SUM(budget_charge), 0) AS total,
        COALESCE(SUM(CASE WHEN worker_agent = ? THEN budget_charge ELSE 0 END), 0) AS agent_total,
-       SUM(CASE WHEN cell_id = ? AND budget_charge > 0 THEN 1 ELSE 0 END) AS cell_iterations
+       SUM(CASE WHEN cell_id = ? AND budget_charge > 0 AND state <> 'CANCELLED' THEN 1 ELSE 0 END) AS cell_iterations
      FROM swarmx_work_units WHERE mission_pk = ?`,
     [policy?.workerShare?.agent ?? "", input.cellId, missionPk],
   );

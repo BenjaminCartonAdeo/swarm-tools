@@ -11,8 +11,13 @@ import {
 import { derivedCellStatus } from "../workunit/derived-status";
 import { listEffects } from "../workunit/effects";
 import { listUnits } from "../workunit/mission";
-import { nextActionsForUnit, type NextAction } from "../workunit/next-actions";
+import {
+  dedupeNextActions,
+  nextActionsForUnit,
+  type NextAction,
+} from "../workunit/next-actions";
 import { projectMission } from "../workunit/projection";
+import { readReviewFeedback } from "../workunit/review-feedback";
 import type { Mission, WorkUnit } from "../workunit/schema";
 import { listCellSpecs } from "../workunit/specs";
 import { asArguments, nativeConflict, parseEpicCells, requireStringInput } from "./errors";
@@ -46,6 +51,8 @@ interface MissionStatusCell {
     readonly reason: string;
     readonly at: number;
   }[];
+  /** Reviewer feedback, normalised; `null` when the cell has no review. */
+  readonly review_feedback: ReturnType<typeof readReviewFeedback>;
   readonly next_actions: readonly NextAction[];
 }
 
@@ -133,6 +140,7 @@ async function missionStatusCellView(
               at: entry.at,
             })),
           }),
+      review_feedback: unit === undefined ? null : readReviewFeedback(unit),
       next_actions: unit === undefined ? [] : nextActionsForUnit(unit, effects),
     });
   }
@@ -141,14 +149,11 @@ async function missionStatusCellView(
     nextActions.push({ tool: "swarm_finish", why: "Every cell is done; close the mission." });
   } else {
     for (const view of views.filter((candidate) => candidate.derived_status === "needs_changes")) {
-      nextActions.push({
-        tool: "swarm_spawn_retry",
-        args: { cell_id: view.cell_id },
-        why: `Cell ${view.cell_id} was sent back; dispatch another attempt.`,
-      });
+      const retry = view.next_actions.find((action) => action.tool === "swarm_spawn_retry");
+      if (retry !== undefined) nextActions.push(retry);
     }
   }
-  return { cells: views, nextActions };
+  return { cells: views, nextActions: dedupeNextActions(nextActions) };
 }
 
 export async function runMissionStatus(
@@ -282,6 +287,7 @@ export async function listEpicChildCells(
           id: cell.id,
           status: cell.status,
           ...(cell.title === undefined ? {} : { title: cell.title }),
+          ...(cell.closed_reason == null ? {} : { closedReason: cell.closed_reason }),
         }));
       } catch (error) {
         // A database that never received the Hive schema (the unit-test rigs, or a
@@ -426,7 +432,10 @@ async function runNativeCancelCompletion(
     throw new LocalToolError("swarm_cancel_completion", "not_found", "no active mission");
   }
   const unit = latestCellUnit(await listUnits(scope.runtime.db, scope.mission.id), beadID);
-  if (unit === undefined || !(unit.state === "SUBMITTED" || (unit.state === "CANCELLED" && unit.reason === reason))) {
+  // Any pre-decision state can be withdrawn: waiting for a review, or a worker
+  // attempt that never bound or never submitted. The command still fences it.
+  const withdrawable = new Set(["SUBMITTED", "RESERVED", "BOUND", "IN_REVIEW"]);
+  if (unit === undefined || !(withdrawable.has(unit.state) || (unit.state === "CANCELLED" && unit.reason === reason))) {
     throw new LocalToolError("swarm_cancel_completion", "not_found", "no pending completion for this cell in the active mission");
   }
   try {

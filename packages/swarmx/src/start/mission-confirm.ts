@@ -7,12 +7,13 @@
  */
 import { loadDraft } from "../workunit/drafts.js";
 import { getMission } from "../workunit/mission.js";
-import type { MissionDraft } from "./create.js";
+import { missionDraftHash, type MissionDraft } from "./create.js";
 import {
   TOOL,
   createFromDraft,
   createdFromExisting,
   emptyOutput,
+  guardMissionStart,
   loadRoster,
   resolveAgents,
   type MissionToolDeps,
@@ -90,6 +91,8 @@ export async function confirmDraft(deps: MissionToolDeps, input: StartMissionInp
       ],
     };
   }
+  const incomingMissionId = `swarmx-${missionDraftHash(draft)}`;
+  await guardMissionStart(deps.runtime, deps.db, deps.project, deps.sessionId, incomingMissionId);
   return createFromDraft(
     deps.runtime,
     deps.projectPath,
