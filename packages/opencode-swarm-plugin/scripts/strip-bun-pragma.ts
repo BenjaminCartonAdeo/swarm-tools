@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -19,22 +19,27 @@ export function stripBunPragma(source: string): string {
   return source;
 }
 
+/** Strips the pragma from one file, rewriting it only when it changes. */
+export function stripFilePragma(path: string): boolean {
+  const source = readFileSync(path, "utf8");
+  const clean = stripBunPragma(source);
+  if (clean === source) return false;
+  writeFileSync(path, clean);
+  return true;
+}
+
 /** Rewrites every bundle under `dir` that carries the pragma. Returns the count. */
 export function stripBunPragmasIn(dir: string): number {
   let stripped = 0;
-  for (const entry of readdirSync(dir)) {
-    const path = join(dir, entry);
-    if (statSync(path).isDirectory()) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
       stripped += stripBunPragmasIn(path);
       continue;
     }
+    if (!entry.isFile()) continue;
     if (!path.endsWith(".js") && !path.endsWith(".cjs")) continue;
-    const source = readFileSync(path, "utf8");
-    const clean = stripBunPragma(source);
-    if (clean !== source) {
-      writeFileSync(path, clean);
-      stripped += 1;
-    }
+    if (stripFilePragma(path)) stripped += 1;
   }
   return stripped;
 }

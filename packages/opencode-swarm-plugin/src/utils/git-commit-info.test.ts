@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -175,6 +175,41 @@ describe("attributeCommit", () => {
       expect(attributed?.branch).not.toBe(head.branch);
     } finally {
       repo.cleanup();
+    }
+  });
+
+  test("an invalid or metacharacter SHA never invokes git and yields an empty message", () => {
+    const fakeBin = mkdtempSync(join(tmpdir(), "fake-git-"));
+    const marker = join(fakeBin, "git-invoked");
+    writeFileSync(
+      join(fakeBin, "git"),
+      `#!/bin/sh\necho invoked > "${marker}"\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${fakeBin}:${originalPath ?? ""}`;
+    try {
+      const badShas = [
+        "not-a-sha",
+        "abcd1234; touch should-not-run",
+        "deadbeef && echo pwned",
+        "$(touch should-not-run)",
+        "../../etc/passwd",
+      ];
+      for (const bad of badShas) {
+        const attributed = attributeCommit({
+          explicit: bad,
+          head,
+          startTime: 2_000,
+          cwd: fakeBin,
+        });
+        expect(attributed?.message).toBe("");
+      }
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+      rmSync(fakeBin, { recursive: true, force: true });
     }
   });
 

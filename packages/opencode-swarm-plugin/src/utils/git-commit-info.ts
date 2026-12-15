@@ -1,4 +1,4 @@
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
 
 export interface GitCommitInfo {
   sha: string;
@@ -14,11 +14,11 @@ export interface GitCommitInfo {
 export function getGitCommitInfo(cwd?: string): GitCommitInfo | null {
   try {
     const opts = { cwd, encoding: "utf-8" as const, timeout: 5000 };
-    const sha = execSync("git rev-parse HEAD", opts).trim();
-    const message = execSync("git log -1 --format=%s", opts).trim();
-    const branch = execSync("git rev-parse --abbrev-ref HEAD", opts).trim();
+    const sha = execFileSync("git", ["rev-parse", "HEAD"], opts).trim();
+    const message = execFileSync("git", ["log", "-1", "--format=%s"], opts).trim();
+    const branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], opts).trim();
     const committedAtSeconds = Number.parseInt(
-      execSync("git log -1 --format=%ct", opts).trim(),
+      execFileSync("git", ["log", "-1", "--format=%ct"], opts).trim(),
       10,
     );
     const committedAt = Number.isFinite(committedAtSeconds)
@@ -54,7 +54,7 @@ const SHA_PATTERN = /^[0-9a-f]{4,64}$/i;
 function lookupCommitMessage(sha: string, cwd?: string): string {
   if (!SHA_PATTERN.test(sha)) return "";
   try {
-    return execSync(`git log -1 --format=%s ${sha}`, {
+    return execFileSync("git", ["log", "-1", "--format=%s", sha], {
       cwd,
       encoding: "utf-8",
       timeout: 5000,
