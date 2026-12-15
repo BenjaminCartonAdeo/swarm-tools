@@ -70,64 +70,58 @@ export async function getCellDependencies(
 /**
  * Collect the git diff for the touched files.
  *
- * Tries the last commit first, then the index, and finally appends the contents
- * of untracked (new) files so a fresh file is still visible to the reviewer.
+ * Per file, the newest available change wins: the working tree, then the index,
+ * then the last commit that touched it. Diffing `HEAD~1` assumed the reviewed
+ * work was exactly the last commit, so a worker that committed after submitting
+ * (or any later commit to another file) produced an empty section and blocked
+ * approval forever. Untracked files are rendered as a proper new-file patch so a
+ * downstream parser still sees one section per declared file.
  */
 export async function buildReviewDiff(
   projectPath: string,
   filesTouched: string[]
 ): Promise<string> {
-  let diff = "";
-  if (filesTouched.length === 0) return diff;
+  const pieces: string[] = [];
+  if (filesTouched.length === 0) return "";
+  const git = async (...args: string[]) => {
+    const result = await Bun.$`git ${args}`.cwd(projectPath).quiet().nothrow();
+    return { code: result.exitCode, out: result.stdout.toString() };
+  };
+  // Drop the trailing newline only: `trimEnd()` also eats a whitespace-only
+  // context line, and a diff whose last context line vanished no longer matches
+  // its own hunk header (the review gate rejects it as empty).
+  const stripTrailingNewlines = (text: string) => text.replace(/\n+$/, "");
 
-  try {
-    const diffResult = await Bun.$`git diff HEAD~1 -- ${filesTouched}`
-      .cwd(projectPath)
-      .quiet()
-      .nothrow();
-
-    if (diffResult.exitCode === 0) {
-      diff = diffResult.stdout.toString();
-    } else {
-      // Try staged diff
-      const stagedResult = await Bun.$`git diff --cached -- ${filesTouched}`
-        .cwd(projectPath)
-        .quiet()
-        .nothrow();
-      diff = stagedResult.stdout.toString();
+  for (const file of filesTouched) {
+    const working = await git("diff", "--no-color", "--no-ext-diff", "HEAD", "--", file);
+    if (working.code === 0 && working.out.trim().length > 0) {
+      pieces.push(stripTrailingNewlines(working.out));
+      continue;
     }
-  } catch {
-    // Git diff failed, continue without it
+    const staged = await git("diff", "--no-color", "--no-ext-diff", "--cached", "HEAD", "--", file);
+    if (staged.code === 0 && staged.out.trim().length > 0) {
+      pieces.push(stripTrailingNewlines(staged.out));
+      continue;
+    }
+    const sha = (await git("log", "-1", "--format=%H", "--", file)).out.trim();
+    if (sha.length > 0) {
+      const show = await git("show", "--no-color", "--no-ext-diff", "--format=", "--patch", sha, "--", file);
+      if (show.code === 0 && show.out.trim().length > 0) {
+        pieces.push(stripTrailingNewlines(show.out));
+        continue;
+      }
+    }
+    const untracked = await git("diff", "--no-color", "--no-index", "--", "/dev/null", file);
+    if (untracked.out.trim().length > 0) {
+      // `--no-index /dev/null` names the section `a/dev/null b/<file>`; rewrite
+      // the header so it reads as the new file it is.
+      pieces.push(
+        stripTrailingNewlines(untracked.out)
+          .replace(/^diff --git a\/dev\/null b\/.+$/m, `diff --git a/${file} b/${file}`),
+      );
+    }
   }
 
-  // Include untracked (new) file contents in the review diff
-  try {
-    const { execSync } = await import("child_process");
-    const untracked: string[] = [];
-    for (const f of filesTouched) {
-      try {
-        execSync(`git ls-files --error-unmatch ${JSON.stringify(f)}`, {
-          cwd: projectPath,
-          stdio: "ignore",
-        });
-      } catch {
-        untracked.push(f);
-      }
-    }
-    if (untracked.length > 0) {
-      let extra = "\\n\\n--- Untracked (new) files ---\\n";
-      for (const f of untracked) {
-        try {
-          const fs = await import("node:fs");
-          const path = await import("node:path");
-          const full = path.join(projectPath, f);
-          const content = fs.readFileSync(full, "utf-8");
-          extra += `\\n### ${f}\\n${content}\\n`;
-        } catch {}
-      }
-      diff += extra;
-    }
-  } catch {}
-
-  return diff;
+  return pieces.join("\n");
 }
+
