@@ -51,6 +51,34 @@ function tryParse(text: string): { ok: true; value: unknown } | { ok: false } {
   }
 }
 
+type UnwrappedJson =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly text: string };
+
+/** Unwraps up to two JSON string layers, keeping malformed text as-is. */
+function unwrapJson(text: string): UnwrappedJson {
+  let value: unknown = text;
+  for (let depth = 0; depth < 2 && typeof value === "string"; depth += 1) {
+    const parsed = tryParse(value);
+    if (!parsed.ok) {
+      // swarmx: intentional-swallow malformed stored feedback — keep it as text
+      return { ok: false, text: value };
+    }
+    value = parsed.value;
+  }
+  return { ok: true, value };
+}
+
+/** Normalises the parsed payload into the issue list callers expect. */
+function normalizeFeedbackValue(value: unknown): unknown[] {
+  if (value === null) return [];
+  if (Array.isArray(value)) return value;
+  if (isRecord(value)) {
+    return Array.isArray(value.issues) ? value.issues : [value];
+  }
+  return [value];
+}
+
 /**
  * Parses the stored shapes defensively; malformed text stays visible.
  *
@@ -69,25 +97,8 @@ export function parseFeedbackIssues(raw: unknown): unknown[] {
   if (typeof raw !== "string") return [];
   const text = raw.trim();
   if (text.length === 0) return [];
-  let value: unknown = text;
-  for (let depth = 0; depth < 2 && typeof value === "string"; depth += 1) {
-    const parsed = tryParse(value);
-    if (!parsed.ok) {
-      // swarmx: intentional-swallow malformed stored feedback — keep it as text
-      return [value];
-    }
-    value = parsed.value;
-    // A quoted "null"/"[]" arrives when a string was fed through canonical JSON.
-    if (typeof value === "string" && (value.trim() === "null" || value.trim() === "[]")) {
-      return [];
-    }
-  }
-  if (value === null) return [];
-  if (Array.isArray(value)) return value;
-  if (isRecord(value)) {
-    return Array.isArray(value.issues) ? value.issues : [value];
-  }
-  return [value];
+  const unwrapped = unwrapJson(text);
+  return unwrapped.ok ? normalizeFeedbackValue(unwrapped.value) : [unwrapped.text];
 }
 
 /** Options controlling the serialization bound of {@link readReviewFeedback}. */

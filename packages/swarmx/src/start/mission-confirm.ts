@@ -92,7 +92,13 @@ export async function confirmDraft(deps: MissionToolDeps, input: StartMissionInp
     };
   }
   const incomingMissionId = `swarmx-${missionDraftHash(draft)}`;
-  await guardMissionStart(deps.runtime, deps.db, deps.project, deps.sessionId, incomingMissionId);
+  await guardMissionStart({
+    runtime: deps.runtime,
+    db: deps.db,
+    project: deps.project,
+    sessionId: deps.sessionId,
+    incomingMissionId,
+  });
   return createFromDraft(
     deps.runtime,
     deps.projectPath,

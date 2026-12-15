@@ -92,15 +92,17 @@ function parseManifest(absolutePath: string, file: string): string | null {
   }
 }
 
-/**
- * Build the manifest step for config-only changes, or null when the touched
- * files contain no JSON/YAML manifests (the gate then stays failed-closed).
- */
-function buildManifestStep(
+interface ManifestRef {
+  readonly file: string;
+  readonly absolutePath: string;
+}
+
+/** Resolves the touched JSON/YAML manifests to contained, de-duplicated paths. */
+function collectManifests(
   projectRoot: string,
   filesTouched: readonly string[],
-): LocalVerificationStep | null {
-  const manifests: Array<{ file: string; absolutePath: string }> = [];
+): ManifestRef[] {
+  const manifests: ManifestRef[] = [];
   const seen = new Set<string>();
   for (const file of filesTouched) {
     if (!MANIFEST_EXTENSIONS.has(extname(file).toLowerCase())) continue;
@@ -109,15 +111,30 @@ function buildManifestStep(
     seen.add(absolutePath);
     manifests.push({ file, absolutePath });
   }
+  return manifests;
+}
+
+// Report the first failure only: one broken manifest is enough to fail.
+function firstManifestError(manifests: readonly ManifestRef[]): string | null {
+  for (const { file, absolutePath } of manifests) {
+    const error = parseManifest(absolutePath, file);
+    if (error !== null) return error;
+  }
+  return null;
+}
+
+/**
+ * Build the manifest step for config-only changes, or null when the touched
+ * files contain no JSON/YAML manifests (the gate then stays failed-closed).
+ */
+function buildManifestStep(
+  projectRoot: string,
+  filesTouched: readonly string[],
+): LocalVerificationStep | null {
+  const manifests = collectManifests(projectRoot, filesTouched);
   if (manifests.length === 0) return null;
 
-  // Report the first failure only: one broken manifest is enough to fail.
-  let error: string | null = null;
-  for (const { file, absolutePath } of manifests) {
-    error = parseManifest(absolutePath, file);
-    if (error !== null) break;
-  }
-
+  const error = firstManifestError(manifests);
   return {
     name: "manifest",
     command: `validate manifests (${manifests.length} files)`,
@@ -125,6 +142,96 @@ function buildManifestStep(
     exitCode: error === null ? 0 : 1,
     ...(error === null ? {} : { error }),
   };
+}
+
+function invalidProjectRootResult(projectPath: string | undefined): LocalVerificationResult {
+  const reason =
+    typeof projectPath === "string" && projectPath.trim().length > 0
+      ? `Invalid project root (not an existing directory): ${projectPath}`
+      : "Project root is required to verify touched files";
+  return failedResult(`Local verification failed: ${reason}`, reason);
+}
+
+// Containment runs before the test-file filter so a traversal / absolute /
+// symlinked path can never be silently dropped as "not a test file".
+function validateTouchedPaths(
+  projectRoot: string,
+  filesTouched: readonly string[],
+): LocalVerificationResult | null {
+  for (const file of filesTouched) {
+    if (safeResolveWithinProject(projectRoot, file, { allowAbsolute: true }) === null) {
+      return failedResult(
+        "Local verification failed: unsafe path",
+        `Unsafe path escapes project root: ${
+          typeof file === "string" ? file.trim() : String(file)
+        }`,
+      );
+    }
+  }
+  return null;
+}
+
+function buildTypecheckStep(projectRoot: string): LocalVerificationStep {
+  const tsconfig = join(projectRoot, "tsconfig.json");
+  if (!existsSync(tsconfig)) {
+    return { name: "typecheck", passed: true, skipped: true, skipReason: "No tsconfig.json" };
+  }
+  const result = Bun.spawnSync(["bunx", "tsc", "--noEmit"], {
+    cwd: projectRoot,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return {
+    name: "typecheck",
+    command: "bunx tsc --noEmit",
+    passed: result.exitCode === 0,
+    exitCode: result.exitCode,
+    ...(result.exitCode === 0 ? {} : capture(result)),
+  };
+}
+
+// Container paths are already validated; resolve again here so the executed
+// argument is the absolute contained path (not `${projectPath}/${file}`).
+function collectTestTargets(
+  projectRoot: string,
+  filesTouched: readonly string[],
+): string[] {
+  const testFiles = new Set<string>();
+  for (const file of filesTouched) {
+    if (!file.includes(".test.") && !file.includes(".spec.")) continue;
+    const safe = safeResolveWithinProject(projectRoot, file, { allowAbsolute: true });
+    if (safe !== null) testFiles.add(safe);
+  }
+  return [...testFiles];
+}
+
+function buildTestsStep(
+  projectRoot: string,
+  filesTouched: readonly string[],
+): LocalVerificationStep {
+  const targets = collectTestTargets(projectRoot, filesTouched);
+  if (targets.length === 0) {
+    return { name: "tests", passed: true, skipped: true, skipReason: "No test files" };
+  }
+  const result = Bun.spawnSync(["bun", "test", ...targets], {
+    cwd: projectRoot,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return {
+    name: "tests",
+    command: `bun test ${targets.join(" ")}`,
+    passed: result.exitCode === 0,
+    exitCode: result.exitCode,
+    ...(result.exitCode === 0 ? {} : capture(result)),
+  };
+}
+
+function verificationSummary(passed: boolean, hasExecutedCheck: boolean): string {
+  if (passed) return "Local verification passed";
+  return hasExecutedCheck
+    ? "Local verification failed"
+    : "No local verification checks were executed";
 }
 
 /**
@@ -139,72 +246,15 @@ export function runLocalVerification(
 ): LocalVerificationResult {
   // Without a real directory there is no containment boundary: fail closed.
   const projectRoot = resolveCanonicalProjectRoot(projectPath);
-  if (projectRoot === null) {
-    const reason =
-      typeof projectPath === "string" && projectPath.trim().length > 0
-        ? `Invalid project root (not an existing directory): ${projectPath}`
-        : "Project root is required to verify touched files";
-    return failedResult(`Local verification failed: ${reason}`, reason);
-  }
+  if (projectRoot === null) return invalidProjectRootResult(projectPath);
 
-  // Containment runs before the test-file filter so a traversal / absolute /
-  // symlinked path can never be silently dropped as "not a test file".
-  for (const file of filesTouched) {
-    if (safeResolveWithinProject(projectRoot, file, { allowAbsolute: true }) === null) {
-      return failedResult(
-        "Local verification failed: unsafe path",
-        `Unsafe path escapes project root: ${
-          typeof file === "string" ? file.trim() : String(file)
-        }`,
-      );
-    }
-  }
+  const unsafe = validateTouchedPaths(projectRoot, filesTouched);
+  if (unsafe !== null) return unsafe;
 
-  const steps: LocalVerificationStep[] = [];
-
-  const tsconfig = join(projectRoot, "tsconfig.json");
-  if (existsSync(tsconfig)) {
-    const result = Bun.spawnSync(["bunx", "tsc", "--noEmit"], {
-      cwd: projectRoot,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    steps.push({
-      name: "typecheck",
-      command: "bunx tsc --noEmit",
-      passed: result.exitCode === 0,
-      exitCode: result.exitCode,
-      ...(result.exitCode === 0 ? {} : capture(result)),
-    });
-  } else {
-    steps.push({ name: "typecheck", passed: true, skipped: true, skipReason: "No tsconfig.json" });
-  }
-
-  // Container paths are already validated; resolve again here so the executed
-  // argument is the absolute contained path (not `${projectPath}/${file}`).
-  const testFiles = new Set<string>();
-  for (const file of filesTouched) {
-    if (!file.includes(".test.") && !file.includes(".spec.")) continue;
-    const safe = safeResolveWithinProject(projectRoot, file, { allowAbsolute: true });
-    if (safe !== null) testFiles.add(safe);
-  }
-  if (testFiles.size > 0) {
-    const targets = [...testFiles];
-    const result = Bun.spawnSync(["bun", "test", ...targets], {
-      cwd: projectRoot,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    steps.push({
-      name: "tests",
-      command: `bun test ${targets.join(" ")}`,
-      passed: result.exitCode === 0,
-      exitCode: result.exitCode,
-      ...(result.exitCode === 0 ? {} : capture(result)),
-    });
-  } else {
-    steps.push({ name: "tests", passed: true, skipped: true, skipReason: "No test files" });
-  }
+  const steps: LocalVerificationStep[] = [
+    buildTypecheckStep(projectRoot),
+    buildTestsStep(projectRoot, filesTouched),
+  ];
 
   // Config-only changes (package.json, CI workflow) leave both steps skipped,
   // which previously produced a receipt the review gate refused as "no checks
@@ -219,11 +269,7 @@ export function runLocalVerification(
   const passed = hasExecutedCheck && steps.every((step) => step.passed);
   return {
     passed,
-    summary: passed
-      ? "Local verification passed"
-      : hasExecutedCheck
-        ? "Local verification failed"
-        : "No local verification checks were executed",
+    summary: verificationSummary(passed, hasExecutedCheck),
     steps,
   };
 }

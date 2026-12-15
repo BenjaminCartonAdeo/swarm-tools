@@ -28,6 +28,63 @@ export const TOOL = "swarm_start_mission";
 /** Reason recorded when a zero-work budget shell is superseded by a mission start. */
 const EMPTY_BUDGET_SHELL_REASON = "empty budget shell superseded by swarm_start_mission";
 
+/** Inputs needed to guard a mission start against other live missions. */
+export interface MissionStartGuardInput {
+  readonly runtime: SwarmxRuntime;
+  readonly db: DatabaseAdapter;
+  readonly project: string;
+  readonly sessionId: string;
+  readonly incomingMissionId: string;
+}
+
+interface LiveMissionRow {
+  id: string;
+  mission_id: string;
+  state: string;
+}
+
+async function queryLiveMissions(input: MissionStartGuardInput): Promise<LiveMissionRow[]> {
+  const result = await input.db.query<LiveMissionRow>(
+    `SELECT id, mission_id, state FROM swarmx_missions
+     WHERE project = ? AND session_id = ? AND state IN ('OPEN', 'CLOSING')
+       AND mission_id != ?`,
+    [input.project, input.sessionId, input.incomingMissionId],
+  );
+  return result.rows;
+}
+
+async function missionHasWork(db: DatabaseAdapter, missionPk: string): Promise<boolean> {
+  const counts = await db.query<{ units: number; specs: number; assignments: number }>(
+    `SELECT
+       (SELECT COUNT(id) FROM swarmx_work_units WHERE mission_pk = ?) AS units,
+       (SELECT COUNT(cell_id) FROM swarmx_cell_specs WHERE mission_pk = ?) AS specs,
+       (SELECT COUNT(cell_id) FROM swarmx_legacy_assignments WHERE mission_pk = ?) AS assignments`,
+    [missionPk, missionPk, missionPk],
+  );
+  const count = counts.rows[0];
+  return (
+    count === undefined ||
+    Number(count.units) + Number(count.specs) + Number(count.assignments) > 0
+  );
+}
+
+async function cancelEmptyMission(
+  native: NonNullable<SwarmxRuntime["workUnit"]>,
+  sessionId: string,
+  missionPk: string,
+): Promise<boolean> {
+  try {
+    await native.commands.cancel(
+      { kind: "coordinator", sessionId },
+      { missionPk, reason: EMPTY_BUDGET_SHELL_REASON },
+    );
+    return true;
+  } catch {
+    // swarmx: intentional-swallow a concurrent close wins; the final guard below still holds.
+    return false;
+  }
+}
+
 /**
  * Guards a mission start against other live missions for the same session.
  *
@@ -38,54 +95,23 @@ const EMPTY_BUDGET_SHELL_REASON = "empty budget shell superseded by swarm_start_
  * is unavailable, cancellation cannot be attempted and every live mission
  * blocks.
  */
-export async function guardMissionStart(
-  runtime: SwarmxRuntime,
-  db: DatabaseAdapter,
-  project: string,
-  sessionId: string,
-  incomingMissionId: string,
-): Promise<void> {
-  const queryLive = () =>
-    db.query<{ id: string; mission_id: string; state: string }>(
-      `SELECT id, mission_id, state FROM swarmx_missions
-       WHERE project = ? AND session_id = ? AND state IN ('OPEN', 'CLOSING')
-         AND mission_id != ?`,
-      [project, sessionId, incomingMissionId],
-    );
-  const live = await queryLive();
+export async function guardMissionStart(input: MissionStartGuardInput): Promise<void> {
+  const { runtime, db, sessionId } = input;
+  const live = await queryLiveMissions(input);
   const native = runtime.workUnit;
-  let blocking: { id: string; mission_id: string; state: string } | undefined;
+  let blocking: LiveMissionRow | undefined;
   let cancelled = false;
-  for (const row of live.rows) {
-    let hasWork = true;
-    if (native !== undefined) {
-      const counts = await db.query<{ units: number; specs: number; assignments: number }>(
-        `SELECT
-           (SELECT COUNT(id) FROM swarmx_work_units WHERE mission_pk = ?) AS units,
-           (SELECT COUNT(cell_id) FROM swarmx_cell_specs WHERE mission_pk = ?) AS specs,
-           (SELECT COUNT(cell_id) FROM swarmx_legacy_assignments WHERE mission_pk = ?) AS assignments`,
-        [row.id, row.id, row.id],
-      );
-      const count = counts.rows[0];
-      hasWork =
-        count === undefined ||
-        Number(count.units) + Number(count.specs) + Number(count.assignments) > 0;
-      if (!hasWork) {
-        try {
-          await native.commands.cancel(
-            { kind: "coordinator", sessionId },
-            { missionPk: row.id, reason: EMPTY_BUDGET_SHELL_REASON },
-          );
-          cancelled = true;
-        } catch {
-          // swarmx: intentional-swallow a concurrent close wins; the final guard below still holds.
-        }
-      }
+
+  for (const row of live) {
+    const hasWork = native === undefined ? true : await missionHasWork(db, row.id);
+    if (!hasWork && native !== undefined) {
+      if (await cancelEmptyMission(native, sessionId, row.id)) cancelled = true;
     }
     if (hasWork) blocking ??= row;
   }
+
   if (cancelled) {
-    blocking = (await queryLive()).rows[0] ?? blocking;
+    blocking = (await queryLiveMissions(input))[0] ?? blocking;
   }
   if (blocking === undefined) return;
   throw new LocalToolError(
