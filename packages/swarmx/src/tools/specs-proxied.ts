@@ -499,12 +499,13 @@ const WORKTREE_REVIEW_SPECS: readonly ToolSpec[] = [
   ),
   backend(
     "swarm_review_feedback",
-    "Coordinator-only: approve or request changes after swarmx records a complete scoped review diff. Requires a one-use receipt from swarm_review and tracks attempts (max 3).",
+    "Coordinator-only: approve or request changes after swarmx records a complete scoped review diff. Requires a one-use receipt from swarm_review and tracks attempts (max 3). An explicit verdict overrides status; a bare unverifiable status (no verdict) is never approval and resolves to needs_changes.",
     {
       project_key: str("Project path"),
       task_id: str("Subtask bead ID"),
       worker_id: str("Worker agent name (defaults to the bound worker)"),
-      status: enumOf(["approved", "needs_changes", "unverifiable"], "Review status"),
+      status: enumOf(["approved", "needs_changes", "unverifiable"], "Review status (compatibility; verdict wins)"),
+      verdict: enumOf(["approved", "needs_changes", "rejected"], "Explicit review verdict; overrides status"),
       summary: str("Review summary"),
       issues: str("JSON array of ReviewIssue objects (for needs_changes)"),
     },

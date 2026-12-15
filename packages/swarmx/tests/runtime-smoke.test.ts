@@ -1556,80 +1556,60 @@ describe("mission gate → settle sequence", () => {
     expect(rig.runCalls).toHaveLength(0);
   });
 
-  test.skip("concurrent review decisions on one cell are serialized", async () => {
-    const projectPath = await realpath(process.cwd());
-    const file = SWARMX_FILE;
-    const rig = await createLifecycleRig({
-      agents: GATE_AGENTS,
-      projectPath,
-      workerCell: { cellID: "cell-a", epicID: "epic-1" },
-      payloadFor: (name) =>
-        name === "swarm_review"
-          ? {
-              review_prompt: [
-                "## Files Modified",
-                `- \`${file}\``,
-                "",
-                "## Code Changes",
-                "```diff",
-                `diff --git a/${file} b/${file}`,
-                "@@ -1 +1 @@",
-                "-old",
-                "+new",
-                "```",
-                "",
-                "## Review Criteria",
-              ].join("\n"),
-              context: { files_touched: [file] },
-            }
-          : name === "swarm_complete"
-            ? completionVerification()
-            : { success: true },
-    });
-    await dispatchWorker(rig, "cell-a", "call-dispatch-concurrent-review");
-    await rig.tools.get("swarm_complete")?.execute(
-      {
-        project_key: projectPath,
-        agent_name: "swarm-worker",
-        bead_id: "cell-a",
-        summary: "Completed the assigned work.",
-        start_time: 1,
-        files_touched: [file],
-      },
-      workerToolContext("swarm/swarm-worker", "call-pending-concurrent-review"),
-    );
-    await rig.tools.get("swarm_review")?.execute(
-      { project_key: projectPath, epic_id: "epic-1", task_id: "cell-a", files_touched: [file] },
-      toolContext(),
-    );
-    const feedback = rig.tools.get("swarm_review_feedback");
-    const results = await Promise.allSettled([
-      feedback?.execute(
-        {
-          project_key: projectPath,
-          task_id: "cell-a",
-          worker_id: "swarm/swarm-worker",
-          status: "approved",
-          summary: "Approve.",
-        },
-        toolContext("swarm/swarm-coordinator", "call-concurrent-approved"),
-      ),
-      feedback?.execute(
-        {
-          project_key: projectPath,
-          task_id: "cell-a",
-          worker_id: "swarm/swarm-worker",
-          status: "needs_changes",
-          summary: "Request changes.",
-          issues: "[]",
-        },
-        toolContext("swarm/swarm-coordinator", "call-concurrent-needs-changes"),
-      ),
-    ]);
+  test("concurrent review decisions on one cell are serialized", async () => {
+    const n = await createNativeRig();
+    try {
+      await nativeDispatch(n, "cell-a", "call-dispatch-concurrent-review");
+      await nativeSubmit(n, "cell-a", ["src/a.ts"], { verification: WORKER_VERIFICATION });
+      await nativeReview(n, "cell-a", ["src/a.ts"]);
+      const feedback = n.rig.tools.get("swarm_review_feedback");
+      expect(feedback).toBeDefined();
 
-    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-    expect(rig.runCalls.filter((call) => call.name === "swarm_review_feedback")).toHaveLength(1);
-    expect(rig.runCalls.filter((call) => call.name === "swarm_complete")).toHaveLength(1);
+      const results = await Promise.allSettled([
+        feedback!.execute(
+          {
+            project_key: n.project.path,
+            task_id: "cell-a",
+            worker_id: "swarm/swarm-worker",
+            status: "approved",
+            summary: "Approve.",
+          },
+          toolContext("swarm/swarm-coordinator", "call-concurrent-approved"),
+        ),
+        feedback!.execute(
+          {
+            project_key: n.project.path,
+            task_id: "cell-a",
+            worker_id: "swarm/swarm-worker",
+            status: "needs_changes",
+            summary: "Request changes.",
+            issues: "fix the issue",
+          },
+          toolContext("swarm/swarm-coordinator", "call-concurrent-needs-changes"),
+        ),
+      ]);
+
+      const fulfilled = results.filter((result) => result.status === "fulfilled");
+      const rejected = results.filter((result) => result.status === "rejected");
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect(
+        rejected[0]?.status === "rejected" && rejected[0].reason instanceof Error
+          ? rejected[0].reason.message
+          : "",
+      ).toMatch(/conflict/);
+      // The sole accepted decision owns the cell's single backend effect.
+      const winner = results[0]?.status === "fulfilled" ? "approved" : "needs_changes";
+      const winningBackend = winner === "approved" ? "swarm_complete" : "swarm_review_feedback";
+      const losingBackend = winner === "approved" ? "swarm_review_feedback" : "swarm_complete";
+      expect(n.rig.runCalls.filter((call) => call.name === winningBackend)).toHaveLength(1);
+      expect(n.rig.runCalls.filter((call) => call.name === losingBackend)).toHaveLength(0);
+      expect((await nativeUnit(n, "cell-a")).state).toBe(
+        winner === "approved" ? "DONE" : "CHANGES_REQUESTED",
+      );
+    } finally {
+      await n.project.cleanup();
+    }
   });
 
   test("swarm_preflight reports a dirty working tree and accepts an explicit audit", async () => {

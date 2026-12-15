@@ -7,12 +7,14 @@
  * never an empty placeholder when evidence exists. `project_key` is accepted
  * for compatibility and ignored: the runtime project path is authoritative.
  */
+import { requireStringInput } from "./errors.js";
 import { hiveFor } from "../hive-access.js";
 import { asProjectPath } from "../project-path.js";
 import { LocalToolError, type SwarmxRuntime, type ToolExecuteResult, type ToolSpec } from "../types.js";
 import { derivedCellStatus, type DerivedStatus } from "../workunit/derived-status.js";
 import { listEffects } from "../workunit/effects.js";
 import { listMissions, listUnits } from "../workunit/mission.js";
+import { readReviewFeedback } from "../workunit/review-feedback.js";
 import type { WorkUnit, WorkUnitEffect } from "../workunit/schema.js";
 import { effectiveCompletionFiles } from "../workunit/store.js";
 
@@ -26,6 +28,8 @@ interface LegacyAgent {
   status: LegacyAgentStatus;
   files: string[];
   derived_status: DerivedStatus;
+  /** Reviewer feedback, normalised; `null` when the cell has no review. */
+  review_feedback: ReturnType<typeof readReviewFeedback>;
 }
 
 /** One ledger unit exposed on the native result. */
@@ -68,14 +72,6 @@ export const SWARM_STATUS_SPEC: ToolSpec = {
   status: "active",
 };
 
-function requireEpicID(input: Record<string, unknown>): string {
-  const value = input.epic_id;
-  if (typeof value !== "string" || value.trim().length === 0) {
-    throw new LocalToolError("swarm_status", "invalid_input", "epic_id must be a non-empty string");
-  }
-  return value.trim();
-}
-
 async function effectsOf(db: Parameters<typeof listEffects>[0], unitId: string): Promise<UnitRow["effects"]> {
   return (await listEffects(db, unitId)).map((effect) => ({
     kind: effect.kind,
@@ -111,7 +107,7 @@ export async function runSwarmStatus(
   input: Record<string, unknown>,
 ): Promise<ToolExecuteResult> {
   const tool = "swarm_status";
-  const epicID = requireEpicID(input);
+  const epicID = requireStringInput(tool, input, "epic_id");
   const workUnit = runtime.workUnit;
   const projectID =
     typeof runtime.projectID === "string" && runtime.projectID.length > 0 ? runtime.projectID : undefined;
@@ -171,6 +167,7 @@ export async function runSwarmStatus(
       status: LEGACY_STATUS[derived],
       files: unit === undefined ? [] : effectiveCompletionFiles(unit),
       derived_status: derived,
+      review_feedback: unit === undefined ? null : readReviewFeedback(unit),
     });
   }
 
