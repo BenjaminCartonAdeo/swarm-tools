@@ -745,8 +745,7 @@ evals/
 │
 ├── swarm-decomposition.eval.ts       # Decomposition quality eval
 ├── coordinator-session.eval.ts       # Coordinator discipline eval
-├── compaction-prompt.eval.ts         # Compaction prompt quality eval
-└── example.eval.ts                   # Sanity check / template
+└── compaction-prompt.eval.ts         # Compaction prompt quality eval
 ```
 
 **Data locations:**
