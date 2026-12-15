@@ -1,20 +1,25 @@
 /**
  * Local verification gate for swarmx review approvals.
  *
- * Runs the two checks a completion receipt is made of — `tsc --noEmit` and
- * `bun test` on the touched test files — while containing every path inside
- * the canonical project root. Ported out of `catalog.ts` so the containment
- * rules live next to `verify-path.ts` and stay unit-testable.
+ * Runs the checks a completion receipt is made of — `tsc --noEmit`, `bun test`
+ * on the touched test files, and (for config-only changes) JSON/YAML manifest
+ * parsing — while containing every path inside the canonical project root.
+ * Ported out of `catalog.ts` so the containment rules live next to
+ * `verify-path.ts` and stay unit-testable.
  *
  * Fail-closed rules:
  * - a missing / non-directory project root aborts before any command runs;
  * - an unsafe `files_touched` entry aborts before the `.test.`/`.spec.` filter
  *   and before any process spawn;
  * - test files are executed by absolute, contained path, never by string
- *   concatenation with the project root.
+ *   concatenation with the project root;
+ * - when neither typecheck nor tests can run, touched JSON/YAML manifests are
+ *   parsed so a config-only change still yields an executed check — and an
+ *   unparseable manifest fails the receipt;
+ * - when no check at all can run, the gate still fails closed.
  */
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { extname, join } from "node:path";
 
 import { resolveCanonicalProjectRoot, safeResolveWithinProject } from "./verify-path";
 
@@ -38,24 +43,12 @@ export interface LocalVerificationResult {
 
 const OUTPUT_LIMIT = 1000;
 
-function failedRootResult(reason: string): LocalVerificationResult {
+// Both steps fail without running anything: an aborted gate must never be
+// mistaken for a partially green one.
+function failedResult(summary: string, error: string): LocalVerificationResult {
   return {
     passed: false,
-    summary: `Local verification failed: ${reason}`,
-    steps: [
-      { name: "typecheck", passed: false, exitCode: 1, error: reason },
-      { name: "tests", passed: false, exitCode: 1, error: reason },
-    ],
-  };
-}
-
-function unsafePathResult(file: string): LocalVerificationResult {
-  const error = `Unsafe path escapes project root: ${file}`;
-  // Both steps fail without running anything: an aborted gate must never be
-  // mistaken for a partially green one.
-  return {
-    passed: false,
-    summary: "Local verification failed: unsafe path",
+    summary,
     steps: [
       { name: "typecheck", passed: false, exitCode: 1, error },
       { name: "tests", passed: false, exitCode: 1, error },
@@ -73,6 +66,67 @@ function capture(result: { readonly stdout: Uint8Array; readonly stderr: Uint8Ar
   };
 }
 
+/** Manifest extensions this gate knows how to parse. */
+const MANIFEST_EXTENSIONS = new Set([".json", ".yml", ".yaml"]);
+
+/**
+ * Parse a single manifest, returning the failure message or null when valid.
+ *
+ * JSON manifests accept JSONC (comments and trailing commas), as TypeScript
+ * and every editor do for `tsconfig.json` / `jsconfig.json`. Both parsers are
+ * synchronous and throw on malformed content; the message is prefixed with
+ * the touched path so the failure names the offending file.
+ */
+function parseManifest(absolutePath: string, file: string): string | null {
+  try {
+    const content = readFileSync(absolutePath, "utf8");
+    if (extname(absolutePath).toLowerCase() === ".json") {
+      Bun.JSONC.parse(content);
+    } else {
+      Bun.YAML.parse(content);
+    }
+    return null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return `Invalid manifest ${file}: ${message}`;
+  }
+}
+
+/**
+ * Build the manifest step for config-only changes, or null when the touched
+ * files contain no JSON/YAML manifests (the gate then stays failed-closed).
+ */
+function buildManifestStep(
+  projectRoot: string,
+  filesTouched: readonly string[],
+): LocalVerificationStep | null {
+  const manifests: Array<{ file: string; absolutePath: string }> = [];
+  const seen = new Set<string>();
+  for (const file of filesTouched) {
+    if (!MANIFEST_EXTENSIONS.has(extname(file).toLowerCase())) continue;
+    const absolutePath = safeResolveWithinProject(projectRoot, file, { allowAbsolute: true });
+    if (absolutePath === null || seen.has(absolutePath)) continue;
+    seen.add(absolutePath);
+    manifests.push({ file, absolutePath });
+  }
+  if (manifests.length === 0) return null;
+
+  // Report the first failure only: one broken manifest is enough to fail.
+  let error: string | null = null;
+  for (const { file, absolutePath } of manifests) {
+    error = parseManifest(absolutePath, file);
+    if (error !== null) break;
+  }
+
+  return {
+    name: "manifest",
+    command: `validate manifests (${manifests.length} files)`,
+    passed: error === null,
+    exitCode: error === null ? 0 : 1,
+    ...(error === null ? {} : { error }),
+  };
+}
+
 /**
  * Run the local verification gate for `filesTouched` inside `projectPath`.
  *
@@ -86,18 +140,23 @@ export function runLocalVerification(
   // Without a real directory there is no containment boundary: fail closed.
   const projectRoot = resolveCanonicalProjectRoot(projectPath);
   if (projectRoot === null) {
-    return failedRootResult(
+    const reason =
       typeof projectPath === "string" && projectPath.trim().length > 0
         ? `Invalid project root (not an existing directory): ${projectPath}`
-        : "Project root is required to verify touched files",
-    );
+        : "Project root is required to verify touched files";
+    return failedResult(`Local verification failed: ${reason}`, reason);
   }
 
   // Containment runs before the test-file filter so a traversal / absolute /
   // symlinked path can never be silently dropped as "not a test file".
   for (const file of filesTouched) {
     if (safeResolveWithinProject(projectRoot, file, { allowAbsolute: true }) === null) {
-      return unsafePathResult(typeof file === "string" ? file.trim() : String(file));
+      return failedResult(
+        "Local verification failed: unsafe path",
+        `Unsafe path escapes project root: ${
+          typeof file === "string" ? file.trim() : String(file)
+        }`,
+      );
     }
   }
 
@@ -145,6 +204,15 @@ export function runLocalVerification(
     });
   } else {
     steps.push({ name: "tests", passed: true, skipped: true, skipReason: "No test files" });
+  }
+
+  // Config-only changes (package.json, CI workflow) leave both steps skipped,
+  // which previously produced a receipt the review gate refused as "no checks
+  // executed". Parse the touched manifests so those changes are still gated.
+  const hasExecutedCheckBeforeManifest = steps.some((step) => step.skipped !== true);
+  if (!hasExecutedCheckBeforeManifest) {
+    const manifestStep = buildManifestStep(projectRoot, filesTouched);
+    if (manifestStep !== null) steps.push(manifestStep);
   }
 
   const hasExecutedCheck = steps.some((step) => step.skipped !== true);

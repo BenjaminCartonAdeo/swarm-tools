@@ -13,7 +13,7 @@ import {
   DispatchGateError,
   type CellMarker,
   type DispatchAgentInfo,
-  type DispatchAgentList,
+  dispatchAgentList,
 } from "../types";
 import type { DispatchBeforeEvent } from "../dispatch";
 import type { WorkUnitRuntime } from "./ports";
@@ -21,7 +21,8 @@ import { getMission, listUnits } from "./mission";
 import { CLEANUP_LOCK_STALE_MS, cleanupLockName, isWorkUnitLockActive } from "./locks";
 import { loadCellSpec, listCellSpecs, type CellSpecRow } from "./specs";
 import { derivedCellStatus } from "./derived-status";
-import { cellMarker, promptReferenceMode } from "../start/prompt";
+import { cellMarker, normalizePrompt, promptReferenceMode } from "../start/prompt";
+import { asRecord } from "../start/mission-cells";
 
 /** Name of the V2 tool that dispatches a subtask to an agent. */
 export const DISPATCH_TOOL_NAME = "subagent";
@@ -67,33 +68,15 @@ export interface GateContext {
   readonly budgetCharge: number;
 }
 
-function normalizeAgentList(listed: DispatchAgentList): readonly DispatchAgentInfo[] {
-  // `Array.isArray` does not narrow `readonly T[]` out of the union, hence the
-  // explicit cast on the `{ data }` branch.
-  if (Array.isArray(listed)) return listed as readonly DispatchAgentInfo[];
-  return (listed as { readonly data: readonly DispatchAgentInfo[] }).data;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
 function promptCandidates(input: unknown): string[] {
   const record = asRecord(input);
-  if (record === undefined) return [];
+  if (record === null) return [];
   const candidates: string[] = [];
   if (typeof record.prompt === "string" && record.prompt.length > 0) candidates.push(record.prompt);
   if (typeof record.description === "string" && record.description.length > 0) {
     candidates.push(record.description);
   }
   return candidates;
-}
-
-/** Canonicalizes a prompt for byte comparison (`\r\n` → `\n`, then trailing whitespace). */
-function normalizePrompt(text: string): string {
-  return text.replace(/\r\n/g, "\n").trimEnd();
 }
 
 /**
@@ -145,7 +128,7 @@ export function extractCellMarker(input: unknown): CellMarker {
 }
 
 async function requireCoordinatorCaller(store: LegacyMissionStateStore, callerID: string): Promise<void> {
-  const caller = normalizeAgentList(await store.listAgents()).find((agent) => agent.id === callerID);
+  const caller = dispatchAgentList(await store.listAgents()).find((agent) => agent.id === callerID);
   const coordinatorIDs = new Set(["swarm/swarm-coordinator", "build", "plan"]);
   if (
     caller === undefined ||
@@ -165,7 +148,7 @@ async function requireDispatchableAgent(
   store: LegacyMissionStateStore,
   agentID: string,
 ): Promise<DispatchAgentInfo> {
-  const roster = normalizeAgentList(await store.listAgents());
+  const roster = dispatchAgentList(await store.listAgents());
   const found = roster.find((agent) => agent.id === agentID);
   if (found === undefined) {
     throw new DispatchGateError(
@@ -201,13 +184,13 @@ function firstDivergence(expected: string, got: string): number {
 
 function bareMarker(input: unknown, marker: CellMarker): boolean {
   const record = asRecord(input);
-  if (record === undefined || typeof record.prompt !== "string") return false;
+  if (record === null || typeof record.prompt !== "string") return false;
   return normalizePrompt(record.prompt) === normalizePrompt(cellMarker(marker.cellID, marker.epicID));
 }
 
 function attachDispatchToken(input: unknown, dispatchToken: string, cellID: string): void {
   const record = asRecord(input);
-  if (record === undefined || typeof record.prompt !== "string") {
+  if (record === null || typeof record.prompt !== "string") {
     throw new DispatchGateError(
       "dispatch_token_missing",
       cellID,
@@ -228,17 +211,22 @@ function attachDispatchToken(input: unknown, dispatchToken: string, cellID: stri
  * Enforces prompt integrity against the frozen rendered prompt (Task 22).
  *
  * Accepted forms: the stored prompt (CRLF and trailing whitespace normalized),
- * or the stored prompt followed by a `## Coordinator addendum` section. In
- * reference mode the prompt may be the cell marker alone; it is replaced with
- * the stored rendered prompt before the dispatch token is attached.
+ * or the stored prompt followed by a `## Coordinator addendum` section. The
+ * prompt may also be the cell marker alone; it is replaced with the stored
+ * rendered prompt before the dispatch token is attached. The marker is
+ * unambiguous (it carries the cell id) and injecting the frozen prompt is
+ * strictly safer than rejecting it, so this is always allowed when a spec row
+ * exists — not just when `SWARMX_PROMPT_REFERENCE` is set.
  */
+const PROMPT_MISMATCH_RUNBOOK = "swarmx-runbooks/references/prompt-mismatch.md";
+
 function enforcePromptIntegrity(input: unknown, marker: CellMarker, spec: CellSpecRow): void {
   const record = asRecord(input);
-  if (record === undefined || typeof record.prompt !== "string") return;
+  if (record === null || typeof record.prompt !== "string") return;
   const raw = record.prompt;
   const expected = normalizePrompt(spec.renderedPrompt);
 
-  if (promptReferenceMode() && bareMarker(input, marker)) {
+  if (bareMarker(input, marker)) {
     record.prompt = spec.renderedPrompt;
     return;
   }
@@ -254,8 +242,14 @@ function enforcePromptIntegrity(input: unknown, marker: CellMarker, spec: CellSp
   throw new DispatchGateError(
     "prompt_mismatch",
     marker.cellID,
-    `first divergence at byte ${offset} (expected ${expected.length} bytes, got ${normalized.length})`,
-    { divergence_offset: offset, expected_length: expected.length, got_length: normalized.length },
+    `prompt does not match the frozen cell spec (first divergence at byte ${offset}; expected ${expected.length} bytes, got ${normalized.length}). Recovery: resend the bare cell marker alone so the gate injects the stored prompt, or copy the stored prompt verbatim from swarmx_cell_specs. Runbook: ${PROMPT_MISMATCH_RUNBOOK}`,
+    {
+      divergence_offset: offset,
+      expected_length: expected.length,
+      got_length: normalized.length,
+      recovery: "bare_marker",
+      runbook: PROMPT_MISMATCH_RUNBOOK,
+    },
   );
 }
 
@@ -282,6 +276,16 @@ export async function loadGateContext(
   const targetAgent = asRecord(event.input)?.agent;
   const nativeMission = await getMission(workUnit.db, projectID, event.sessionID);
   const specRow = await loadCellSpec(workUnit.db, marker.cellID);
+  // A cell id is only meaningful inside its own mission. Dispatching a cell
+  // from a superseded mission would compare against the wrong frozen prompt and
+  // bind a unit to the live mission with a cell it never declared.
+  if (specRow !== null && nativeMission !== null && specRow.missionPk !== nativeMission.id) {
+    throw new DispatchGateError(
+      "cell_mission_mismatch",
+      marker.cellID,
+      "this cell belongs to another mission (likely a cancelled or replaced one); read the live cell ids from swarm_mission_status and dispatch those",
+    );
+  }
   const units = await listUnits(workUnit.db, nativeMission?.id ?? "");
   const priorCall = units.find((unit) => unit.call_id === event.id);
   const inputRecord = asRecord(event.input);
@@ -392,8 +396,14 @@ async function assertPromptIntegrity(context: GateContext): Promise<void> {
     throw new DispatchGateError(
       "prompt_mismatch",
       marker.cellID,
-      "reference mode requires a stored cell spec for this cell",
-      { divergence_offset: 0, expected_length: 0, got_length: got.length },
+      `reference mode requires a stored cell spec for this cell. Recovery: copy the stored prompt verbatim from swarmx_cell_specs, or re-render the cell spec and dispatch again. Runbook: ${PROMPT_MISMATCH_RUNBOOK}`,
+      {
+        divergence_offset: 0,
+        expected_length: 0,
+        got_length: got.length,
+        recovery: "provide_spec",
+        runbook: PROMPT_MISMATCH_RUNBOOK,
+      },
     );
   }
 }

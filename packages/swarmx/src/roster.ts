@@ -311,16 +311,8 @@ const MARKER_PATTERN = /<!--\s*swarmx:cell=[^<>]*?-->/gi;
 /** Safe marker id: no whitespace, separator or tag delimiter. */
 const SAFE_ID = /^[^\s;<>]+$/;
 
-function stripMarkers(text: string): string {
+export function stripMarkers(text: string): string {
   return text.replace(MARKER_PATTERN, "");
-}
-
-/** Keeps the first occurrence of `needle`, drops every later one. */
-function dedupeOccurrences(text: string, needle: string): string {
-  const first = text.indexOf(needle);
-  if (first === -1) return text;
-  const end = first + needle.length;
-  return text.slice(0, end) + text.slice(end).split(needle).join("");
 }
 
 /** Number of non-overlapping `needle` occurrences in `text`. */

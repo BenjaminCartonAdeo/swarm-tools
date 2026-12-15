@@ -6,7 +6,7 @@
  * Split out of `catalog.ts` verbatim (Task 6); declarations unchanged.
  */
 import { SWARM_STATUS_SPEC } from "./status";
-import { arr, bool, enumOf, local, num, obj, str } from "./spec-builder";
+import { arr, bool, enumOf, local, num, obj, record, str } from "./spec-builder";
 import { PROXIED_SPECS } from "./specs-proxied";
 import type { ToolSpec } from "../types";
 
@@ -99,7 +99,7 @@ export const LOCAL_SPECS: readonly ToolSpec[] = [
   ),
   local(
     "swarm_cancel_completion",
-    "Coordinator-only: cancel a pending completion without a review receipt. Requires an explicit reason; preserves history and frees the cell for retry or blocked.",
+    "Coordinator-only: cancel a pending completion, or reap an attempt whose worker never submitted, without a review receipt. Requires an explicit reason; preserves history and frees the cell for retry.",
     { bead_id: str("Cell ID"), reason: str("Cancellation reason", { minLength: 1 }) },
     ["bead_id", "reason"],
   ),
@@ -182,12 +182,15 @@ export const LOCAL_SPECS: readonly ToolSpec[] = [
       mode: enumOf(["audit", "dev"], "Mission mode (default: audit when no cell is work)"),
       confirm: str("Draft hash returned by the previous call; creates the mission"),
       accept_risk: bool("Consent to cells × per-cell iterations > max_spawns (only when given)"),
-      decisions: obj(
-        {
-          agent: str("Chosen agent id"),
-          reason: str("Why this agent (non-blank)"),
-        },
-        ["agent", "reason"],
+      decisions: record(
+        obj(
+          {
+            agent: str("Chosen agent id"),
+            reason: str("Why this agent (non-blank)"),
+          },
+          ["agent", "reason"],
+        ),
+        "Per-cell decisions keyed by cell key; required only for cells the resolver cannot place",
       ),
     },
     [],

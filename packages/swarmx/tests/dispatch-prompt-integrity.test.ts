@@ -3,7 +3,8 @@
  *
  * Byte-faithful prompts pass (CRLF and trailing whitespace are normalized);
  * truncated or placeholder prompts fail with the first divergence offset.
- * Reference mode (off by default) lets the prompt be the cell marker alone.
+ * A bare cell marker is always expanded to the stored prompt (with or without
+ * SWARMX_PROMPT_REFERENCE) when a spec row exists.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 
@@ -168,6 +169,14 @@ describe("prompt integrity gate", () => {
       expected_length: rendered.length,
       got_length: got.length,
     });
+    expect(error.details).toMatchObject({
+      recovery: "bare_marker",
+      runbook: "swarmx-runbooks/references/prompt-mismatch.md",
+    });
+    expect(error.message).toContain(`first divergence at byte ${prefix.length}`);
+    expect(error.message).toContain("bare cell marker");
+    expect(error.message).toContain("swarmx_cell_specs");
+    expect(error.message).toContain("swarmx-runbooks/references/prompt-mismatch.md");
   });
 
   test("a prompt over 64 KB passes without a size cap", async () => {
@@ -195,10 +204,19 @@ describe("prompt integrity gate", () => {
     expect(reused.reason).toBe("dispatch_token_reused");
   });
 
-  test("reference mode is off by default: the marker alone fails", async () => {
+  test("a bare cell marker is accepted without SWARMX_PROMPT_REFERENCE and replaced by the frozen prompt", async () => {
     const rig = await createRig();
-    const error = await refusal(rig, cellMarker(rig.cellId, EPIC));
-    expect(error.reason).toBe("prompt_mismatch");
+    const previous = process.env.SWARMX_PROMPT_REFERENCE;
+    delete process.env.SWARMX_PROMPT_REFERENCE;
+    try {
+      const prompt = await dispatch(rig, cellMarker(rig.cellId, EPIC));
+      expect(prompt.startsWith(rig.renderedPrompt)).toBe(true);
+      expect(prompt.replace(/\n\n<!-- swarmx:dispatch=[a-f0-9-]+ -->$/, "")).toBe(rig.renderedPrompt);
+      expect(hasToken(prompt)).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.SWARMX_PROMPT_REFERENCE;
+      else process.env.SWARMX_PROMPT_REFERENCE = previous;
+    }
   });
 
   test("reference mode expands the cell marker to the stored prompt", async () => {
@@ -222,6 +240,12 @@ describe("prompt integrity gate", () => {
     try {
       const error = await refusal(rig, cellMarker("cell-other", EPIC));
       expect(error.reason).toBe("prompt_mismatch");
+      expect(error.details).toMatchObject({
+        recovery: "provide_spec",
+        runbook: "swarmx-runbooks/references/prompt-mismatch.md",
+      });
+      expect(error.message).toContain("swarmx_cell_specs");
+      expect(error.message).toContain("swarmx-runbooks/references/prompt-mismatch.md");
     } finally {
       if (previous === undefined) delete process.env.SWARMX_PROMPT_REFERENCE;
       else process.env.SWARMX_PROMPT_REFERENCE = previous;
@@ -232,5 +256,32 @@ describe("prompt integrity gate", () => {
     const rig = await createRig({ createSpec: false });
     const prompt = await dispatch(rig, `Free-form prompt.\n\n${cellMarker(rig.cellId, EPIC)}`);
     expect(hasToken(prompt)).toBe(true);
+  });
+
+  test("a cell from another mission is refused, not compared against its prompt", async () => {
+    const rig = await createRig();
+    // A cancelled mission's cells stay in the database; reusing one would compare
+    // against that mission's frozen prompt and bind a cell the live mission never declared.
+    const superseded = await createMission(rig.db, {
+      project: PROJECT,
+      sessionId: "ses-superseded",
+      missionId: "m-superseded",
+      mode: "dev",
+      budgetPolicy: { total: 10, perCellIterations: 3, workerShare: null, version: 1 },
+    });
+    const staleCell = "cell-stale";
+    await saveCellSpec(rig.db, {
+      cellId: staleCell,
+      missionPk: superseded.id,
+      specKey: "stale",
+      spec: { key: "stale", title: "Stale", description: "Old cell.", files: [], depends_on: [], kind: "work" },
+      renderedPrompt: `${BASE}\n\n${cellMarker(staleCell, EPIC)}`,
+      waived: [],
+      createdAt: 1,
+    });
+
+    const error = await refusal(rig, cellMarker(staleCell, EPIC));
+    expect(error.reason).toBe("cell_mission_mismatch");
+    expect(error.message).toContain("swarm_mission_status");
   });
 });

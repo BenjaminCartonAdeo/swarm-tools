@@ -74,9 +74,9 @@ export async function recordNativeScopedReview(
   if (!check.ok) {
     throw new LocalToolError("swarm_review", "conflict", `${scopedDiffFailureMessage(check.missing)} (${check.missing})`);
   }
-  if (filesTouched.length > 0 && check.diff.trim().length === 0) {
-    throw new LocalToolError("swarm_review", "conflict", "scoped review diff is empty for the touched files");
-  }
+  // An empty diff is legitimate: `checkScopedReviewDiff` accepts it when every
+  // declared file exists on disk (new files have no git diff to show), and it
+  // already returned `ok: false` when a diff was genuinely required.
   const unit = latestCellUnit(await listUnits(scope.runtime.db, scope.mission.id), taskID);
   const evidence = unit === undefined ? undefined : nativeEvidence(unit);
   if (

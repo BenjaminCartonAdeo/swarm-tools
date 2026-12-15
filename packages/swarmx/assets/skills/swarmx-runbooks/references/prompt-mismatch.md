@@ -18,9 +18,10 @@ dispatcher : le marqueur de cellule doit apparaître exactement une fois.
 
 ## Action
 
-En mode verbatim (défaut), dispatche le `prompt` stocké tel quel, éventuellement suivi de
-`## Coordinator addendum` et de texte libre. En mode référence, dispatche le marqueur de
-cellule seul et laisse le gate l'étendre. Ne recolle jamais une version partielle.
+Dispatche le `prompt` stocké tel quel, éventuellement suivi de `## Coordinator
+addendum` et de texte libre. Le marqueur de cellule seul est aussi accepté — le gate
+l'étend avec le `rendered_prompt` stocké, sans variable d'environnement. Ne recolle
+jamais une version partielle.
 
 ## Verify
 

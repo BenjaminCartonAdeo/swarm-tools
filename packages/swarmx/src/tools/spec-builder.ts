@@ -47,6 +47,17 @@ export function obj(properties: Properties = {}, required: readonly string[] = [
   return { type: "object", properties, required: [...required], additionalProperties: false };
 }
 
+/**
+ * Open-keyed map whose every value matches `value`.
+ *
+ * Per-cell decisions are keyed by cell key, so the shape cannot be a closed
+ * `obj`: a closed schema both rejects the map and demands keys that only exist
+ * per cell.
+ */
+export function record(value: JsonSchema, description?: string): JsonSchema {
+  return withDescription({ type: "object", additionalProperties: value }, description);
+}
+
 /** Closed tool input schema. */
 export function inputSchema(properties: Properties = {}, required: readonly string[] = []): JsonSchema {
   return { type: "object", properties, required: [...required], additionalProperties: false };
