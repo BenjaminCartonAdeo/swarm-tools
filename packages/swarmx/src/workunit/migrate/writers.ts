@@ -1,9 +1,13 @@
 /** Deterministic insert/replay primitives for the legacy lifecycle import. */
 import type { DatabaseAdapter } from "swarm-mail";
+import { sha256 as sha256Value } from "../commands/json.js";
 
 import { LegacyImportConflictError } from "./errors.js";
 
-export { sha256 } from "../commands/json.js";
+/** Local contract wrapper delegating to the canonical JSON hash helper. */
+export function sha256(value: string): string {
+  return sha256Value(value);
+}
 
 function isUniqueViolation(error: unknown): boolean {
   const text = error instanceof Error ? `${error.message} ${String(Reflect.get(error, "code") ?? "")}` : String(error);

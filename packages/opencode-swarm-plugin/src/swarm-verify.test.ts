@@ -139,6 +139,76 @@ describe("runTestVerification containment", () => {
 			rmSync(monorepo, { recursive: true, force: true });
 		}
 	});
+
+	test("falls back to the project root when no package.json exists", async () => {
+		const bare = mkdtempSync(join(tmpdir(), "swarm-verify-nopkg-"));
+		try {
+			mkdirSync(join(bare, "src"), { recursive: true });
+			writeFileSync(
+				join(bare, "src", "fallback.test.ts"),
+				'import { expect, test } from "bun:test";\ntest("ok", () => { expect(1).toBe(1); });\n',
+			);
+
+			const step = await runTestVerification(["src/fallback.ts"], bare);
+
+			expect(step.passed).toBe(true);
+			expect(step.exitCode).toBe(0);
+			expect(step.command).toContain("fallback.test.ts");
+			expect(step.command).not.toContain("(in ");
+		} finally {
+			rmSync(bare, { recursive: true, force: true });
+		}
+	});
+
+	test("reports a failing package in a monorepo with truncated output and combined command", async () => {
+		const monorepo = mkdtempSync(join(tmpdir(), "swarm-verify-failmono-"));
+		try {
+			mkdirSync(join(monorepo, "packages", "passing"), { recursive: true });
+			mkdirSync(join(monorepo, "packages", "failing"), { recursive: true });
+			writeFileSync(join(monorepo, "packages", "passing", "package.json"), '{"name":"passing"}');
+			writeFileSync(join(monorepo, "packages", "failing", "package.json"), '{"name":"failing"}');
+			writeFileSync(
+				join(monorepo, "packages", "passing", "passing.test.ts"),
+				'import { expect, test } from "bun:test";\ntest("ok", () => { expect(1).toBe(1); });\n',
+			);
+			writeFileSync(
+				join(monorepo, "packages", "failing", "failing.test.ts"),
+				'import { expect, test } from "bun:test";\ntest("booms", () => {\n  console.log("x".repeat(5000));\n  expect(1).toBe(2);\n});\n',
+			);
+
+			const step = await runTestVerification(
+				["packages/passing/passing.test.ts", "packages/failing/failing.test.ts"],
+				monorepo,
+			);
+
+			expect(step.passed).toBe(false);
+			expect(step.exitCode).not.toBe(0);
+			expect(step.command).toContain(" && ");
+			expect(step.command).toContain("(in packages/passing)");
+			expect(step.command).toContain("(in packages/failing)");
+			expect(step.output).toBeDefined();
+			expect(step.error).toBeDefined();
+			expect(step.output!.length).toBeLessThanOrEqual(1000);
+			expect(step.error!.length).toBeLessThanOrEqual(1000);
+		} finally {
+			rmSync(monorepo, { recursive: true, force: true });
+		}
+	});
+
+	test("catches a test runner exception and skips instead of blocking", async () => {
+		const originalDollar = Bun.$;
+		try {
+			(Bun as unknown as { $: unknown }).$ = () => {
+				throw new Error("runner unavailable");
+			};
+			const step = await runTestVerification(["src/good.ts"], projectRoot);
+			expect(step.skipped).toBe(true);
+			expect(step.passed).toBe(true);
+			expect(step.skipReason).toContain("Test runner failed: runner unavailable");
+		} finally {
+			(Bun as unknown as { $: unknown }).$ = originalDollar;
+		}
+	});
 });
 
 describe("runVerificationGate containment", () => {

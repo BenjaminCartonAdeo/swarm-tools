@@ -2,9 +2,12 @@
  * Storage keys, scan primitives and validation helpers shared by the state
  * modules. No mission or ledger semantics live here.
  */
-import { isRecord } from "../workunit/commands/json.js";
+import { isRecord as isRecordValue } from "../workunit/commands/json.js";
 
-export { isRecord };
+/** Local contract wrapper delegating to the canonical JSON helper. */
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return isRecordValue(value);
+}
 
 
 /** Prefix of mission documents. */

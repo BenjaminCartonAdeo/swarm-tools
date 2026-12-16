@@ -43,6 +43,12 @@ export interface TokenPressureNotice {
   readonly text: string;
 }
 
+/** Optional thresholds (tests and future tuning); production uses the constants. */
+export interface TokenWatchdogOptions {
+  readonly warnAt?: number;
+  readonly noticeAt?: number;
+}
+
 /** De-duplicating classifier; one instance per plugin setup. */
 export interface TokenWatchdog {
   /**
@@ -54,6 +60,8 @@ export interface TokenWatchdog {
    * @returns A notice only when the session crosses a *new* threshold.
    */
   evaluate(sessionID: string, inputTokens: number): TokenPressureNotice | undefined;
+  /** Forgets one session (or every session when called without an argument). */
+  reset(sessionID?: string): void;
 }
 
 const LEVEL_RANK: Readonly<Record<TokenPressureLevel, number>> = {
@@ -80,21 +88,30 @@ function buildText(level: TokenPressureLevel, inputTokens: number): string {
 }
 
 /**
- * Builds a de-duplicating watchdog using the production thresholds.
+ * Builds a de-duplicating watchdog.
+ *
+ * @param options - threshold overrides (must satisfy `0 < warnAt < noticeAt`).
+ * @throws RangeError when the thresholds are not ordered.
  */
-export function createTokenWatchdog(): TokenWatchdog {
+export function createTokenWatchdog(options: TokenWatchdogOptions = {}): TokenWatchdog {
+  const warnAt = options.warnAt ?? TOKEN_WARN_THRESHOLD;
+  const noticeAt = options.noticeAt ?? TOKEN_NOTICE_THRESHOLD;
+  if (!(warnAt > 0) || !(noticeAt > warnAt)) {
+    throw new RangeError(`swarmx token watchdog: expected 0 < warnAt < noticeAt (got ${warnAt}/${noticeAt})`);
+  }
+
   const lastLevel = new Map<string, TokenPressureLevel>();
 
   return {
     evaluate(sessionID, inputTokens) {
       if (!Number.isFinite(inputTokens) || inputTokens < 0) return undefined;
-      if (inputTokens < TOKEN_WARN_THRESHOLD) {
+      if (inputTokens < warnAt) {
         // A compaction/checkpoint brought the context back down: allow a later
         // crossing to warn again instead of staying silent for the whole session.
         lastLevel.delete(sessionID);
         return undefined;
       }
-      const level: TokenPressureLevel = inputTokens >= TOKEN_NOTICE_THRESHOLD ? "notice" : "warning";
+      const level: TokenPressureLevel = inputTokens >= noticeAt ? "notice" : "warning";
       const previous = lastLevel.get(sessionID);
       if (previous !== undefined && LEVEL_RANK[level] <= LEVEL_RANK[previous]) {
         return undefined;
@@ -103,9 +120,13 @@ export function createTokenWatchdog(): TokenWatchdog {
       return {
         level,
         inputTokens,
-        threshold: level === "notice" ? TOKEN_NOTICE_THRESHOLD : TOKEN_WARN_THRESHOLD,
+        threshold: level === "notice" ? noticeAt : warnAt,
         text: buildText(level, inputTokens),
       };
+    },
+    reset(sessionID) {
+      if (sessionID === undefined) lastLevel.clear();
+      else lastLevel.delete(sessionID);
     },
   };
 }

@@ -52,9 +52,12 @@ export interface WorkUnitEffectPorts {
 
 export type Outcome = { state: RecordEffectResultInput["state"]; result?: unknown; error?: unknown };
 
-import { isRecord } from "../commands/json.js";
+import { isRecord as isRecordValue } from "../commands/json.js";
 
-export { isRecord } from "../commands/json.js";
+/** Local contract wrapper delegating to the canonical JSON helper. */
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return isRecordValue(value);
+}
 
 export function effectFromRow(value: unknown): WorkUnitEffect | null {
   return isRecord(value) ? (value as unknown as WorkUnitEffect) : null;
