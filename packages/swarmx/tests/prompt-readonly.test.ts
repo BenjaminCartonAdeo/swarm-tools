@@ -70,4 +70,11 @@ describe("swarm_subtask_prompt frozen prompt retrieval", () => {
       runSubtaskPrompt(runtime(), { bead_id: "cell-missing", epic_id: EPIC_ID }, CONTEXT),
     ).rejects.toThrow(/no frozen prompt is stored for cell cell-missing/);
   });
+
+  test("fails with runtime_unavailable when mission storage is not wired", async () => {
+    const bare: SwarmxRuntime = { runTool: async () => undefined };
+    await expect(
+      runSubtaskPrompt(bare, { bead_id: CELL_ID, epic_id: EPIC_ID }, CONTEXT),
+    ).rejects.toThrow(/mission storage is not wired/);
+  });
 });

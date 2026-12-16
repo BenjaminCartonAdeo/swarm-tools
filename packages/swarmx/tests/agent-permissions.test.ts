@@ -4,7 +4,10 @@ import { createInMemorySwarmMailLibSQL } from "swarm-mail";
 import { hiveFor } from "../src/hive-access";
 import { asProjectPath } from "../src/project-path";
 import { agentMissingWorkerTools, REQUIRED_WORKER_TOOLS } from "../src/roster";
+import { confirmDraft } from "../src/start/mission-confirm";
+import type { MissionToolDeps } from "../src/start/mission-create";
 import { handleStartMission, type StartMissionInput } from "../src/start/mission-tool";
+import { runSetAgent } from "../src/tools/roster";
 import { setupWorkUnitRuntime, type WorkUnitRuntime } from "../src/workunit/ports";
 import type { AgentPermissionRule, DispatchAgentInfo, SwarmxRuntime } from "../src/types";
 
@@ -145,5 +148,58 @@ describe("swarm_start_mission worker permission preflight", () => {
 
     expect(result.status).toBe("needs_confirmation");
     expect(result.violations).toEqual([]);
+  });
+
+  test("refuses confirmation when the stored draft resolves to a denied worker agent", async () => {
+    const allowed: DispatchAgentInfo = {
+      id: "sdp-java-developer",
+      name: "sdp-java-developer",
+      description: "Implements Java backend changes",
+      mode: "subagent",
+      hidden: false,
+      permissions: ALLOWED_PERMISSIONS,
+    };
+    const denied: DispatchAgentInfo = { ...allowed, permissions: SPOM_PERMISSIONS };
+    const session = "session-confirm-denied";
+    const drafted = await handleStartMission(
+      runtimeWith([allowed]),
+      { sessionID: session, agent: "build", messageID: "msg", id: "call" },
+      missionInput("sdp-java-developer"),
+      { preflightPorts: PORTS },
+    );
+    expect(drafted.status).toBe("needs_confirmation");
+    const deps: MissionToolDeps = {
+      runtime: runtimeWith([denied]),
+      db,
+      project: PROJECT,
+      sessionId: session,
+      projectPath: PROJECT_PATH,
+      referenceMode: true,
+    };
+
+    const confirmed = await confirmDraft(deps, { confirm: drafted.hash });
+
+    expect(confirmed?.status).toBe("invalid");
+    expect(confirmed?.hash).toBe(drafted.hash);
+    expect(confirmed?.violations).toEqual([
+      expect.objectContaining({ code: "agent_swarm_tools_denied", cells: ["api"] }),
+    ]);
+  });
+
+  test("swarm_set_agent refuses assigning a worker agent that lacks the required swarm tools", async () => {
+    const denied: DispatchAgentInfo = {
+      id: "sdp-java-developer",
+      name: "sdp-java-developer",
+      mode: "subagent",
+      hidden: false,
+      permissions: SPOM_PERMISSIONS,
+    };
+    await expect(
+      runSetAgent(
+        runtimeWith([denied]),
+        { sessionID: "session-set-agent", agent: "swarm/swarm-coordinator", messageID: "m", id: "c" },
+        { bead_id: "cell-1", agent: "sdp-java-developer" },
+      ),
+    ).rejects.toThrow(/cannot call required swarm worker tools/);
   });
 });

@@ -18,6 +18,10 @@ describe("syncRuntimeProjectPath", () => {
 
     await syncRuntimeProjectPath(runtime, "ses-unknown");
     expect(runtime.projectPath).toBe("/repo-wt");
+
+    runtime.resolveProjectPath = async () => "   ";
+    await syncRuntimeProjectPath(runtime, "ses-blank");
+    expect(runtime.projectPath).toBe("/repo-wt");
   });
 
   test("is a no-op when no resolver is wired", async () => {
