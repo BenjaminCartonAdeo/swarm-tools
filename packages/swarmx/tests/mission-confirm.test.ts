@@ -13,7 +13,12 @@ import { createInMemorySwarmMailLibSQL } from "swarm-mail";
 import { hiveFor } from "../src/hive-access";
 import { asProjectPath } from "../src/project-path";
 import { confirmDraft } from "../src/start/mission-confirm";
-import type { MissionToolDeps } from "../src/start/mission-create";
+import {
+  cancelEmptyMission,
+  guardMissionStart,
+  missionHasWork,
+  type MissionToolDeps,
+} from "../src/start/mission-create";
 import { handleStartMission, type StartMissionInput } from "../src/start/mission-tool";
 import type { CellSpec } from "../src/start/types";
 import type { DispatchAgentInfo, SwarmxRuntime } from "../src/types";
@@ -186,5 +191,122 @@ describe("confirmDraft", () => {
     expect(second?.mission?.mission_id).toBe(first?.mission?.mission_id ?? "");
     expect(second?.mission?.epic_id).toBe(first?.mission?.epic_id ?? "");
     expect(mission === null ? 0 : (await listCellSpecs(db, mission.id)).length).toBe(specCount);
+  });
+});
+
+describe("guardMissionStart helpers", () => {
+  function mockNative(cancel: (actor: unknown, args: unknown) => Promise<void>) {
+    return {
+      commands: { cancel },
+    } as unknown as NonNullable<SwarmxRuntime["workUnit"]>;
+  }
+
+  async function insertLiveMission(sessionId: string, state = "OPEN"): Promise<{ id: string; missionId: string }> {
+    const id = `pk-${sessionId}`;
+    const missionId = `swarmx-live-${sessionId}`;
+    await db.query(
+      `INSERT INTO swarmx_missions (id, project, session_id, mission_id, state, fence, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 1, 0, 0)`,
+      [id, PROJECT, sessionId, missionId, state],
+    );
+    return { id, missionId };
+  }
+
+  test("cancelEmptyMission returns true and forwards the coordinator cancellation", async () => {
+    const calls: unknown[][] = [];
+    const native = mockNative(async (actor, args) => {
+      calls.push([actor, args]);
+    });
+
+    const cancelled = await cancelEmptyMission(native, "session-cancel-ok", "pk-cancel-ok");
+
+    expect(cancelled).toBe(true);
+    expect(calls).toEqual([
+      [
+        { kind: "coordinator", sessionId: "session-cancel-ok" },
+        { missionPk: "pk-cancel-ok", reason: "empty budget shell superseded by swarm_start_mission" },
+      ],
+    ]);
+  });
+
+  test("cancelEmptyMission returns false when the cancellation throws", async () => {
+    const native = mockNative(async () => {
+      throw new Error("concurrent close won");
+    });
+
+    expect(await cancelEmptyMission(native, "session-cancel-throw", "pk-cancel-throw")).toBe(false);
+  });
+
+  test("missionHasWork is false with zero work and true once a unit exists", async () => {
+    const missionPk = "pk-has-work-check";
+    expect(await missionHasWork(db, missionPk)).toBe(false);
+
+    await db.query(
+      `INSERT INTO swarmx_work_units (id, project, mission_pk, call_id, idem_key, attempt_no, state, fence, created_at, updated_at)
+       VALUES ('unit-has-work', ?, ?, 'call-has-work', 'idem-has-work', 1, 'PUBLISHING', 1, 0, 0)`,
+      [PROJECT, missionPk],
+    );
+
+    expect(await missionHasWork(db, missionPk)).toBe(true);
+  });
+
+  test("guardMissionStart re-queries after cancelling an empty mission and allows the start", async () => {
+    const sessionId = `guard-cancel-${sessionCounter + 1}`;
+    sessionCounter += 1;
+    const live = await insertLiveMission(sessionId);
+    const calls: unknown[][] = [];
+    const native = mockNative(async (actor, args) => {
+      calls.push([actor, args]);
+      await db.query("UPDATE swarmx_missions SET state = 'CANCELLED' WHERE id = ?", [live.id]);
+    });
+
+    await guardMissionStart({
+      runtime: { ...runtime(), workUnit: native },
+      db,
+      project: PROJECT,
+      sessionId,
+      incomingMissionId: "swarmx-incoming",
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.[1]).toMatchObject({ missionPk: live.id });
+    const row = await db.query<{ state: string }>("SELECT state FROM swarmx_missions WHERE id = ?", [live.id]);
+    expect(row.rows[0]?.state).toBe("CANCELLED");
+  });
+
+  test("guardMissionStart blocks when the re-queried mission is still live", async () => {
+    const sessionId = `guard-still-live-${sessionCounter + 1}`;
+    sessionCounter += 1;
+    const live = await insertLiveMission(sessionId);
+    const native = mockNative(async () => {
+      // Cancellation is a no-op so the re-query still observes the live row.
+    });
+
+    await expect(
+      guardMissionStart({
+        runtime: { ...runtime(), workUnit: native },
+        db,
+        project: PROJECT,
+        sessionId,
+        incomingMissionId: "swarmx-incoming",
+      }),
+    ).rejects.toThrow(`the session already has an OPEN mission (${live.missionId})`);
+  });
+
+  test("guardMissionStart blocks every live mission when the native runtime is absent", async () => {
+    const sessionId = `guard-no-native-${sessionCounter + 1}`;
+    sessionCounter += 1;
+    const live = await insertLiveMission(sessionId);
+    const { workUnit: _omitted, ...runtimeWithoutNative } = runtime();
+
+    await expect(
+      guardMissionStart({
+        runtime: runtimeWithoutNative,
+        db,
+        project: PROJECT,
+        sessionId,
+        incomingMissionId: "swarmx-incoming",
+      }),
+    ).rejects.toThrow(`the session already has an OPEN mission (${live.missionId})`);
   });
 });

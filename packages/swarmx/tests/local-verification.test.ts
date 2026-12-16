@@ -5,7 +5,7 @@
  * marker write in the would-be test so a marker file appearing proves the test
  * was executed outside the project — which must never happen.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -237,5 +237,75 @@ describe("runLocalVerification manifest validation", () => {
     expect(result.summary).toBe("No local verification checks were executed");
     expect(result.steps.find((step) => step.name === "manifest")).toBeUndefined();
     expect(result.steps.every((step) => step.skipped === true)).toBe(true);
+  });
+});
+
+describe("runLocalVerification typecheck step", () => {
+  /** Stub Bun.spawnSync so typecheck runs without spawning a real tsc. */
+  function withSpawnResult(
+    exitCode: number,
+    stderr: string,
+    run: () => void,
+  ): void {
+    const spy = spyOn(Bun, "spawnSync").mockImplementation((() => ({
+      exitCode,
+      stdout: Buffer.from(""),
+      stderr: Buffer.from(stderr),
+    })) as unknown as typeof Bun.spawnSync);
+    try {
+      run();
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  test("skips typecheck when the project has no tsconfig.json", () => {
+    const root = tempRoot("swarmx-verify-no-tsconfig-");
+    writeFileSync(join(root, "notes.txt"), "plain text");
+
+    const result = runLocalVerification(root, ["notes.txt"]);
+
+    const typecheck = result.steps.find((step) => step.name === "typecheck");
+    expect(typecheck?.passed).toBe(true);
+    expect(typecheck?.skipped).toBe(true);
+    expect(typecheck?.skipReason).toBe("No tsconfig.json");
+    expect(typecheck?.exitCode).toBeUndefined();
+  });
+
+  test("captures exitCode and stderr error when typecheck fails", () => {
+    const root = tempRoot("swarmx-verify-tsc-fail-");
+    writeFileSync(join(root, "tsconfig.json"), "{}\n");
+    writeFileSync(join(root, "notes.txt"), "plain text");
+
+    withSpawnResult(2, "src/a.ts(1,1): error TS2322", () => {
+      const result = runLocalVerification(root, ["notes.txt"]);
+
+      expect(result.passed).toBe(false);
+      expect(result.summary).toBe("Local verification failed");
+      const typecheck = result.steps.find((step) => step.name === "typecheck");
+      expect(typecheck?.command).toBe("bunx tsc --noEmit");
+      expect(typecheck?.passed).toBe(false);
+      expect(typecheck?.exitCode).toBe(2);
+      expect(typecheck?.error).toContain("error TS2322");
+      expect(typecheck?.skipped).toBeUndefined();
+    });
+  });
+
+  test("marks typecheck passed with exitCode 0 when tsc succeeds", () => {
+    const root = tempRoot("swarmx-verify-tsc-ok-");
+    writeFileSync(join(root, "tsconfig.json"), "{}\n");
+    writeFileSync(join(root, "notes.txt"), "plain text");
+
+    withSpawnResult(0, "", () => {
+      const result = runLocalVerification(root, ["notes.txt"]);
+
+      expect(result.passed).toBe(true);
+      const typecheck = result.steps.find((step) => step.name === "typecheck");
+      expect(typecheck?.command).toBe("bunx tsc --noEmit");
+      expect(typecheck?.passed).toBe(true);
+      expect(typecheck?.exitCode).toBe(0);
+      expect(typecheck?.output).toBeUndefined();
+      expect(typecheck?.error).toBeUndefined();
+    });
   });
 });

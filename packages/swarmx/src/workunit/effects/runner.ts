@@ -22,6 +22,14 @@ const SWARM_REVIEW_FEEDBACK_TOOL = "swarm_review_feedback";
 const HIVE_CREATE_TOOL = "hive_create";
 const HIVE_START_TOOL = "hive_start";
 
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function rejectionMessage(value: Record<string, unknown>): string {
+  return nonEmptyString(value.error) ?? nonEmptyString(value.message) ?? "backend completion rejected";
+}
+
 /** Recognises a definite rejection returned by the backend completion tool. */
 function backendCompletionRejection(result: unknown): { message: string } | undefined {
   let value: unknown = result;
@@ -33,13 +41,7 @@ function backendCompletionRejection(result: unknown): { message: string } | unde
     }
   }
   if (!isRecord(value) || value.success !== false) return undefined;
-  const message =
-    typeof value.error === "string" && value.error.length > 0
-      ? value.error
-      : typeof value.message === "string" && value.message.length > 0
-        ? value.message
-        : "backend completion rejected";
-  return { message };
+  return { message: rejectionMessage(value) };
 }
 
 async function runBackendComplete(

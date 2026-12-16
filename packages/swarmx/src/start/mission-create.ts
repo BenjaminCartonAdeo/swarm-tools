@@ -53,7 +53,7 @@ async function queryLiveMissions(input: MissionStartGuardInput): Promise<LiveMis
   return result.rows;
 }
 
-async function missionHasWork(db: DatabaseAdapter, missionPk: string): Promise<boolean> {
+export async function missionHasWork(db: DatabaseAdapter, missionPk: string): Promise<boolean> {
   const counts = await db.query<{ units: number; specs: number; assignments: number }>(
     `SELECT
        (SELECT COUNT(id) FROM swarmx_work_units WHERE mission_pk = ?) AS units,
@@ -68,7 +68,7 @@ async function missionHasWork(db: DatabaseAdapter, missionPk: string): Promise<b
   );
 }
 
-async function cancelEmptyMission(
+export async function cancelEmptyMission(
   native: NonNullable<SwarmxRuntime["workUnit"]>,
   sessionId: string,
   missionPk: string,
@@ -85,6 +85,42 @@ async function cancelEmptyMission(
   }
 }
 
+interface LiveMissionScan {
+  readonly blocking: LiveMissionRow | undefined;
+  readonly cancelled: boolean;
+}
+
+async function scanLiveMissions(
+  db: DatabaseAdapter,
+  native: NonNullable<SwarmxRuntime["workUnit"]> | undefined,
+  sessionId: string,
+  live: readonly LiveMissionRow[],
+): Promise<LiveMissionScan> {
+  let blocking: LiveMissionRow | undefined;
+  let cancelled = false;
+  for (const row of live) {
+    const hasWork = native === undefined ? true : await missionHasWork(db, row.id);
+    if (hasWork) {
+      blocking ??= row;
+      continue;
+    }
+    if (native !== undefined && (await cancelEmptyMission(native, sessionId, row.id))) cancelled = true;
+  }
+  return { blocking, cancelled };
+}
+
+function liveMissionConflictError(blocking: LiveMissionRow): LocalToolError {
+  return new LocalToolError(
+    TOOL,
+    "conflict",
+    `the session already has an ${blocking.state} mission (${blocking.mission_id}) for a different mission; finish or abandon it with swarm_finish before starting another`,
+    [
+      { tool: "swarm_mission_status", why: "Inspect the live mission before replacing it." },
+      { tool: "swarm_finish", args: { abandon: true }, why: "Abandon the live mission, then start the new one." },
+    ],
+  );
+}
+
 /**
  * Guards a mission start against other live missions for the same session.
  *
@@ -98,31 +134,12 @@ async function cancelEmptyMission(
 export async function guardMissionStart(input: MissionStartGuardInput): Promise<void> {
   const { runtime, db, sessionId } = input;
   const live = await queryLiveMissions(input);
-  const native = runtime.workUnit;
-  let blocking: LiveMissionRow | undefined;
-  let cancelled = false;
-
-  for (const row of live) {
-    const hasWork = native === undefined ? true : await missionHasWork(db, row.id);
-    if (!hasWork && native !== undefined) {
-      if (await cancelEmptyMission(native, sessionId, row.id)) cancelled = true;
-    }
-    if (hasWork) blocking ??= row;
-  }
-
-  if (cancelled) {
-    blocking = (await queryLiveMissions(input))[0] ?? blocking;
-  }
+  const scan = await scanLiveMissions(db, runtime.workUnit, sessionId, live);
+  const blocking = scan.cancelled
+    ? ((await queryLiveMissions(input))[0] ?? scan.blocking)
+    : scan.blocking;
   if (blocking === undefined) return;
-  throw new LocalToolError(
-    TOOL,
-    "conflict",
-    `the session already has an ${blocking.state} mission (${blocking.mission_id}) for a different mission; finish or abandon it with swarm_finish before starting another`,
-    [
-      { tool: "swarm_mission_status", why: "Inspect the live mission before replacing it." },
-      { tool: "swarm_finish", args: { abandon: true }, why: "Abandon the live mission, then start the new one." },
-    ],
-  );
+  throw liveMissionConflictError(blocking);
 }
 
 
