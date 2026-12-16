@@ -255,6 +255,39 @@ function enforcePromptIntegrity(input: unknown, marker: CellMarker, spec: CellSp
   );
 }
 
+function followUpSessionIDOf(inputRecord: Record<string, unknown> | null): string | undefined {
+  const value = inputRecord?.sessionID;
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function assertFollowUpBound(sessionID: string, units: readonly UnitRow[], marker: CellMarker): void {
+  const bound = units.find(
+    (unit) =>
+      unit.worker_session === sessionID &&
+      unit.cell_id === marker.cellID &&
+      FOLLOWUP_LIVE_STATES.has(unit.state),
+  );
+  if (bound !== undefined) return;
+  throw new DispatchGateError(
+    "followup_session_mismatch",
+    marker.cellID,
+    `session ${sessionID} is not bound to a live worker of this cell; dispatch a new worker or check swarm_status`,
+  );
+}
+
+function iterationCharged(
+  inputRecord: Record<string, unknown> | null,
+  prompt: string,
+  followUp: boolean,
+): boolean {
+  if (followUp) return false;
+  return !(
+    inputRecord?.purpose === "followup" ||
+    inputRecord?.read_only === true ||
+    FOLLOWUP_MARKER_PATTERN.test(prompt)
+  );
+}
+
 /** Aggregates what the predicates need. Performs refusal-free reads only. */
 export async function loadGateContext(
   legacyStore: LegacyMissionStateStore,
@@ -292,31 +325,10 @@ export async function loadGateContext(
   const priorCall = units.find((unit) => unit.call_id === event.id);
   const inputRecord = asRecord(event.input);
   const prompt = typeof inputRecord?.prompt === "string" ? inputRecord.prompt : "";
-  const followUpSessionID =
-    typeof inputRecord?.sessionID === "string" && inputRecord.sessionID.trim().length > 0
-      ? inputRecord.sessionID.trim()
-      : undefined;
+  const followUpSessionID = followUpSessionIDOf(inputRecord);
   const followUp = followUpSessionID !== undefined;
-  if (followUp) {
-    const boundUnit = units.find(
-      (unit) =>
-        unit.worker_session === followUpSessionID &&
-        unit.cell_id === marker.cellID &&
-        FOLLOWUP_LIVE_STATES.has(unit.state),
-    );
-    if (boundUnit === undefined) {
-      throw new DispatchGateError(
-        "followup_session_mismatch",
-        marker.cellID,
-        `session ${followUpSessionID} is not bound to a live worker of this cell; dispatch a new worker or check swarm_status`,
-      );
-    }
-  }
-  const countIteration = !followUp && !(
-    inputRecord?.purpose === "followup" ||
-    inputRecord?.read_only === true ||
-    FOLLOWUP_MARKER_PATTERN.test(prompt)
-  );
+  if (followUpSessionID !== undefined) assertFollowUpBound(followUpSessionID, units, marker);
+  const countIteration = iterationCharged(inputRecord, prompt, followUp);
   const dispatchToken = priorCall?.dispatch_token ?? marker.dispatchToken ?? randomUUID();
   const attemptNo = priorCall?.attempt_no ?? (
     Math.max(0, ...units.filter((unit) => unit.cell_id === marker.cellID).map((unit) => unit.attempt_no)) + 1

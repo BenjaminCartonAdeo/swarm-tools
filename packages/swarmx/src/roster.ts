@@ -33,6 +33,20 @@ export interface RosterAgent {
 /** Tools a swarmx worker must be allowed to call to complete the protocol. */
 export const REQUIRED_WORKER_TOOLS = ["swarm_complete", "swarmmail_init", "swarm_progress"] as const;
 
+/** Last matching ordered permission rule effect for a tool, if any. */
+function lastPermissionEffect(
+  permissions: readonly AgentPermissionRule[],
+  tool: string,
+): AgentPermissionRule["effect"] | undefined {
+  let effect: AgentPermissionRule["effect"] | undefined;
+  for (const rule of permissions) {
+    const actionMatches = rule.action === "*" || rule.action === tool;
+    const resourceMatches = rule.resource === "*" || rule.resource === tool;
+    if (actionMatches && resourceMatches) effect = rule.effect;
+  }
+  return effect;
+}
+
 /**
  * Lists the required worker tools denied by the agent's ordered permissions.
  *
@@ -46,15 +60,7 @@ export function agentMissingWorkerTools(
 ): string[] {
   const permissions = agent.permissions;
   if (permissions === undefined || permissions.length === 0) return [];
-  return tools.filter((tool) => {
-    let effect: AgentPermissionRule["effect"] | undefined;
-    for (const rule of permissions) {
-      const actionMatches = rule.action === "*" || rule.action === tool;
-      const resourceMatches = rule.resource === "*" || rule.resource === tool;
-      if (actionMatches && resourceMatches) effect = rule.effect;
-    }
-    return effect === "deny";
-  });
+  return tools.filter((tool) => lastPermissionEffect(permissions, tool) === "deny");
 }
 
 /** Minimal cell shape accepted by the resolver. */
