@@ -20,8 +20,10 @@ fichier manquant), `warnings` et `next_actions`. Le mode se déduit du travail a
 
 Corrige le brouillon puis rejoue `swarm_start_mission` sans `confirm`. Budget insuffisant :
 augmente `--max-spawns` ou pose `--accept-risk`. Décision d'agent manquante : tranche avec
-`--auto` n'arbitre pas, le brouillon reste `needs_decisions`. Confirme ensuite avec le hash
-courant ; un hash périmé se redemande.
+`--auto` n'arbitre pas, le brouillon reste `needs_decisions`. `needs_confirmation` et
+`needs_decisions` affichent le tableau des cellules (sous-agent, dépendances, fichiers) et
+les vagues : présente-le tel quel puis attends un accord explicite (`go` / `ok`) avant de
+confirmer avec le hash courant ; un hash périmé se redemande.
 
 ## Verify
 

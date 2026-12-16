@@ -159,6 +159,7 @@ describe("confirmDraft", () => {
     expect(result?.status).toBe("needs_decisions");
     expect(result?.hash).toBe(stored.hash ?? "");
     expect(result?.cells?.[0]?.agent).toBeNull();
+    expect(result?.summary).toContain("| 1 | zebra — Zebra wrangling | à décider | research | – | – |");
     expect(result?.next_actions[0]?.args?.["confirm"]).toBe(stored.hash ?? "");
   });
 
@@ -166,10 +167,14 @@ describe("confirmDraft", () => {
     const session = nextSession();
     const stored = await draft(session);
     expect(stored.status).toBe("needs_confirmation");
+    expect(stored.summary).toContain("| # | Cellule | Sous-agent | Type | Dépend de | Fichiers |");
+    expect(stored.summary).toContain("| 1 | api — Build the API | worker-api | work | – | src/api.ts |");
+    expect(stored.summary).toContain("Vagues : V1 = api");
 
     const result = await confirmDraft(deps(session), { confirm: stored.hash });
 
     expect(result?.status).toBe("created");
+    expect(result?.summary).toContain("| 1 | api — Build the API | worker-api | work | – | src/api.ts |");
     expect(result?.mission?.mission_id).toBe(`swarmx-${stored.hash}`);
     expect(await loadDraft(db, PROJECT, session)).toBeNull();
     const mission = await getMission(db, PROJECT, session);

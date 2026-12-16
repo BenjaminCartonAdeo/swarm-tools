@@ -13,6 +13,7 @@ import { cellMarker } from "./prompt.js";
 import type { PreflightCheck } from "./preflight.js";
 import type { BudgetPlan } from "./rules.js";
 import type { CellKind, CellSpec, Violation } from "./types.js";
+import { renderCellTable } from "./mission-cells.js";
 import type { ProjectPath } from "../project-path.js";
 import { agentMissingWorkerTools, resolveAgent, type RosterAgent } from "../roster.js";
 import type { DispatchAgentInfo, SwarmxRuntime } from "../types.js";
@@ -162,6 +163,9 @@ export interface StartMissionCell {
   cell_id?: string;
   agent: string | null;
   kind: CellKind;
+  title?: string;
+  depends_on?: readonly string[];
+  files?: readonly string[];
 }
 
 export interface StartMissionOutput {
@@ -300,14 +304,24 @@ export function createdOutput(
   referenceMode: boolean,
   warnings: readonly string[],
 ): StartMissionOutput {
+  const cellView: StartMissionCell[] = cells.map(({ cell, cellId, agent }) => ({
+    key: cell.key,
+    cell_id: cellId,
+    agent,
+    kind: cell.kind,
+    title: cell.title,
+    depends_on: cell.depends_on,
+    files: cell.files,
+  }));
+  const ready = cells.filter(({ cell }) => cell.depends_on.length === 0).length;
   return {
     status: "created",
     hash,
     violations: [],
     warnings: [...warnings],
-    cells: cells.map(({ cell, cellId, agent }) => ({ key: cell.key, cell_id: cellId, agent, kind: cell.kind })),
+    cells: cellView,
     mission: { mission_id: missionId, epic_id: epicId },
-    summary: `Created mission ${missionId} (${cells.length} cells); ${cells.filter(({ cell }) => cell.depends_on.length === 0).length} ready to dispatch.`,
+    summary: `Created mission ${missionId} (${cells.length} cells); ${ready} ready to dispatch.\n\n${renderCellTable(cellView)}\n\nMission ${missionId} / epic ${epicId}`,
     next_actions: [],
   };
 }

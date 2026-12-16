@@ -32,7 +32,13 @@ import {
   type StartMissionInput,
   type StartMissionOutput,
 } from "./mission-create.js";
-import { invalid, normalizeCells } from "./mission-cells.js";
+import {
+  cellTableRows,
+  invalid,
+  normalizeCells,
+  renderCellTable,
+  renderCellWaves,
+} from "./mission-cells.js";
 import { importPlan } from "./plan-import.js";
 import type { PreflightCheck, PreflightPorts } from "./preflight.js";
 import { runPreflight } from "./preflight.js";
@@ -266,7 +272,7 @@ async function finalizeDraft(
   };
   const hash = missionDraftHash(draft);
   const createdAt = deps.now();
-  const cellView = cells.map((cell) => ({ key: cell.key, agent: assessed.agents[cell.key] ?? null, kind: cell.kind }));
+  const cellView = cellTableRows(cells, assessed.agents);
 
   if (assessed.unresolved.length > 0) {
     await saveDraft(deps.db, { project: deps.project, sessionId: deps.sessionId, hash, draft, createdAt });
@@ -278,7 +284,15 @@ async function finalizeDraft(
       budget: assessed.budget,
       preflight: assessed.preflight,
       cells: cellView,
-      summary: `cannot resolve an agent for ${assessed.unresolved.join(", ")}; decide each before confirming ${hash}.`,
+      summary: [
+        `cannot resolve an agent for ${assessed.unresolved.join(", ")}; decide each before confirming ${hash}.`,
+        "",
+        renderCellTable(cellView),
+        "",
+        renderCellWaves(cellView),
+        "",
+        "STOP : réponds go/ok après avoir vérifié le tableau, ou précise les décisions.",
+      ].join("\n"),
       next_actions: [
         {
           tool: TOOL,
@@ -365,7 +379,16 @@ export async function persistDraft(
     budget: outcome.budget,
     preflight: outcome.preflight,
     cells: outcome.cells,
-    summary: `Draft ${outcome.hash} is valid (${draft.cells.length} cells, mode ${draft.mode}); confirm it to create the mission.`,
+    summary: [
+      `Draft ${outcome.hash} is valid (${draft.cells.length} cells, mode ${draft.mode}); confirm it to create the mission.`,
+      "",
+      renderCellTable(outcome.cells),
+      "",
+      renderCellWaves(outcome.cells),
+      "",
+      "STOP : réponds go/ok pour confirmer, ou précise les changements.",
+      `Confirm with swarm_start_mission({ confirm: "${outcome.hash}" })`,
+    ].join("\n"),
     next_actions: [
       {
         tool: TOOL,

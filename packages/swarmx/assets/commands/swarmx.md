@@ -35,8 +35,11 @@ Le budget se compte en **spawns**, jamais en dollars.
    les cellules toi-même (`kind` : `work`, `research`, `audit` ou `publish` ; `files`
    réel, `[]` autorisé hors `work`). Les outils de connaissance (`hivemind_find`,
    `skills_list`) se lisent avant, hors budget d'appels.
-2. **Confirmation unique** (sauf `--auto`) : annonce le plan et les agents résolus, puis
-   `swarm_start_mission({..., confirm: <hash>})`.
+2. **Confirmation unique** (sauf `--auto`) : la réponse contient un tableau Markdown
+   (cellule, sous-agent, type, dépendances, fichiers) et les vagues. Présente-le tel
+   quel et **attends un accord explicite de l'utilisateur** (`go` / `ok`) avant
+   `swarm_start_mission({..., confirm: <hash>})`. `--auto` crée directement mais le
+   résultat `created` inclut le même tableau.
 3. **Dispatch** : appelle `subagent` avec **exactement** les arguments d'une action
    `next_actions` de cellule prête (`agent`, `description`, `prompt`). Ni plus, ni moins.
 4. **Après chaque retour** : `swarm_review` sur la cellule, puis `swarm_mission_status`
