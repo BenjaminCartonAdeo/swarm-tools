@@ -1,4 +1,10 @@
-import { listRoster, resolveAgent, SWARM_WORKER_AGENT_ID, type RosterAgent } from "../roster";
+import {
+  agentMissingWorkerTools,
+  listRoster,
+  resolveAgent,
+  SWARM_WORKER_AGENT_ID,
+  type RosterAgent,
+} from "../roster";
 import {
   LocalToolError,
   type SwarmxRuntime,
@@ -176,6 +182,14 @@ export async function runSetAgent(
       "swarm_set_agent",
       "agent_not_dispatchable",
       `agent "${entry.id}" is ${entry.hidden ? "hidden" : "primary"} and cannot receive subtasks`,
+    );
+  }
+  const missingTools = agentMissingWorkerTools(entry);
+  if (missingTools.length > 0) {
+    throw new LocalToolError(
+      "swarm_set_agent",
+      "agent_not_dispatchable",
+      `agent "${entry.id}" cannot call required swarm worker tools: ${missingTools.join(", ")}`,
     );
   }
   await assignWorkUnitCell("swarm_set_agent", runtime, context, beadID, entry.id);

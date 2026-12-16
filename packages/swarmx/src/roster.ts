@@ -18,7 +18,7 @@
  * duplicated one is normalized.
  */
 
-import type { RetryRootCause } from "./types";
+import type { AgentPermissionRule, RetryRootCause } from "./types";
 
 /** Agent fields used for resolution (subset of `Agent.Info`). */
 export interface RosterAgent {
@@ -27,6 +27,34 @@ export interface RosterAgent {
   readonly description?: string;
   readonly mode: "subagent" | "primary" | "all";
   readonly hidden: boolean;
+  readonly permissions?: readonly AgentPermissionRule[];
+}
+
+/** Tools a swarmx worker must be allowed to call to complete the protocol. */
+export const REQUIRED_WORKER_TOOLS = ["swarm_complete", "swarmmail_init", "swarm_progress"] as const;
+
+/**
+ * Lists the required worker tools denied by the agent's ordered permissions.
+ *
+ * OpenCode evaluates rules in order and the last matching rule wins (action
+ * and resource both match exact values or `*`). An absent or empty permission
+ * list keeps the permissive default; an unmatched tool is allowed.
+ */
+export function agentMissingWorkerTools(
+  agent: Pick<RosterAgent, "permissions">,
+  tools: readonly string[] = REQUIRED_WORKER_TOOLS,
+): string[] {
+  const permissions = agent.permissions;
+  if (permissions === undefined || permissions.length === 0) return [];
+  return tools.filter((tool) => {
+    let effect: AgentPermissionRule["effect"] | undefined;
+    for (const rule of permissions) {
+      const actionMatches = rule.action === "*" || rule.action === tool;
+      const resourceMatches = rule.resource === "*" || rule.resource === tool;
+      if (actionMatches && resourceMatches) effect = rule.effect;
+    }
+    return effect === "deny";
+  });
 }
 
 /** Minimal cell shape accepted by the resolver. */

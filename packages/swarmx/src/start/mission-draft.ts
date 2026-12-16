@@ -26,6 +26,7 @@ import {
   createFromDraft,
   loadRoster,
   resolveAgents,
+  workerPermissionViolations,
   type MissionToolDeps,
   type StartMissionCell,
   type StartMissionInput,
@@ -178,6 +179,7 @@ async function assessDraft(
   const mode = deriveMode(input.mode, cells, violations);
   const roster = await loadRoster(deps.runtime);
   const { agents, unresolved } = resolveAgents(cells, roster, undefined);
+  violations.push(...workerPermissionViolations(agents, roster));
   const acceptRisk = parsed.flags.auto ? parsed.flags.acceptRisk : input.accept_risk === true || parsed.flags.acceptRisk;
   const { plan: budget, violations: budgetViolations } = planBudget({
     cells,

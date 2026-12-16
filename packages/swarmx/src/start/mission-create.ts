@@ -14,7 +14,7 @@ import type { PreflightCheck } from "./preflight.js";
 import type { BudgetPlan } from "./rules.js";
 import type { CellKind, CellSpec, Violation } from "./types.js";
 import type { ProjectPath } from "../project-path.js";
-import { resolveAgent, type RosterAgent } from "../roster.js";
+import { agentMissingWorkerTools, resolveAgent, type RosterAgent } from "../roster.js";
 import type { DispatchAgentInfo, SwarmxRuntime } from "../types.js";
 import { deleteDraft } from "../workunit/drafts.js";
 import { MissionConflictError } from "../workunit/mission.js";
@@ -205,7 +205,38 @@ export async function loadRoster(runtime: SwarmxRuntime): Promise<readonly Roste
     ...(agent.description === undefined ? {} : { description: agent.description }),
     mode: agent.mode,
     hidden: agent.hidden,
+    ...(agent.permissions === undefined ? {} : { permissions: agent.permissions }),
   }));
+}
+
+/**
+ * Returns one blocking violation per cell whose resolved agent cannot call the
+ * swarm worker tools. The agent lookup tolerates canonical ids and names so a
+ * decision written with either form is still checked.
+ */
+export function workerPermissionViolations(
+  agents: Readonly<Record<string, string>>,
+  roster: readonly RosterAgent[],
+): Violation[] {
+  const violations: Violation[] = [];
+  for (const [cellKey, agentID] of Object.entries(agents)) {
+    const entry = roster.find(
+      (candidate) =>
+        candidate.id === agentID ||
+        candidate.name === agentID ||
+        candidate.id.endsWith(`/${agentID}`) ||
+        candidate.name === agentID.split("/").pop(),
+    );
+    if (entry === undefined) continue;
+    const missing = agentMissingWorkerTools(entry);
+    if (missing.length === 0) continue;
+    violations.push({
+      code: "agent_swarm_tools_denied",
+      cells: [cellKey],
+      message: `agent "${entry.id}" cannot call the required swarm worker tools (${missing.join(", ")}); allow them in the agent permissions or choose another agent`,
+    });
+  }
+  return violations;
 }
 
 export function resolveAgents(

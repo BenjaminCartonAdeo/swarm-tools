@@ -16,6 +16,7 @@ import {
   guardMissionStart,
   loadRoster,
   resolveAgents,
+  workerPermissionViolations,
   type MissionToolDeps,
   type StartMissionInput,
   type StartMissionOutput,
@@ -89,6 +90,18 @@ export async function confirmDraft(deps: MissionToolDeps, input: StartMissionInp
           why: "Confirm with decisions: { <cell>: { agent, reason } } for each unresolved cell.",
         },
       ],
+    };
+  }
+  const permissionViolations = workerPermissionViolations(agents, roster);
+  if (permissionViolations.length > 0) {
+    return {
+      ...emptyOutput(
+        "invalid",
+        "invalid: a resolved worker agent cannot call the required swarm tools",
+      ),
+      hash: row.hash,
+      violations: permissionViolations,
+      cells: draft.cells.map((cell) => ({ key: cell.key, agent: agents[cell.key] ?? null, kind: cell.kind })),
     };
   }
   const incomingMissionId = `swarmx-${missionDraftHash(draft)}`;
