@@ -44,6 +44,25 @@ async function loadRosterEntries(
   }
 }
 
+/**
+ * Refreshes `runtime.projectPath` from the session's current location.
+ *
+ * A session can be moved to another worktree after plugin setup; resolving the
+ * active directory per call keeps project validation and CLI cwd aligned with
+ * the session instead of the checkout captured at setup. Absent resolver or
+ * unresolved session leaves the previous value untouched.
+ */
+export async function syncRuntimeProjectPath(
+  runtime: SwarmxRuntime,
+  sessionID?: string,
+): Promise<void> {
+  if (runtime.resolveProjectPath === undefined) return;
+  const resolved = await runtime.resolveProjectPath(sessionID);
+  if (typeof resolved === "string" && resolved.trim().length > 0) {
+    runtime.projectPath = resolved;
+  }
+}
+
 function resolveProjectID(runtime: SwarmxRuntime): string | undefined {
   const projectID = runtime.projectID;
   return typeof projectID === "string" && projectID.length > 0 ? projectID : undefined;
