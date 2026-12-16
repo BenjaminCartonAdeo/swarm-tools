@@ -34,6 +34,7 @@ export const DISPATCH_TOOL_NAME = "subagent";
 const CELL_MARKER_PATTERN = /<!-- swarmx:cell=([^\s;<>]+); epic=([^\s;<>]+) -->/g;
 const DISPATCH_TOKEN_PATTERN = /<!-- swarmx:dispatch=([a-f0-9-]+) -->/gi;
 const FOLLOWUP_MARKER_PATTERN = /<!--\s*swarmx:followup(?:=read-only)?\s*-->/i;
+const FOLLOWUP_LIVE_STATES = new Set(["RESERVED", "BOUND", "IN_REVIEW", "CHANGES_REQUESTED"]);
 
 /** Detects an attempted marker so malformed markers are not reported as absent. */
 const MARKER_NEAR_MISS = /<!--\s*swarmx/i;
@@ -66,6 +67,7 @@ export interface GateContext {
   readonly countIteration: boolean;
   readonly attemptNo: number;
   readonly budgetCharge: number;
+  readonly followUp: boolean;
 }
 
 function promptCandidates(input: unknown): string[] {
@@ -290,7 +292,27 @@ export async function loadGateContext(
   const priorCall = units.find((unit) => unit.call_id === event.id);
   const inputRecord = asRecord(event.input);
   const prompt = typeof inputRecord?.prompt === "string" ? inputRecord.prompt : "";
-  const countIteration = !(
+  const followUpSessionID =
+    typeof inputRecord?.sessionID === "string" && inputRecord.sessionID.trim().length > 0
+      ? inputRecord.sessionID.trim()
+      : undefined;
+  const followUp = followUpSessionID !== undefined;
+  if (followUp) {
+    const boundUnit = units.find(
+      (unit) =>
+        unit.worker_session === followUpSessionID &&
+        unit.cell_id === marker.cellID &&
+        FOLLOWUP_LIVE_STATES.has(unit.state),
+    );
+    if (boundUnit === undefined) {
+      throw new DispatchGateError(
+        "followup_session_mismatch",
+        marker.cellID,
+        `session ${followUpSessionID} is not bound to a live worker of this cell; dispatch a new worker or check swarm_status`,
+      );
+    }
+  }
+  const countIteration = !followUp && !(
     inputRecord?.purpose === "followup" ||
     inputRecord?.read_only === true ||
     FOLLOWUP_MARKER_PATTERN.test(prompt)
@@ -317,6 +339,7 @@ export async function loadGateContext(
     countIteration,
     attemptNo,
     budgetCharge,
+    followUp,
   };
 }
 
@@ -386,6 +409,7 @@ async function assertAssignment(context: GateContext, nativeMission: NativeMissi
 
 async function assertPromptIntegrity(context: GateContext): Promise<void> {
   const { event, marker, specRow } = context;
+  if (context.followUp) return;
   if (specRow !== null) {
     enforcePromptIntegrity(event.input, marker, specRow);
     return;
@@ -443,6 +467,7 @@ async function assertDependenciesDone(context: GateContext, missionPk: string): 
 
 function assertToken(context: GateContext): void {
   const { marker, priorCall } = context;
+  if (context.followUp) return;
   if (marker.dispatchToken !== undefined && priorCall === undefined) {
     throw new DispatchGateError("dispatch_token_reused", marker.cellID, "a dispatch capability cannot be supplied in a new tool call");
   }
@@ -452,6 +477,7 @@ async function reserveOrReplay(
   context: GateContext & { agent: DispatchAgentInfo },
   missionID: string,
 ): Promise<void> {
+  if (context.followUp) return;
   const {
     workUnit, event, dispatchToken, projectID, marker,
     units, priorCall, attemptNo, budgetCharge, agent,

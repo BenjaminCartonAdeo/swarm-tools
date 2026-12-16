@@ -63,6 +63,11 @@ const STATE_ACTIONS: Record<WorkUnitState, (unit: UnitView) => NextAction[]> = {
   ],
   BOUND: (unit) => [
     {
+      tool: "swarm_subtask_prompt",
+      ...(unit.cell_id === null ? {} : { args: { bead_id: unit.cell_id } }),
+      why: "Read the frozen cell prompt before following up with the bound worker.",
+    },
+    {
       tool: "swarm_mission_status",
       why: `Unit ${unit.id} is bound to a worker; watch for its submission.`,
     },

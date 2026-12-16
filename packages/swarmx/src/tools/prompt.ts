@@ -14,12 +14,49 @@ import {
 } from "../types";
 import { optionalStringInput, requireStringArrayInput, requireStringInput } from "./errors";
 import { resolveSessionID } from "./runtime";
+import { loadCellSpec } from "../workunit/specs";
 
 export async function runSubtaskPrompt(
   runtime: SwarmxRuntime,
   input: Record<string, unknown>,
   context: ToolExecuteContextLike,
 ): Promise<ToolExecuteResult> {
+  const readOnlyBeadID = optionalStringInput("swarm_subtask_prompt", input, "bead_id");
+  const readOnlyEpicID = optionalStringInput("swarm_subtask_prompt", input, "epic_id");
+  const renderFieldsPresent =
+    input.agent_name !== undefined ||
+    input.subtask_title !== undefined ||
+    input.subtask_description !== undefined ||
+    input.files !== undefined;
+  if (!renderFieldsPresent && readOnlyBeadID !== undefined && readOnlyEpicID !== undefined) {
+    const workUnit = runtime.workUnit;
+    if (workUnit === undefined) {
+      throw new LocalToolError("swarm_subtask_prompt", "runtime_unavailable", "mission storage is not wired");
+    }
+    const spec = await loadCellSpec(workUnit.db, readOnlyBeadID);
+    if (spec === null) {
+      throw new LocalToolError(
+        "swarm_subtask_prompt",
+        "not_found",
+        `no frozen prompt is stored for cell ${readOnlyBeadID}`,
+      );
+    }
+    const assigned = await workUnit.db.query<{ agent: string }>(
+      `SELECT agent FROM swarmx_legacy_assignments
+       WHERE cell_id = ? AND mission_pk = ? AND state = 'assigned' LIMIT 1`,
+      [readOnlyBeadID, spec.missionPk],
+    );
+    const agent = assigned.rows[0]?.agent ?? spec.spec.agent ?? "";
+    return {
+      output: {
+        agent,
+        bead_id: readOnlyBeadID,
+        epic_id: readOnlyEpicID,
+        prompt: spec.renderedPrompt,
+      },
+      content: spec.renderedPrompt,
+    };
+  }
   const sharedContext = optionalStringInput("swarm_subtask_prompt", input, "shared_context");
   // Fail closed: a missing or blank protocol resolves to the load-or-stop
   // instruction instead of rendering an unguarded prompt.
