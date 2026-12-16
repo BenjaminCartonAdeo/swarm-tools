@@ -268,6 +268,94 @@ async function resolveCanonicalProjectKey(
   return projectRoot;
 }
 
+const FILE_PATHSPEC_CHARACTERS = ["*", "?", "[", "]", ":", "!", "^"] as const;
+
+function isWellFormedFileEntry(entry: unknown): entry is string {
+  return typeof entry === "string" && entry.trim().length > 0 && entry === entry.trim();
+}
+
+function normalizeRepoFilePath(entry: string): string {
+  return entry.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "");
+}
+
+function isPortableRepoRelativePath(file: string, segments: readonly string[]): boolean {
+  return (
+    file.length > 0 &&
+    !file.startsWith("/") &&
+    !/^[a-z]:/i.test(file) &&
+    !/[\u0000-\u001f\u007f]/.test(file) &&
+    /^[A-Za-z0-9._/@+-]+$/.test(file) &&
+    !FILE_PATHSPEC_CHARACTERS.some((character) => file.includes(character)) &&
+    !segments.some((segment) => segment.length === 0 || segment === "." || segment === "..")
+  );
+}
+
+function isEnoentError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
+}
+
+function isAllowedMissingParent(projectRoot: string, parent: string | undefined): boolean {
+  if (parent === undefined) return false;
+  return parent === projectRoot || isWithinProject(projectRoot, parent);
+}
+
+async function resolveMissingFileEntry(
+  tool: string,
+  projectRoot: string,
+  targetPath: string,
+  segments: readonly string[],
+  error: unknown,
+): Promise<string> {
+  const directoryEntry = await lstat(targetPath).catch(() => undefined); // swarmx: intentional-swallow absence is the expected probe result
+  if (directoryEntry !== undefined || !isEnoentError(error)) {
+    throw new LocalToolError(
+      tool,
+      "invalid_input",
+      "files_touched must not resolve through symlinks or outside the active project",
+    );
+  }
+  const parent = await realpath(dirname(targetPath)).catch(() => undefined); // swarmx: intentional-swallow absence is the expected probe result
+  if (!isAllowedMissingParent(projectRoot, parent)) {
+    throw new LocalToolError(tool, "not_found", "files_touched entries must stay inside the active project");
+  }
+  return segments.join("/");
+}
+
+async function resolveFilesTouchedEntry(
+  tool: string,
+  projectRoot: string,
+  entry: unknown,
+): Promise<string> {
+  if (!isWellFormedFileEntry(entry)) {
+    throw new LocalToolError(tool, "invalid_input", "files_touched must contain repo-relative file paths");
+  }
+  const file = normalizeRepoFilePath(entry);
+  const segments = file.split("/");
+  if (!isPortableRepoRelativePath(file, segments)) {
+    throw new LocalToolError(
+      tool,
+      "invalid_input",
+      "files_touched must contain portable repo-relative file paths without pathspec syntax",
+    );
+  }
+
+  const targetPath = resolve(projectRoot, ...segments);
+  let target: string;
+  try {
+    target = await realpath(targetPath);
+  } catch (error) {
+    return resolveMissingFileEntry(tool, projectRoot, targetPath, segments, error);
+  }
+  if (!isWithinProject(projectRoot, target) || !(await stat(target)).isFile()) {
+    throw new LocalToolError(
+      tool,
+      "invalid_input",
+      "files_touched must contain only regular files inside the active project",
+    );
+  }
+  return segments.join("/");
+}
+
 async function validateProjectFiles(
   runtime: SwarmxRuntime,
   tool: string,
@@ -281,59 +369,7 @@ async function validateProjectFiles(
 
   const filesTouched: string[] = [];
   for (const entry of input.files_touched) {
-    if (typeof entry !== "string" || entry.trim().length === 0 || entry !== entry.trim()) {
-      throw new LocalToolError(tool, "invalid_input", "files_touched must contain repo-relative file paths");
-    }
-    const file = entry.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "");
-    const segments = file.split("/");
-    const pathspecCharacters = ["*", "?", "[", "]", ":", "!", "^"];
-    if (
-      file.length === 0 ||
-      file.startsWith("/") ||
-      /^[a-z]:/i.test(file) ||
-      /[\u0000-\u001f\u007f]/.test(file) ||
-      !/^[A-Za-z0-9._/@+-]+$/.test(file) ||
-      pathspecCharacters.some((character) => file.includes(character)) ||
-      segments.some((segment) => segment.length === 0 || segment === "." || segment === "..")
-    ) {
-      throw new LocalToolError(
-        tool,
-        "invalid_input",
-        "files_touched must contain portable repo-relative file paths without pathspec syntax",
-      );
-    }
-
-    const targetPath = resolve(projectRoot, ...segments);
-    let target: string;
-    try {
-      target = await realpath(targetPath);
-    } catch (error) {
-      const directoryEntry = await lstat(targetPath).catch(() => undefined); // swarmx: intentional-swallow absence is the expected probe result
-      if (
-        directoryEntry !== undefined ||
-        !(typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT")
-      ) {
-        throw new LocalToolError(
-          tool,
-          "invalid_input",
-          "files_touched must not resolve through symlinks or outside the active project",
-        );
-      }
-      const parent = await realpath(dirname(targetPath)).catch(() => undefined); // swarmx: intentional-swallow absence is the expected probe result
-      if (parent === undefined || (parent !== projectRoot && !isWithinProject(projectRoot, parent))) {
-        throw new LocalToolError(tool, "not_found", "files_touched entries must stay inside the active project");
-      }
-      filesTouched.push(segments.join("/"));
-      continue;
-    }
-    if (!isWithinProject(projectRoot, target) || !(await stat(target)).isFile()) {
-      throw new LocalToolError(
-        tool,
-        "invalid_input",
-        "files_touched must contain only regular files inside the active project",
-      );
-    }
-    filesTouched.push(segments.join("/"));
+    filesTouched.push(await resolveFilesTouchedEntry(tool, projectRoot, entry));
   }
 
   return { ...input, project_key: projectRoot, files_touched: filesTouched };
