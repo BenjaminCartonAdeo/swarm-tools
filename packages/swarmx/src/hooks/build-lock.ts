@@ -3,13 +3,6 @@
  */
 import { acquireWorkUnitLock, BUILD_LOCK_STALE_MS, buildLockName, releaseWorkUnitLock } from "../workunit/locks";
 
-type WorkUnitDb = Parameters<typeof acquireWorkUnitLock>[0];
-
-/** Minimal WorkUnit surface the build lock depends on. */
-interface WorkUnitLockSource {
-  readonly db: WorkUnitDb;
-}
-
 export interface BuildLockGuards {
   acquire(sessionID: string, callID: string, command: string): Promise<boolean>;
   release(callID: string): Promise<boolean>;
@@ -21,7 +14,7 @@ export interface BuildLockGuards {
  */
 export function createBuildLockGuards(
   projectID: string,
-  workUnit: () => WorkUnitLockSource | undefined,
+  workUnit: () => { readonly db: Parameters<typeof acquireWorkUnitLock>[0] } | undefined,
 ): BuildLockGuards {
   const fences = new Map<string, number>();
   return {

@@ -1,11 +1,25 @@
 /**
  * Swarm Verify — test gate
  */
+import { existsSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
 import type { VerificationStep } from "./types.js";
 import {
   resolveCanonicalProjectRoot,
   safeResolveWithinProject,
 } from "./paths.js";
+
+/** Nearest package owning the test file, so monorepo tests run from their package. */
+function packageDirFor(projectRoot: string, absoluteFile: string): string {
+  let current = dirname(absoluteFile);
+  while (current === projectRoot || current.startsWith(`${projectRoot}${sep}`)) {
+    if (existsSync(join(current, "package.json"))) return current;
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return projectRoot;
+}
 
 /**
  * Run test verification for specific files
@@ -96,15 +110,35 @@ export async function runTestVerification(
   }
 
   try {
-    step.command = `bun test ${existingTests.join(" ")}`;
-    const command = Bun.$`bun test ${existingTests}`;
-    const result = await command.cwd(projectRoot).quiet().nothrow();
-    step.exitCode = result.exitCode;
-    step.passed = result.exitCode === 0;
+    const byPackage = new Map<string, string[]>();
+    for (const file of new Set(existingTests)) {
+      const dir = packageDirFor(projectRoot, file);
+      const files = byPackage.get(dir) ?? [];
+      files.push(relative(dir, file).split(sep).join("/"));
+      byPackage.set(dir, files);
+    }
+    const commands: string[] = [];
+    let exitCode = 0;
+    let stderrText = "";
+    let stdoutText = "";
+    for (const [dir, files] of byPackage) {
+      const label = relative(projectRoot, dir);
+      commands.push(`bun test ${files.join(" ")}${label.length > 0 ? ` (in ${label})` : ""}`);
+      const result = await Bun.$`bun test ${files}`.cwd(dir).quiet().nothrow();
+      if (result.exitCode !== 0) {
+        exitCode = result.exitCode;
+        stderrText = result.stderr.toString().slice(0, 1000);
+        stdoutText = result.stdout.toString().slice(0, 1000);
+        break;
+      }
+    }
+    step.command = commands.join(" && ");
+    step.exitCode = exitCode;
+    step.passed = exitCode === 0;
 
     if (!step.passed) {
-      step.error = result.stderr.toString().slice(0, 1000);
-      step.output = result.stdout.toString().slice(0, 1000);
+      step.error = stderrText;
+      step.output = stdoutText;
     }
   } catch (error) {
     step.skipped = true;

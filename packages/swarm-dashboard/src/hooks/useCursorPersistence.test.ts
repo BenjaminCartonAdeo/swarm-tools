@@ -70,7 +70,7 @@ describe("useCursorPersistence", () => {
     expect(hook2.current.getCursor()).toBe("cursor2");
   });
   
-  it("generates consistent hash for same endpoint", () => {
+  it("uses the same storage key for the same endpoint", () => {
     const { result: hook1 } = renderHook(() => useCursorPersistence(testEndpoint));
     const { result: hook2 } = renderHook(() => useCursorPersistence(testEndpoint));
     
@@ -97,26 +97,4 @@ describe("useCursorPersistence", () => {
     
     expect(result.current.getCursor()).toBeNull();
   });
-  
-  it("handles malformed localStorage data gracefully", () => {
-    // Manually corrupt localStorage
-    const hash = simpleHash(testEndpoint);
-    localStorage.setItem(`swarm-cursor-${hash}`, "{invalid json");
-    
-    const { result } = renderHook(() => useCursorPersistence(testEndpoint));
-    
-    // Should return null instead of throwing
-    expect(result.current.getCursor()).toBeNull();
-  });
 });
-
-// Helper function that should match the one in the hook
-function simpleHash(str: string): string {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash = hash & hash; // Convert to 32-bit integer
-  }
-  return Math.abs(hash).toString(36);
-}

@@ -325,3 +325,69 @@ describe("budget charge", () => {
     expect(await budgetChargeFor(rig, event.id)).toBe(0);
   });
 });
+
+describe("follow-up dispatch on an existing worker session", () => {
+  async function seedBound(
+    rig: Rig,
+    options: { sessionID?: string; cellID?: string; state?: string } = {},
+  ): Promise<void> {
+    await rig.db.query(
+      `INSERT INTO swarmx_work_units
+         (id, project, mission_pk, call_id, cell_id, idem_key, attempt_no, state, fence, worker_agent,
+          worker_session, budget_charge, dispatch_token, retry_of, created_at, updated_at)
+       VALUES ('unit-bound', ?, ?, 'call-bound', ?, 'idem-bound', 1, ?, 1, ?, ?, 1, 'tok-bound', NULL, 1, 1)`,
+      [
+        PROJECT,
+        rig.missionPk,
+        options.cellID ?? OK,
+        options.state ?? "BOUND",
+        WORKER,
+        options.sessionID ?? "ses-worker",
+      ],
+    );
+  }
+
+  test("accepts a follow-up with the bound sessionID and does not reserve a new unit", async () => {
+    const rig = await createRig();
+    await seedBound(rig);
+    const event = beforeEvent({
+      prompt: `${promptFor(OK)}\n\n## Coordinator addendum\n\nSubmit your completion.`,
+      sessionID: "ses-worker",
+    });
+    await gateBefore(rig.store, event, rig.workUnit);
+    const rows = await rig.db.query<{ count: number }>("SELECT COUNT(id) AS count FROM swarmx_work_units");
+    expect(Number(rows.rows[0]?.count)).toBe(1);
+    expect(await budgetChargeFor(rig, "call-bound")).toBe(1);
+  });
+
+  test("refuses a follow-up whose sessionID is not bound to a live unit of the cell", async () => {
+    const rig = await createRig();
+    await seedBound(rig);
+    const event = beforeEvent({
+      prompt: promptFor(OK),
+      sessionID: "ses-other",
+    });
+    const error = await refusal(rig, event);
+    expect(error.reason).toBe("followup_session_mismatch");
+  });
+
+  test("refuses a follow-up bound to a unit of another cell", async () => {
+    const rig = await createRig();
+    await seedBound(rig, { sessionID: "ses-worker", cellID: DEPENDENT });
+    const error = await refusal(
+      rig,
+      beforeEvent({ prompt: promptFor(OK), sessionID: "ses-worker" }),
+    );
+    expect(error.reason).toBe("followup_session_mismatch");
+  });
+
+  test("refuses a follow-up bound to a terminal unit", async () => {
+    const rig = await createRig();
+    await seedBound(rig, { sessionID: "ses-worker", state: "DONE" });
+    const error = await refusal(
+      rig,
+      beforeEvent({ prompt: promptFor(OK), sessionID: "ses-worker" }),
+    );
+    expect(error.reason).toBe("followup_session_mismatch");
+  });
+});

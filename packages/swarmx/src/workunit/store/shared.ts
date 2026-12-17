@@ -1,5 +1,8 @@
+import { isRecord as isRecordValue } from "../commands/json.js";
+
+/** Local contract wrapper delegating to the canonical JSON helper. */
 export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+  return isRecordValue(value);
 }
 
 export function valueAsString(value: unknown): string | null {

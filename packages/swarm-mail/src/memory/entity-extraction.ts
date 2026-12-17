@@ -16,6 +16,7 @@
  * @module memory/entity-extraction
  */
 
+import { randomUUID } from "node:crypto";
 import { generateText, Output, type LanguageModel } from "ai";
 import { z } from "zod";
 import type { Client } from "@libsql/client";
@@ -248,7 +249,7 @@ export async function storeEntities(
       };
     } else {
       // Insert new entity
-      const id = `ent-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+      const id = `ent-${Date.now()}-${randomUUID().slice(0, 7)}`;
       const now = new Date().toISOString();
 
       try {
@@ -366,7 +367,7 @@ export async function storeRelationships(
       };
     } else {
       // Insert new relationship
-      const id = `rel-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+      const id = `rel-${Date.now()}-${randomUUID().slice(0, 7)}`;
       const now = new Date().toISOString();
 
       await db.execute(

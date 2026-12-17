@@ -20,14 +20,7 @@ import * as p from "@clack/prompts";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
-
-// Color utilities (inline)
-const cyan = (s: string) => `\x1b[36m${s}\x1b[0m`;
-const green = (s: string) => `\x1b[32m${s}\x1b[0m`;
-const yellow = (s: string) => `\x1b[33m${s}\x1b[0m`;
-const red = (s: string) => `\x1b[31m${s}\x1b[0m`;
-const dim = (s: string) => `\x1b[2m${s}\x1b[0m`;
-const gray = (s: string) => `\x1b[90m${s}\x1b[0m`;
+import { cyan, green, yellow, red, dim, gray } from "../swarm/ui.js";
 
 const LOG_DIR = join(homedir(), ".config", "swarm-tools", "logs");
 

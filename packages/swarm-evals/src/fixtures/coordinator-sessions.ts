@@ -232,7 +232,7 @@ export const badCoordinator: CoordinatorSession = {
  * - 50% review thoroughness (reviewed only 1/2)
  * - Good time to first spawn (45s)
  */
-export const decentCoordinator: CoordinatorSession = {
+const decentCoordinator: CoordinatorSession = {
   session_id: "test-session-decent",
   epic_id: "test-epic-decent",
   start_time: "2025-01-01T10:00:00.000Z",

@@ -13,16 +13,136 @@ import { cellMarker } from "./prompt.js";
 import type { PreflightCheck } from "./preflight.js";
 import type { BudgetPlan } from "./rules.js";
 import type { CellKind, CellSpec, Violation } from "./types.js";
+import { renderCellTable } from "./mission-cells.js";
 import type { ProjectPath } from "../project-path.js";
-import { resolveAgent, type RosterAgent } from "../roster.js";
+import { agentMissingWorkerTools, resolveAgent, type RosterAgent } from "../roster.js";
 import type { DispatchAgentInfo, SwarmxRuntime } from "../types.js";
 import { deleteDraft } from "../workunit/drafts.js";
 import { MissionConflictError } from "../workunit/mission.js";
 import type { Mission } from "../workunit/schema.js";
 import { listCellSpecs, loadCellSpec } from "../workunit/specs.js";
+import { LocalToolError } from "../types.js";
 import type { NextAction } from "../workunit/next-actions.js";
 
 export const TOOL = "swarm_start_mission";
+
+/** Reason recorded when a zero-work budget shell is superseded by a mission start. */
+const EMPTY_BUDGET_SHELL_REASON = "empty budget shell superseded by swarm_start_mission";
+
+/** Inputs needed to guard a mission start against other live missions. */
+export interface MissionStartGuardInput {
+  readonly runtime: SwarmxRuntime;
+  readonly db: DatabaseAdapter;
+  readonly project: string;
+  readonly sessionId: string;
+  readonly incomingMissionId: string;
+}
+
+interface LiveMissionRow {
+  id: string;
+  mission_id: string;
+  state: string;
+}
+
+async function queryLiveMissions(input: MissionStartGuardInput): Promise<LiveMissionRow[]> {
+  const result = await input.db.query<LiveMissionRow>(
+    `SELECT id, mission_id, state FROM swarmx_missions
+     WHERE project = ? AND session_id = ? AND state IN ('OPEN', 'CLOSING')
+       AND mission_id != ?`,
+    [input.project, input.sessionId, input.incomingMissionId],
+  );
+  return result.rows;
+}
+
+export async function missionHasWork(db: DatabaseAdapter, missionPk: string): Promise<boolean> {
+  const counts = await db.query<{ units: number; specs: number; assignments: number }>(
+    `SELECT
+       (SELECT COUNT(id) FROM swarmx_work_units WHERE mission_pk = ?) AS units,
+       (SELECT COUNT(cell_id) FROM swarmx_cell_specs WHERE mission_pk = ?) AS specs,
+       (SELECT COUNT(cell_id) FROM swarmx_legacy_assignments WHERE mission_pk = ?) AS assignments`,
+    [missionPk, missionPk, missionPk],
+  );
+  const count = counts.rows[0];
+  return (
+    count === undefined ||
+    Number(count.units) + Number(count.specs) + Number(count.assignments) > 0
+  );
+}
+
+export async function cancelEmptyMission(
+  native: NonNullable<SwarmxRuntime["workUnit"]>,
+  sessionId: string,
+  missionPk: string,
+): Promise<boolean> {
+  try {
+    await native.commands.cancel(
+      { kind: "coordinator", sessionId },
+      { missionPk, reason: EMPTY_BUDGET_SHELL_REASON },
+    );
+    return true;
+  } catch {
+    // swarmx: intentional-swallow a concurrent close wins; the final guard below still holds.
+    return false;
+  }
+}
+
+interface LiveMissionScan {
+  readonly blocking: LiveMissionRow | undefined;
+  readonly cancelled: boolean;
+}
+
+async function scanLiveMissions(
+  db: DatabaseAdapter,
+  native: NonNullable<SwarmxRuntime["workUnit"]> | undefined,
+  sessionId: string,
+  live: readonly LiveMissionRow[],
+): Promise<LiveMissionScan> {
+  let blocking: LiveMissionRow | undefined;
+  let cancelled = false;
+  for (const row of live) {
+    const hasWork = native === undefined ? true : await missionHasWork(db, row.id);
+    if (hasWork) {
+      blocking ??= row;
+      continue;
+    }
+    if (native !== undefined && (await cancelEmptyMission(native, sessionId, row.id))) cancelled = true;
+  }
+  return { blocking, cancelled };
+}
+
+function liveMissionConflictError(blocking: LiveMissionRow): LocalToolError {
+  return new LocalToolError(
+    TOOL,
+    "conflict",
+    `the session already has an ${blocking.state} mission (${blocking.mission_id}) for a different mission; finish or abandon it with swarm_finish before starting another`,
+    [
+      { tool: "swarm_mission_status", why: "Inspect the live mission before replacing it." },
+      { tool: "swarm_finish", args: { abandon: true }, why: "Abandon the live mission, then start the new one." },
+    ],
+  );
+}
+
+/**
+ * Guards a mission start against other live missions for the same session.
+ *
+ * Zero-work live missions (a `swarm_set_budget` shell or a migrated legacy
+ * mission with an epic but no native work) have nothing in flight and are
+ * cancelled first so the documented `set_budget` → `start_mission` sequence
+ * works. Any remaining live mission is a conflict; when the WorkUnit runtime
+ * is unavailable, cancellation cannot be attempted and every live mission
+ * blocks.
+ */
+export async function guardMissionStart(input: MissionStartGuardInput): Promise<void> {
+  const { runtime, db, sessionId } = input;
+  const live = await queryLiveMissions(input);
+  const scan = await scanLiveMissions(db, runtime.workUnit, sessionId, live);
+  const blocking = scan.cancelled
+    ? ((await queryLiveMissions(input))[0] ?? scan.blocking)
+    : scan.blocking;
+  if (blocking === undefined) return;
+  throw liveMissionConflictError(blocking);
+}
+
 
 export interface StartMissionInput {
   raw_args?: string;
@@ -43,6 +163,9 @@ export interface StartMissionCell {
   cell_id?: string;
   agent: string | null;
   kind: CellKind;
+  title?: string;
+  depends_on?: readonly string[];
+  files?: readonly string[];
 }
 
 export interface StartMissionOutput {
@@ -86,7 +209,38 @@ export async function loadRoster(runtime: SwarmxRuntime): Promise<readonly Roste
     ...(agent.description === undefined ? {} : { description: agent.description }),
     mode: agent.mode,
     hidden: agent.hidden,
+    ...(agent.permissions === undefined ? {} : { permissions: agent.permissions }),
   }));
+}
+
+/**
+ * Returns one blocking violation per cell whose resolved agent cannot call the
+ * swarm worker tools. The agent lookup tolerates canonical ids and names so a
+ * decision written with either form is still checked.
+ */
+export function workerPermissionViolations(
+  agents: Readonly<Record<string, string>>,
+  roster: readonly RosterAgent[],
+): Violation[] {
+  const violations: Violation[] = [];
+  for (const [cellKey, agentID] of Object.entries(agents)) {
+    const entry = roster.find(
+      (candidate) =>
+        candidate.id === agentID ||
+        candidate.name === agentID ||
+        candidate.id.endsWith(`/${agentID}`) ||
+        candidate.name === agentID.split("/").pop(),
+    );
+    if (entry === undefined) continue;
+    const missing = agentMissingWorkerTools(entry);
+    if (missing.length === 0) continue;
+    violations.push({
+      code: "agent_swarm_tools_denied",
+      cells: [cellKey],
+      message: `agent "${entry.id}" cannot call the required swarm worker tools (${missing.join(", ")}); allow them in the agent permissions or choose another agent`,
+    });
+  }
+  return violations;
 }
 
 export function resolveAgents(
@@ -150,14 +304,24 @@ export function createdOutput(
   referenceMode: boolean,
   warnings: readonly string[],
 ): StartMissionOutput {
+  const cellView: StartMissionCell[] = cells.map(({ cell, cellId, agent }) => ({
+    key: cell.key,
+    cell_id: cellId,
+    agent,
+    kind: cell.kind,
+    title: cell.title,
+    depends_on: cell.depends_on,
+    files: cell.files,
+  }));
+  const ready = cells.filter(({ cell }) => cell.depends_on.length === 0).length;
   return {
     status: "created",
     hash,
     violations: [],
     warnings: [...warnings],
-    cells: cells.map(({ cell, cellId, agent }) => ({ key: cell.key, cell_id: cellId, agent, kind: cell.kind })),
+    cells: cellView,
     mission: { mission_id: missionId, epic_id: epicId },
-    summary: `Created mission ${missionId} (${cells.length} cells); ${cells.filter(({ cell }) => cell.depends_on.length === 0).length} ready to dispatch.`,
+    summary: `Created mission ${missionId} (${cells.length} cells); ${ready} ready to dispatch.\n\n${renderCellTable(cellView)}\n\nMission ${missionId} / epic ${epicId}`,
     next_actions: [],
   };
 }

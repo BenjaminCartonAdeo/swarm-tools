@@ -199,12 +199,12 @@ describe("importPlan", () => {
     expect(result.error).toContain("exactly one");
   });
 
-  test("invalid JSON reports the position inside the block", () => {
+  test("invalid JSON names the block and echoes the parser message", () => {
     const result = importPlan(fenced("swarmx-mission", '{"cells": [}'));
     expect("error" in result).toBe(true);
     if (!("error" in result)) return;
-    expect(result.error).toContain("invalid JSON");
-    expect(result.error).toMatch(/position \d+/);
+    expect(result.error).toContain('invalid JSON in "swarmx-mission" block');
+    expect(result.error.length).toBeGreaterThan('invalid JSON in "swarmx-mission" block: '.length);
   });
 
   test("a body that is not an object with cells is refused with a reason", () => {

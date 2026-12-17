@@ -39,7 +39,7 @@ function crash(): never {
 }
 
 /** SQLITE_BUSY is transient when the parent closes its seed adapter: retry, bounded. */
-async function retryBusy<T>(operation: () => Promise<T>, attempts = 40): Promise<T> {
+async function retryBusy<T>(operation: () => Promise<T>, attempts = 200): Promise<T> {
   for (let index = 0; ; index += 1) {
     try {
       return await operation();
@@ -58,6 +58,8 @@ async function main(): Promise<void> {
   const ledgerPath = requiredEnv("SWARMX_LEDGER_PATH");
   const tokenPath = requiredEnv("SWARMX_TOKEN_PATH");
   const db = await createLibSQLAdapter({ url: `file:${dbPath}` });
+  // SQLite waits on a held lock instead of failing or blocking forever.
+  await retryBusy(() => db.query("PRAGMA busy_timeout = 10000"));
 
   const row = (await retryBusy(() => db.query("SELECT * FROM swarmx_effects WHERE effect_id = ?", [effectId]))).rows[0] as
     | { unit_id: string; kind: string; unit_fence: number; operation_id: string; request_json: string }

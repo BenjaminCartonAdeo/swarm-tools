@@ -10,7 +10,7 @@
  */
 
 import { Queue } from "bullmq";
-import { nanoid } from "nanoid";
+import { randomUUID } from "node:crypto";
 import type { Job as BullJob } from "bullmq";
 import type { JobData, JobOptions, QueueClient, QueueConfig } from "./types";
 
@@ -58,7 +58,7 @@ export class SwarmQueue implements QueueClient {
   ): Promise<string> {
     this.ensureNotClosed();
 
-    const jobId = options?.jobId || nanoid();
+    const jobId = options?.jobId || randomUUID();
     const jobData: JobData<T> = {
       type,
       payload,

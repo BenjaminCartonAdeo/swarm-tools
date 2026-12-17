@@ -209,17 +209,6 @@ const summary = formatInsightsForPrompt({ files: fileInsights }, { maxTokens: 30
 // Injected into worker prompt
 ```
 
-**Caching** (5-minute TTL):
-```typescript
-import { getCachedInsights, clearInsightsCache } from "opencode-swarm-plugin";
-
-const insights = await getCachedInsights(swarmMail, "strategies:auth-task", async () => ({
-  strategies: await getStrategyInsights(swarmMail, "add auth"),
-}));
-
-clearInsightsCache(); // Force fresh computation
-```
-
 ### Token Budgets
 
 | Agent Type | Max Tokens | What's Included |

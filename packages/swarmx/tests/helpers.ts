@@ -154,6 +154,7 @@ export interface FakeSessionContextEvent {
 export interface FakeSessionInfo {
   readonly id: FakeId;
   readonly parentID?: FakeId | null;
+  readonly location?: { readonly directory?: string };
   readonly tokens: {
     readonly input: number;
     readonly output: number;

@@ -1175,10 +1175,9 @@ evals/
 ├── swarm-decomposition.eval.ts       # Decomposition quality eval
 ├── coordinator-session.eval.ts       # Coordinator discipline eval
 ├── compaction-prompt.eval.ts         # Continuation prompt quality
-├── compaction-resumption.eval.ts     # Compaction correctness eval
-└── example.eval.ts                   # Sanity check / template
+└── compaction-resumption.eval.ts     # Compaction correctness eval
 
-Total: 24 TypeScript files (8 evals, 8 loaders/utils, 8 scorers)
+Total: 23 TypeScript files (7 evals, 8 loaders/utils, 8 scorers)
 ```
 
 ---

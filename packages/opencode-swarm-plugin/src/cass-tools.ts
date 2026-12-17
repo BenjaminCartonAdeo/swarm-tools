@@ -14,11 +14,8 @@ import { tool } from "@opencode-ai/plugin";
 import { Effect } from "effect";
 import {
 	getDb,
-	makeOllamaLive,
 	viewSessionLine,
 	SessionIndexer,
-	createEvent,
-	getSwarmMailLibSQL,
 	type SessionViewerOpts,
 	type SessionSearchOptions,
 	type IndexDirectoryOptions,
@@ -26,6 +23,8 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import { AdapterCache } from "./utils/adapter-cache";
+import { safeEmitEvent } from "./utils/event-utils";
+import { createSessionIndexer } from "./utils/session-indexer";
 
 // ============================================================================
 // Types
@@ -84,35 +83,8 @@ async function getSessionIndexer(): Promise<SessionIndexer> {
 
 	return sessionIndexerCache.get(globalKey, async () => {
 		const db = await getDb();
-		const ollamaLayer = makeOllamaLive({
-			ollamaHost: process.env.OLLAMA_HOST || "http://localhost:11434",
-			ollamaModel: process.env.OLLAMA_MODEL || "mxbai-embed-large",
-		});
-
-		return new SessionIndexer(db, ollamaLayer);
+		return createSessionIndexer(db);
 	});
-}
-
-/**
- * Emit event to swarm-mail event store
- */
-async function emitEvent(
-	eventType: string,
-	data: Record<string, unknown>,
-): Promise<void> {
-	try {
-		const projectPath = process.cwd();
-		const swarmMail = await getSwarmMailLibSQL(projectPath);
-
-		const event = createEvent(eventType as any, {
-			project_key: projectPath,
-			...data,
-		});
-
-		await swarmMail.appendEvent(event);
-	} catch {
-		// Silently fail event emission - don't break the tool
-	}
 }
 
 /**
@@ -187,13 +159,13 @@ const cass_search = tool({
 			);
 
 			// Emit event
-			await emitEvent("cass_searched", {
+			await safeEmitEvent("cass_searched", {
 				query: args.query,
 				agent_filter: args.agent,
 				days_filter: args.days,
 				result_count: results.length,
 				search_duration_ms: Date.now() - startTime,
-			});
+			}, "cass");
 
 			// Format output
 			if (results.length === 0) {
@@ -252,11 +224,11 @@ const cass_view = tool({
 			const output = viewSessionLine(opts);
 
 			// Emit event
-			await emitEvent("cass_viewed", {
+			await safeEmitEvent("cass_viewed", {
 				session_path: args.path,
 				line_number: args.line,
 				agent_type: detectAgentType(args.path),
-			});
+			}, "cass");
 
 			return output;
 		} catch (error) {
@@ -292,10 +264,10 @@ const cass_expand = tool({
 			const output = viewSessionLine(opts);
 
 			// Emit event
-			await emitEvent("cass_viewed", {
+			await safeEmitEvent("cass_viewed", {
 				session_path: args.path,
 				line_number: args.line,
-			});
+			}, "cass");
 
 			return output;
 		} catch (error) {
@@ -390,12 +362,12 @@ const cass_index = tool({
 			);
 
 			// Emit event
-			await emitEvent("cass_indexed", {
+			await safeEmitEvent("cass_indexed", {
 				sessions_indexed: allResults.length,
 				messages_indexed: totalIndexed,
 				duration_ms: Date.now() - startTime,
 				full_rebuild: args.full ?? false,
-			});
+			}, "cass");
 
 			return `Indexed ${allResults.length} sessions with ${totalIndexed} chunks (${totalSkipped} skipped) in ${Date.now() - startTime}ms`;
 		} catch (error) {

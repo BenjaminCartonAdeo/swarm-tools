@@ -1502,21 +1502,14 @@ describe("Storage Module", () => {
 // ============================================================================
 
 import {
-  InMemoryStrikeStorage,
-  addStrike,
-  getStrikes,
-  isStrikedOut,
-  getArchitecturePrompt,
-  clearStrikes,
-  type StrikeStorage,
+	addStrike,
+	getStrikes,
+	isStrikedOut,
+	getArchitecturePrompt,
+	clearStrikes,
 } from "./learning";
 
 describe("3-Strike Detection", () => {
-  let storage: StrikeStorage;
-
-  beforeEach(() => {
-    storage = new InMemoryStrikeStorage();
-  });
 
   describe("addStrike", () => {
     it("records first strike", async () => {
@@ -1524,7 +1517,6 @@ describe("3-Strike Detection", () => {
         "test-bead-1",
         "Attempted null check fix",
         "Still getting undefined errors",
-        storage,
       );
 
       expect(record.bead_id).toBe("test-bead-1");
@@ -1537,12 +1529,11 @@ describe("3-Strike Detection", () => {
     });
 
     it("increments strike count on subsequent strikes", async () => {
-      await addStrike("test-bead-2", "Fix 1", "Failed 1", storage);
+      await addStrike("test-bead-2", "Fix 1", "Failed 1");
       const record2 = await addStrike(
         "test-bead-2",
         "Fix 2",
         "Failed 2",
-        storage,
       );
 
       expect(record2.strike_count).toBe(2);
@@ -1550,14 +1541,13 @@ describe("3-Strike Detection", () => {
     });
 
     it("caps strike count at 3", async () => {
-      await addStrike("test-bead-3", "Fix 1", "Failed 1", storage);
-      await addStrike("test-bead-3", "Fix 2", "Failed 2", storage);
-      await addStrike("test-bead-3", "Fix 3", "Failed 3", storage);
+      await addStrike("test-bead-3", "Fix 1", "Failed 1");
+      await addStrike("test-bead-3", "Fix 2", "Failed 2");
+      await addStrike("test-bead-3", "Fix 3", "Failed 3");
       const record4 = await addStrike(
         "test-bead-3",
         "Fix 4",
         "Failed 4",
-        storage,
       );
 
       expect(record4.strike_count).toBe(3);
@@ -1569,7 +1559,6 @@ describe("3-Strike Detection", () => {
         "test-bead-4",
         "Fix 1",
         "Failed 1",
-        storage,
       );
       // Capture the timestamps from first strike
       const firstStrikeAt = record1.first_strike_at;
@@ -1582,7 +1571,6 @@ describe("3-Strike Detection", () => {
         "test-bead-4",
         "Fix 2",
         "Failed 2",
-        storage,
       );
 
       // first_strike_at should be preserved from first call
@@ -1594,53 +1582,53 @@ describe("3-Strike Detection", () => {
 
   describe("getStrikes", () => {
     it("returns 0 for bead with no strikes", async () => {
-      const count = await getStrikes("no-strikes-bead", storage);
+      const count = await getStrikes("no-strikes-bead");
       expect(count).toBe(0);
     });
 
     it("returns correct strike count", async () => {
-      await addStrike("bead-with-strikes", "Fix 1", "Failed 1", storage);
-      await addStrike("bead-with-strikes", "Fix 2", "Failed 2", storage);
+      await addStrike("bead-with-strikes", "Fix 1", "Failed 1");
+      await addStrike("bead-with-strikes", "Fix 2", "Failed 2");
 
-      const count = await getStrikes("bead-with-strikes", storage);
+      const count = await getStrikes("bead-with-strikes");
       expect(count).toBe(2);
     });
   });
 
   describe("isStrikedOut", () => {
     it("returns false for bead with < 3 strikes", async () => {
-      await addStrike("bead-safe", "Fix 1", "Failed 1", storage);
-      await addStrike("bead-safe", "Fix 2", "Failed 2", storage);
+      await addStrike("bead-safe", "Fix 1", "Failed 1");
+      await addStrike("bead-safe", "Fix 2", "Failed 2");
 
-      const strikedOut = await isStrikedOut("bead-safe", storage);
+      const strikedOut = await isStrikedOut("bead-safe");
       expect(strikedOut).toBe(false);
     });
 
     it("returns true for bead with 3 strikes", async () => {
-      await addStrike("bead-danger", "Fix 1", "Failed 1", storage);
-      await addStrike("bead-danger", "Fix 2", "Failed 2", storage);
-      await addStrike("bead-danger", "Fix 3", "Failed 3", storage);
+      await addStrike("bead-danger", "Fix 1", "Failed 1");
+      await addStrike("bead-danger", "Fix 2", "Failed 2");
+      await addStrike("bead-danger", "Fix 3", "Failed 3");
 
-      const strikedOut = await isStrikedOut("bead-danger", storage);
+      const strikedOut = await isStrikedOut("bead-danger");
       expect(strikedOut).toBe(true);
     });
 
     it("returns false for bead with no strikes", async () => {
-      const strikedOut = await isStrikedOut("no-record", storage);
+      const strikedOut = await isStrikedOut("no-record");
       expect(strikedOut).toBe(false);
     });
   });
 
   describe("getArchitecturePrompt", () => {
     it("returns empty string for bead with < 3 strikes", async () => {
-      await addStrike("bead-prompt-1", "Fix 1", "Failed 1", storage);
+      await addStrike("bead-prompt-1", "Fix 1", "Failed 1");
 
-      const prompt = await getArchitecturePrompt("bead-prompt-1", storage);
+      const prompt = await getArchitecturePrompt("bead-prompt-1");
       expect(prompt).toBe("");
     });
 
     it("returns empty string for bead with no strikes", async () => {
-      const prompt = await getArchitecturePrompt("no-strikes", storage);
+      const prompt = await getArchitecturePrompt("no-strikes");
       expect(prompt).toBe("");
     });
 
@@ -1649,22 +1637,19 @@ describe("3-Strike Detection", () => {
         "bead-prompt-2",
         "Added null checks",
         "Still crashes on undefined",
-        storage,
       );
       await addStrike(
         "bead-prompt-2",
         "Used optional chaining",
         "Runtime error persists",
-        storage,
       );
       await addStrike(
         "bead-prompt-2",
         "Wrapped in try-catch",
         "Error still happening",
-        storage,
       );
 
-      const prompt = await getArchitecturePrompt("bead-prompt-2", storage);
+      const prompt = await getArchitecturePrompt("bead-prompt-2");
 
       expect(prompt).toContain("Architecture Review Required");
       expect(prompt).toContain("bead-prompt-2");
@@ -1686,22 +1671,19 @@ describe("3-Strike Detection", () => {
         "bead-prompt-3",
         "First attempt",
         "First failure",
-        storage,
       );
       await addStrike(
         "bead-prompt-3",
         "Second attempt",
         "Second failure",
-        storage,
       );
       await addStrike(
         "bead-prompt-3",
         "Third attempt",
         "Third failure",
-        storage,
       );
 
-      const prompt = await getArchitecturePrompt("bead-prompt-3", storage);
+      const prompt = await getArchitecturePrompt("bead-prompt-3");
 
       const lines = prompt.split("\n");
       const failureLine1 = lines.find((l) => l.includes("First attempt"));
@@ -1724,93 +1706,56 @@ describe("3-Strike Detection", () => {
 
   describe("clearStrikes", () => {
     it("clears strikes for a bead", async () => {
-      await addStrike("bead-clear", "Fix 1", "Failed 1", storage);
-      await addStrike("bead-clear", "Fix 2", "Failed 2", storage);
+      await addStrike("bead-clear", "Fix 1", "Failed 1");
+      await addStrike("bead-clear", "Fix 2", "Failed 2");
 
-      expect(await getStrikes("bead-clear", storage)).toBe(2);
+      expect(await getStrikes("bead-clear")).toBe(2);
 
-      await clearStrikes("bead-clear", storage);
+      await clearStrikes("bead-clear");
 
-      expect(await getStrikes("bead-clear", storage)).toBe(0);
-      expect(await isStrikedOut("bead-clear", storage)).toBe(false);
+      expect(await getStrikes("bead-clear")).toBe(0);
+      expect(await isStrikedOut("bead-clear")).toBe(false);
     });
 
     it("handles clearing non-existent bead gracefully", async () => {
-      await expect(clearStrikes("no-bead", storage)).resolves.toBeUndefined();
+      await expect(clearStrikes("no-bead")).resolves.toBeUndefined();
     });
   });
 
-  describe("InMemoryStrikeStorage", () => {
-    it("stores and retrieves strike records", async () => {
-      const storage = new InMemoryStrikeStorage();
-      const record = await addStrike("bead-1", "Fix", "Failed", storage);
-
-      const retrieved = await storage.get("bead-1");
-      expect(retrieved).not.toBeNull();
-      expect(retrieved!.bead_id).toBe("bead-1");
-      expect(retrieved!.strike_count).toBe(1);
-    });
-
-    it("returns null for non-existent bead", async () => {
-      const storage = new InMemoryStrikeStorage();
-      const retrieved = await storage.get("non-existent");
-      expect(retrieved).toBeNull();
-    });
-
-    it("lists all strike records", async () => {
-      const storage = new InMemoryStrikeStorage();
-      await addStrike("bead-1", "Fix", "Failed", storage);
-      await addStrike("bead-2", "Fix", "Failed", storage);
-
-      const all = await storage.getAll();
-      expect(all).toHaveLength(2);
-    });
-
-    it("clears specific bead strikes", async () => {
-      const storage = new InMemoryStrikeStorage();
-      await addStrike("bead-1", "Fix", "Failed", storage);
-      await addStrike("bead-2", "Fix", "Failed", storage);
-
-      await storage.clear("bead-1");
-
-      expect(await storage.get("bead-1")).toBeNull();
-      expect(await storage.get("bead-2")).not.toBeNull();
-    });
-  });
 
   describe("3-Strike Rule Integration", () => {
     it("follows complete workflow from no strikes to architecture review", async () => {
       const beadId = "integration-bead";
 
       // Start: No strikes
-      expect(await getStrikes(beadId, storage)).toBe(0);
-      expect(await isStrikedOut(beadId, storage)).toBe(false);
-      expect(await getArchitecturePrompt(beadId, storage)).toBe("");
+      expect(await getStrikes(beadId)).toBe(0);
+      expect(await isStrikedOut(beadId)).toBe(false);
+      expect(await getArchitecturePrompt(beadId)).toBe("");
 
       // Strike 1
-      await addStrike(beadId, "Tried approach A", "Didn't work", storage);
-      expect(await getStrikes(beadId, storage)).toBe(1);
-      expect(await isStrikedOut(beadId, storage)).toBe(false);
+      await addStrike(beadId, "Tried approach A", "Didn't work");
+      expect(await getStrikes(beadId)).toBe(1);
+      expect(await isStrikedOut(beadId)).toBe(false);
 
       // Strike 2
-      await addStrike(beadId, "Tried approach B", "Also failed", storage);
-      expect(await getStrikes(beadId, storage)).toBe(2);
-      expect(await isStrikedOut(beadId, storage)).toBe(false);
+      await addStrike(beadId, "Tried approach B", "Also failed");
+      expect(await getStrikes(beadId)).toBe(2);
+      expect(await isStrikedOut(beadId)).toBe(false);
 
       // Strike 3 - STRUCK OUT
-      await addStrike(beadId, "Tried approach C", "Still broken", storage);
-      expect(await getStrikes(beadId, storage)).toBe(3);
-      expect(await isStrikedOut(beadId, storage)).toBe(true);
+      await addStrike(beadId, "Tried approach C", "Still broken");
+      expect(await getStrikes(beadId)).toBe(3);
+      expect(await isStrikedOut(beadId)).toBe(true);
 
       // Architecture prompt should now be available
-      const prompt = await getArchitecturePrompt(beadId, storage);
+      const prompt = await getArchitecturePrompt(beadId);
       expect(prompt).not.toBe("");
       expect(prompt).toContain("Architecture Review Required");
 
       // Clear strikes (e.g., after human intervention)
-      await clearStrikes(beadId, storage);
-      expect(await getStrikes(beadId, storage)).toBe(0);
-      expect(await isStrikedOut(beadId, storage)).toBe(false);
+      await clearStrikes(beadId);
+      expect(await getStrikes(beadId)).toBe(0);
+      expect(await isStrikedOut(beadId)).toBe(false);
     });
   });
 });

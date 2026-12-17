@@ -30,6 +30,7 @@ export { createMissionCommands, type MissionActor, type MissionCommands } from "
 export { isSwarmCliToolCommand } from "./hooks/shell-command";
 
 import { COMPACTION_HOOK_NAME } from "./compaction";
+import { syncRuntimeProjectPath } from "./tools/runtime";
 import { resolveWorkerProtocol } from "./roster";
 import { DEFAULT_WORKER_PROTOCOL } from "./worker-protocol-default";
 import { createSessionEventWriter } from "./session-events";
@@ -152,6 +153,18 @@ export function createSwarmxPlugin(overrides: SwarmxPluginOverrides = {}) {
         ...(workUnit === undefined ? {} : { workUnit }),
         projectID,
         projectPath: ctx.location.project.canonical,
+        resolveProjectPath: async (sessionID?: string) => {
+          if (typeof sessionID !== "string" || sessionID.length === 0) return undefined;
+          try {
+            const session = await ctx.session.get({ sessionID });
+            const record = session as { location?: { directory?: unknown }; directory?: unknown };
+            const directory = record.location?.directory ?? record.directory;
+            return typeof directory === "string" && directory.trim().length > 0 ? directory : undefined;
+          } catch {
+            // swarmx: intentional-swallow a missing session keeps the setup path as fallback
+            return undefined;
+          }
+        },
         sessionID: () => activeSessionID,
         workerProtocol,
         sessionEvents: createSessionEventWriter(),
@@ -177,9 +190,15 @@ export function createSwarmxPlugin(overrides: SwarmxPluginOverrides = {}) {
         activeSessionID = sessionID;
       });
 
-      await ctx.tool.hook("execute.before", (event) => dispatchHooks.before(event));
+      await ctx.tool.hook("execute.before", async (event) => {
+        await syncRuntimeProjectPath(runtime, event.sessionID);
+        await dispatchHooks.before(event);
+      });
 
-      await ctx.tool.hook("execute.after", (event) => dispatchHooks.after(event));
+      await ctx.tool.hook("execute.after", async (event) => {
+        await syncRuntimeProjectPath(runtime, event.sessionID);
+        await dispatchHooks.after(event);
+      });
 
       // Context-pressure watchdog: before every model request, read the
       // coordinator's cumulative input tokens and append at most one advisory

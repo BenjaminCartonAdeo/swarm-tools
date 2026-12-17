@@ -1,5 +1,5 @@
 import type { BaseLayoutProps } from 'fumadocs-ui/layouts/shared';
-import { BookOpen, Cog, FlaskConical, Github } from 'lucide-react';
+import { BookOpen, Github } from 'lucide-react';
 
 /**
  * Shared layout options for Swarm Tools docs
@@ -18,18 +18,8 @@ export function baseOptions(): BaseLayoutProps {
     links: [
       {
         text: 'Guide',
-        url: '/docs/guide',
+        url: '/docs/getting-started',
         icon: <BookOpen className="size-4" />,
-      },
-      {
-        text: 'Reference',
-        url: '/docs/reference',
-        icon: <Cog className="size-4" />,
-      },
-      {
-        text: 'Research',
-        url: '/docs/research',
-        icon: <FlaskConical className="size-4" />,
       },
       {
         type: 'icon',

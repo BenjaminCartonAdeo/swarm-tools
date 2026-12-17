@@ -6,7 +6,7 @@
  * - expected: strategy that should be selected
  */
 
-export interface StrategySelectionTestCase {
+interface StrategySelectionTestCase {
   input: {
     task: string;
     context?: string;

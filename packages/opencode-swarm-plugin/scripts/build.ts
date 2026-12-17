@@ -120,6 +120,7 @@ import {
   assertClaudePluginMcpEntrypointSynced,
   copyClaudePluginRuntimeAssets,
 } from "../src/claude-plugin/claude-plugin-assets";
+import { stripBunPragmasIn } from "./strip-bun-pragma";
 
 /**
  * Sync compiled runtime assets into the Claude plugin dist folder.
@@ -190,6 +191,13 @@ async function main() {
 
   const totalEntries = LIBRARY_ENTRIES.length + MARKETPLACE_ENTRIES.length + CLI_ENTRIES.length;
   console.log(`\n✅ Built ${totalEntries} entries`);
+
+  // Bun 1.3.8 decodes a bundle stamped `// @bun` as Latin-1, turning every
+  // non-ASCII literal into mojibake. Strip the marker from every emitted bundle.
+  const stripped = stripBunPragmasIn("./dist");
+  if (stripped > 0) {
+    console.log(`\n🧼 Removed the Latin-1-triggering @bun pragma from ${stripped} bundle(s)`);
+  }
   
   // Run tsc for declarations
   console.log("\n📝 Generating type declarations...");

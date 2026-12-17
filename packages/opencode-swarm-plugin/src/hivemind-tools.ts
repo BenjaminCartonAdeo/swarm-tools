@@ -22,7 +22,7 @@
  */
 
 import { tool } from "@opencode-ai/plugin";
-import { Effect, Layer } from "effect";
+import { Effect } from "effect";
 import {
 	getSwarmMailLibSQL,
 	SessionIndexer,
@@ -30,12 +30,11 @@ import {
 	type SessionSearchOptions,
 	type IndexDirectoryOptions,
 	toSwarmDb,
-	makeOllamaLive,
-	type Ollama,
 } from "swarm-mail";
 import { safeEmitEvent } from "./utils/event-utils";
+import { createSessionIndexer } from "./utils/session-indexer";
+import { getMemoryAdapter } from "./memory-tools";
 import {
-	createMemoryAdapter,
 	type MemoryAdapter,
 	type StoreArgs,
 	type FindArgs,
@@ -47,6 +46,7 @@ import {
 } from "./memory";
 import * as os from "node:os";
 import * as path from "node:path";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 // ============================================================================
@@ -74,43 +74,11 @@ interface ToolContext {
 }
 
 // ============================================================================
-// Memory Adapter Cache
+// Session Indexer Cache
 // ============================================================================
 
-let cachedAdapter: MemoryAdapter | null = null;
 let cachedIndexer: SessionIndexer | null = null;
 let cachedProjectPath: string | null = null;
-/** Database backing the cached memory adapter - used for cheap liveness checks. */
-let cachedDb: { isClosed?: () => boolean } | null = null;
-
-/**
- * Get or create memory adapter for the current project
- */
-async function getMemoryAdapter(
-	projectPath?: string,
-): Promise<MemoryAdapter> {
-	const path = projectPath || process.cwd();
-
-	// Self-healing: a caller may have closed the shared global database directly.
-	// Drop the stale adapter instead of returning one that throws CLIENT_CLOSED.
-	if (cachedAdapter && cachedDb?.isClosed?.()) {
-		cachedAdapter = null;
-		cachedDb = null;
-	}
-
-	if (cachedAdapter && cachedProjectPath === path) {
-		return cachedAdapter;
-	}
-
-	const swarmMail = await getSwarmMailLibSQL(path);
-	const dbAdapter = await swarmMail.getDatabase();
-	
-	cachedAdapter = await createMemoryAdapter(dbAdapter);
-	cachedDb = dbAdapter;
-	cachedProjectPath = path;
-
-	return cachedAdapter;
-}
 
 /**
  * Get or create session indexer
@@ -124,17 +92,11 @@ async function getSessionIndexer(
 		return cachedIndexer;
 	}
 
-	// Create SessionIndexer manually
 	const swarmMail = await getSwarmMailLibSQL(path);
 	const dbAdapter = await swarmMail.getDatabase();
 	const db = toSwarmDb(dbAdapter);
-	
-	const ollamaLayer = makeOllamaLive({
-		ollamaHost: process.env.OLLAMA_HOST || "http://localhost:11434",
-		ollamaModel: process.env.OLLAMA_MODEL || "mxbai-embed-large",
-	});
 
-	cachedIndexer = new SessionIndexer(db, ollamaLayer);
+	cachedIndexer = createSessionIndexer(db);
 	cachedProjectPath = path;
 
 	return cachedIndexer;
@@ -146,10 +108,9 @@ async function getSessionIndexer(
 export const getHivemindAdapter = getMemoryAdapter;
 
 /**
- * Reset adapter cache (for testing)
+ * Reset session indexer cache (for testing)
  */
 export function resetHivemindCache(): void {
-	cachedAdapter = null;
 	cachedIndexer = null;
 	cachedProjectPath = null;
 }
@@ -502,7 +463,10 @@ export const hivemind_sync = tool({
 			const dbAdapter = await swarmMail.getDatabase();
 			
 			// Use syncMemories from swarm-mail
-			const hiveDir = join(projectPath, ".hive");
+			// SWARM_HIVE_DIR isolates tests from the tracked .hive/memories.jsonl
+			const hiveDir =
+				process.env.SWARM_HIVE_DIR?.trim() || join(projectPath, ".hive");
+			mkdirSync(hiveDir, { recursive: true });
 			const result = await syncMemories(dbAdapter, hiveDir);
 
 			await emitEvent("memories_synced", {
@@ -627,5 +591,5 @@ export { createMemoryAdapter } from "./memory";
 export const memoryTools = hivemindTools;
 export const cassTools = hivemindTools;
 
-// resetMemoryCache alias
-export const resetMemoryCache = resetHivemindCache;
+// resetMemoryCache now lives with the shared adapter cache in memory-tools
+export { resetMemoryCache } from "./memory-tools";

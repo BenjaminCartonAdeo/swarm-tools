@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { hostname as osHostname } from "node:os";
 import type { DatabaseAdapter } from "swarm-mail";
 import { LocalToolError, type SwarmxRuntime } from "../types.js";
+import { isRecord } from "./commands/json.js";
 import { createMissionCommands, type MissionCommands } from "./commands.js";
 import {
   DefiniteEffectError,
@@ -22,17 +23,14 @@ import {
   type WorkUnitMissionStoreOptions,
 } from "./mission-store-adapter.js";
 import { ensureWorkUnitSchema } from "./schema.js";
-import { migrateLegacyLifecycle, type LegacyLifecycleStore } from "./migrate.js";
+import { migrateLegacyLifecycle, LegacyImportConflictError, LegacyMissionConflictError, type LegacyLifecycleStore } from "./migrate.js";
+import { logSwallowed } from "../log.js";
 import { listProjectLifecycleKeys, type MissionStorageLike } from "../state.js";
 import { acquireWorkUnitLock, CLEANUP_LOCK_STALE_MS, cleanupLockName, releaseWorkUnitLock } from "./locks.js";
 import { completeDowngrade, getOrCreateHostInstanceId, hasLiveMission, isDowngradePending } from "./store.js";
 import { hiveFor } from "../hive-access.js";
 
 const SWARM_REVIEW_FEEDBACK_TOOL = "swarm_review_feedback";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** Exact `{success:false,error:string}` payload returned by a rejected review feedback. */
 function isFeedbackRejection(value: unknown): boolean {
@@ -174,7 +172,20 @@ export async function setupWorkUnitRuntime(
   await ensureWorkUnitSchema(db);
   trace?.("schema");
   if (migrate !== undefined) {
-    await migrateLegacyLifecycle(db, migrate);
+    try {
+      await migrateLegacyLifecycle(db, migrate);
+    } catch (error) {
+      // Best-effort import: a conflicting legacy row must not brick plugin setup.
+      // The KV view stays authoritative (the runner only tombstones on success),
+      // so the next load retries; the conflict is surfaced as a warning.
+      if (
+        !(error instanceof LegacyImportConflictError) &&
+        !(error instanceof LegacyMissionConflictError)
+      ) {
+        throw error;
+      }
+      logSwallowed("swarmx:setup:migration", error, { project: migrate.project });
+    }
     trace?.("migration");
   }
   const recovery = await recoverStaleEffects(db, { hostInstanceId: host.hostInstanceId, hostname: host.hostname, isProcessAlive: isAlive });

@@ -11,7 +11,7 @@
  * Strategy selection fixture with outcome data.
  * Used to test strategySelectionQuality scorer.
  */
-export interface StrategySelectionFixture {
+interface StrategySelectionFixture {
   input: {
     task: string;
     strategy: string;
@@ -34,7 +34,7 @@ export interface StrategySelectionFixture {
  * Precedent relevance fixture.
  * Used to test precedentRelevance scorer (LLM-as-judge).
  */
-export interface PrecedentRelevanceFixture {
+interface PrecedentRelevanceFixture {
   input: {
     task: string;
     precedent_task: string;

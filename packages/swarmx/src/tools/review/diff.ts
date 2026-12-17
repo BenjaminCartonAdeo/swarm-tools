@@ -304,7 +304,10 @@ export function checkScopedReviewDiff(
       if (allExist) return { ok: true, diff: "" };
       return { ok: false, missing: "diff" };
     }
-    diff = prompt.slice(diffStart + diffStartMarker.length, diffEnd).trim();
+    // Strip trailing newlines only: `trim()` also drops a whitespace-only
+    // context line, so a diff whose last line is a blank context line no longer
+    // matches its hunk header and is wrongly rejected as empty.
+    diff = prompt.slice(diffStart + diffStartMarker.length, diffEnd).replace(/\n+$/, "");
     if (diff.length === 0 || diff.includes("(no diff available)")) {
       // If every declared file exists on disk, accept without a diff (new/untracked
       // files have no git diff). The coordinator can read the file directly.

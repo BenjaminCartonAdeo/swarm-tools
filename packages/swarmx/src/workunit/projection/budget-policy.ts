@@ -1,6 +1,6 @@
 import type { MissionBudgetPolicy } from "../mission.js";
 import type { Mission } from "../schema.js";
-import { isRecord } from "./shared.js";
+import { isRecord } from "../commands/json.js";
 
 export function parsePolicy(mission: Mission): MissionBudgetPolicy {
   if (mission.budget_policy_json !== null) {

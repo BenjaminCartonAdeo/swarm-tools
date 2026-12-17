@@ -220,20 +220,7 @@ export function getStatusChanges(
 export function groupByTransition(
   results: PromotionResult[],
 ): Map<string, PromotionResult[]> {
-  const groups = new Map<string, PromotionResult[]>();
-
-  for (const result of results) {
-    const key = result.promoted
-      ? `${result.previous_status}→${result.new_status}`
-      : result.new_status;
-
-    const existing = groups.get(key);
-    if (existing) {
-      existing.push(result);
-    } else {
-      groups.set(key, [result]);
-    }
-  }
-
-  return groups;
+  return Map.groupBy(results, (result) =>
+    result.promoted ? `${result.previous_status}→${result.new_status}` : result.new_status,
+  );
 }

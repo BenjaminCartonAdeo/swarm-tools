@@ -49,7 +49,7 @@ import {
   migratePGliteToLibSQL,
   pgliteExists,
   getLibSQLProjectTempDirName,
-  getLibSQLDatabasePath,
+  getDatabasePath,
   hashLibSQLProjectPath,
   getSwarmMailLibSQL,
   createHiveAdapter,
@@ -230,18 +230,6 @@ function writeClaudeHookOutput(
         hookEventName,
         additionalContext,
       },
-    })}\n`,
-  );
-}
-
-/**
- * @deprecated Use writeClaudeHookOutput for proper hook-specific JSON format
- */
-function writeClaudeHookContext(additionalContext: string): void {
-  if (!additionalContext.trim()) return;
-  process.stdout.write(
-    `${JSON.stringify({
-      additionalContext,
     })}\n`,
   );
 }
@@ -2545,7 +2533,7 @@ async function db() {
   const projectPath = process.cwd();
   const projectName = basename(projectPath);
   const hash = hashLibSQLProjectPath(projectPath);
-  const dbPath = getLibSQLDatabasePath(projectPath);
+  const dbPath = getDatabasePath(projectPath);
   const dbDir = dirname(dbPath.replace("file:", ""));
   const dbFile = dbPath.replace("file:", "");
   
@@ -3389,67 +3377,6 @@ async function serve() {
     await new Promise(() => {});
   } catch (error) {
     p.log.error("Failed to start server");
-    p.log.message(error instanceof Error ? error.message : String(error));
-    p.outro("Aborted");
-    process.exit(1);
-  }
-}
-
-// ============================================================================
-// Viz Command - Start Dashboard Server
-// ============================================================================
-
-async function viz() {
-  p.intro("swarm viz v" + VERSION);
-
-  // Parse --port flag (default 4483 - HIVE on phone keypad)
-  const portFlagIndex = process.argv.indexOf("--port");
-  const port = portFlagIndex !== -1 
-    ? Number.parseInt(process.argv[portFlagIndex + 1]) || 4483
-    : 4483;
-
-  const projectPath = process.cwd();
-
-  p.log.step("Starting dashboard server...");
-  p.log.message(dim(`  Project: ${projectPath}`));
-  p.log.message(dim(`  Port: ${port}`));
-
-  try {
-    // Import dependencies
-    // Static imports at top of file
-
-    // Get swarm-mail adapter
-    const swarmMail = await getSwarmMailLibSQL(projectPath);
-    
-    // Create stream adapter
-    const streamAdapter = createDurableStreamAdapter(swarmMail, projectPath);
-    
-    // Create hive adapter for cells endpoint
-    const db = await swarmMail.getDatabase(projectPath);
-    const hiveAdapter = createHiveAdapter(db, projectPath);
-    
-    // Create and start server
-    const server = createDurableStreamServer({
-      adapter: streamAdapter,
-      hiveAdapter,
-      port,
-      projectKey: projectPath,
-    });
-
-    await server.start();
-
-    p.log.success("Dashboard server running!");
-    p.log.message("");
-    p.log.message(cyan(`  Dashboard: http://localhost:${port}`));
-    p.log.message(cyan(`  SSE endpoint: http://localhost:${port}/streams/${encodeURIComponent(projectPath)}`));
-    p.log.message(cyan(`  Cells API: http://localhost:${port}/cells`));
-    p.log.message("");
-    p.log.message(dim("  Press Ctrl+C to stop"));
-
-    // Keep process alive
-    await new Promise(() => {});
-  } catch (error) {
-    p.log.error("Failed to start dashboard server");
     p.log.message(error instanceof Error ? error.message : String(error));
     p.outro("Aborted");
     process.exit(1);
@@ -4879,10 +4806,8 @@ switch (command) {
     await claudeCommand();
     break;
   case "serve":
-    await serve();
-    break;
   case "viz":
-    await viz();
+    await serve();
     break;
   case "update":
     await update();

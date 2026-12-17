@@ -10,6 +10,126 @@ import type { CellKind, CellSpec, Violation } from "./types.js";
 
 const KINDS: ReadonlySet<string> = new Set(["work", "research", "audit", "publish"]);
 
+/** Row rendered by the confirmation table. */
+export interface MissionTableCell {
+  readonly key: string;
+  readonly agent: string | null;
+  readonly kind: CellKind;
+  readonly title?: string;
+  readonly depends_on?: readonly string[];
+  readonly files?: readonly string[];
+}
+
+/** Builds table rows for a set of cell specs and their resolved agents. */
+export function cellTableRows(
+  cells: readonly CellSpec[],
+  agents: Readonly<Record<string, string>>,
+): MissionTableCell[] {
+  return cells.map((cell) => ({
+    key: cell.key,
+    agent: agents[cell.key] ?? null,
+    kind: cell.kind,
+    title: cell.title,
+    depends_on: cell.depends_on,
+    files: cell.files,
+  }));
+}
+
+/** Escapes a value for one Markdown table cell. */
+export function escapeTableCell(value: string): string {
+  return value.replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
+}
+
+function summarizeFiles(files: readonly string[] | undefined, max = 3): string {
+  if (files === undefined || files.length === 0) return "–";
+  const shown = files.slice(0, max).map(escapeTableCell).join(", ");
+  return files.length > max ? `${shown} +${files.length - max}` : shown;
+}
+
+function cellLabel(cell: MissionTableCell): string {
+  const key = escapeTableCell(cell.key);
+  const title = cell.title?.trim();
+  return title === undefined || title.length === 0 ? key : `${key} — ${escapeTableCell(title)}`;
+}
+
+function agentLabel(agent: string | null): string {
+  if (agent === null) return "à décider";
+  const trimmed = agent.trim();
+  return trimmed.length === 0 ? "(requis)" : escapeTableCell(trimmed);
+}
+
+function dependencyLabel(dependsOn: readonly string[] | undefined): string {
+  return dependsOn === undefined || dependsOn.length === 0
+    ? "–"
+    : dependsOn.map(escapeTableCell).join(", ");
+}
+
+/** Renders the cell list as a Markdown table capped at `maxRows`. */
+export function renderCellTable(cells: readonly MissionTableCell[], maxRows = 50): string {
+  const lines = [
+    "| # | Cellule | Sous-agent | Type | Dépend de | Fichiers |",
+    "|---|---------|-----------|------|-----------|----------|",
+  ];
+  if (cells.length === 0) {
+    lines.push("| – | aucune cellule | – | – | – | – |");
+    return lines.join("\n");
+  }
+  const limit = Math.max(1, maxRows);
+  for (const [index, cell] of cells.slice(0, limit).entries()) {
+    lines.push(
+      `| ${index + 1} | ${cellLabel(cell)} | ${agentLabel(cell.agent)} | ${escapeTableCell(cell.kind)} | ${dependencyLabel(cell.depends_on)} | ${summarizeFiles(cell.files)} |`,
+    );
+  }
+  const remaining = cells.length - limit;
+  if (remaining > 0) {
+    lines.push(`| … | ${remaining} cellule(s) supplémentaire(s) | | | | |`);
+  }
+  return lines.join("\n");
+}
+
+function waveOf(
+  key: string,
+  byKey: ReadonlyMap<string, MissionTableCell>,
+  waves: Map<string, number>,
+  visiting: Set<string>,
+): number {
+  const cached = waves.get(key);
+  if (cached !== undefined) return cached;
+  if (visiting.has(key)) return 0;
+  visiting.add(key);
+  let level = -1;
+  for (const dependency of byKey.get(key)?.depends_on ?? []) {
+    if (!byKey.has(dependency)) continue;
+    level = Math.max(level, waveOf(dependency, byKey, waves, visiting));
+  }
+  visiting.delete(key);
+  const wave = level + 1;
+  waves.set(key, wave);
+  return wave;
+}
+
+/** Renders execution waves derived from `depends_on`. */
+export function renderCellWaves(cells: readonly MissionTableCell[]): string {
+  if (cells.length === 0) return "Vagues : –";
+  const byKey = new Map(cells.map((cell) => [cell.key, cell]));
+  const waves = new Map<string, number>();
+  for (const cell of cells) waveOf(cell.key, byKey, waves, new Set());
+  const groups = new Map<number, string[]>();
+  for (const cell of cells) {
+    const wave = waves.get(cell.key) ?? 0;
+    const keys = groups.get(wave) ?? [];
+    keys.push(cell.key);
+    groups.set(wave, keys);
+  }
+  const formatted = [...groups.entries()]
+    .sort(([left], [right]) => left - right)
+    .map(([wave, keys]) => {
+      const suffix = keys.length > 1 ? " (parallèle)" : "";
+      return `V${wave + 1} = ${keys.join(", ")}${suffix}`;
+    });
+  return `Vagues : ${formatted.join(" → ")}`;
+}
+
 export function invalid(message: string, cells: string[] = []): Violation {
   return { code: "invalid_input", cells, message };
 }

@@ -54,7 +54,7 @@ import {
   getThreadMessages,
   getActiveReservations,
   checkConflicts,
-} from "./streams/projections";
+} from "./streams/projections-drizzle";
 
 import { appendEvent as appendEventUtil } from "./streams/store";
 import { createEvent } from "./streams/events";

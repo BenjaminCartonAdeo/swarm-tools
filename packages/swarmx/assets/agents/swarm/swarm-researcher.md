@@ -2,6 +2,7 @@
 name: swarm-researcher
 description: READ-ONLY research agent - discovers tools, fetches docs, stores findings
 #model: github-copilot/claude-sonnet-4.6
+model: opencode-go/deepseek-v4.1-flash
 mode: subagent
 permission:
   edit: deny

@@ -18,17 +18,6 @@ export type JsonValue = string | number | boolean | null | JsonValue[] | { [key:
 /** ISO-8601 timestamp (e.g. `2026-11-12T09:00:00.000Z`). */
 export type IsoTimestamp = string;
 
-/** Thrown by scaffold stubs until the owning task implements them. */
-export class NotImplementedError extends Error {
-  /**
-   * @param area - module/feature that is not implemented yet (e.g. `"cli"`).
-   */
-  constructor(area: string) {
-    super(`swarmx: ${area} is not implemented yet`);
-    this.name = "NotImplementedError";
-  }
-}
-
 /**
  * Machine-readable CLI failure codes.
  *
@@ -214,6 +203,12 @@ export interface SwarmxRuntime {
   /** Canonical project root used to constrain scoped review tools. */
   projectPath?: string;
   /**
+   * Resolves the active directory of a session. When wired, tools refresh
+   * `projectPath` from it so a session moved to a worktree stops targeting the
+   * checkout captured at plugin setup.
+   */
+  resolveProjectPath?: (sessionID?: string) => Promise<string | undefined>;
+  /**
    * Session id fallback. Handlers prefer the per-call `context.sessionID`; this
    * provider covers hosts that only expose the session through hooks.
    */
@@ -311,18 +306,7 @@ export class UnsupportedToolError extends Error {
   }
 }
 
-export type MissionStatus = "idle" | "planning" | "dispatching" | "review" | "done" | "failed";
-
 export type MissionTaskStatus = "pending" | "in_progress" | "blocked" | "completed" | "failed";
-
-/** One decomposed unit of work tracked by a mission. */
-export interface MissionTask {
-  readonly id: string;
-  readonly title: string;
-  readonly files: readonly string[];
-  readonly agent?: string;
-  status: MissionTaskStatus;
-}
 
 /** Execution mode of a mission: read-only audit vs. implementation. */
 export type MissionMode = "audit" | "dev";
@@ -465,6 +449,8 @@ export type GateReason =
   | "cell_iterations_exhausted"
   | "worker_share_exceeded"
   | "prompt_mismatch"
+  | "cell_mission_mismatch"
+  | "followup_session_mismatch"
   | "dependency_not_done";
 
 /**
@@ -524,7 +510,11 @@ const GATE_REASON_MESSAGES: Readonly<Record<GateReason, string>> = {
   cell_iterations_exhausted: "the per-cell iteration budget is exhausted",
   worker_share_exceeded: "the swarm-worker share of spawns would exceed the mission ceiling",
   prompt_mismatch:
-    "the dispatch prompt does not match the cell's frozen rendered prompt; dispatch it verbatim or as the cell marker in reference mode",
+    "the dispatch prompt does not match the cell's frozen rendered prompt; dispatch it verbatim, or send the bare cell marker alone and the gate injects the stored prompt",
+  cell_mission_mismatch:
+    "the dispatched cell belongs to a mission that is not the live one; read the live cell ids from swarm_mission_status",
+  followup_session_mismatch:
+    "the follow-up sessionID is not bound to a live worker of this cell; dispatch a new worker or check swarm_status",
   dependency_not_done:
     "a declared dependency has not completed; finish it or record a waiver with swarm_waive_dependency",
 };
@@ -536,6 +526,13 @@ function formatGateMessage(reason: GateReason, cellID?: string, detail?: string)
   return parts.join(" — ");
 }
 
+/** One ordered permission rule exposed by `ctx.agent.list()`. */
+export interface AgentPermissionRule {
+  readonly action: string;
+  readonly resource: string;
+  readonly effect: "allow" | "deny" | "ask";
+}
+
 /** Agent fields the dispatch gate needs (subset of `ctx.agent.list()`). */
 export interface DispatchAgentInfo {
   readonly id: string;
@@ -543,6 +540,7 @@ export interface DispatchAgentInfo {
   readonly description?: string;
   readonly mode: "subagent" | "primary" | "all";
   readonly hidden: boolean;
+  readonly permissions?: readonly AgentPermissionRule[];
 }
 
 /**
@@ -557,6 +555,12 @@ export type DispatchAgentList =
 
 /** Async roster reader bound to a mission store (defaults to an empty roster). */
 export type DispatchAgentLister = () => Promise<DispatchAgentList>;
+
+/** Unwraps `ctx.agent.list()`'s array-or-`{ data }` shape into a plain agent array. */
+export function dispatchAgentList(listed: DispatchAgentList): readonly DispatchAgentInfo[] {
+  if (Array.isArray(listed)) return listed as readonly DispatchAgentInfo[];
+  return (listed as { readonly data: readonly DispatchAgentInfo[] }).data;
+}
 
 /** Parsed `<!-- swarmx:cell=<id>; epic=<id> -->` marker. */
 export interface CellMarker {

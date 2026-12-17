@@ -47,9 +47,27 @@ export const BOOTSTRAP_THRESHOLD = 10;
 export const STABILIZATION_THRESHOLD = 50;
 
 /**
+ * Whether a project path targets the active workspace root (cwd or an
+ * ancestor). Explicit temporary project roots stay isolated in their own
+ * directory; the env override only redirects workspace-level writes.
+ */
+function isActiveWorkspaceRoot(projectPath: string): boolean {
+  const cwd = path.resolve(process.cwd());
+  const target = path.resolve(projectPath);
+  return target === cwd || cwd.startsWith(`${target}${path.sep}`);
+}
+
+/**
  * Get the eval history file path
+ *
+ * `SWARM_EVAL_HISTORY_PATH` overrides the history file for the active
+ * workspace so tests never write to a tracked `.opencode/eval-history.jsonl`.
  */
 export function getEvalHistoryPath(projectPath: string): string {
+  const override = process.env.SWARM_EVAL_HISTORY_PATH?.trim();
+  if (override && isActiveWorkspaceRoot(projectPath)) {
+    return path.resolve(override);
+  }
   return path.join(projectPath, DEFAULT_EVAL_HISTORY_PATH);
 }
 
@@ -107,7 +125,7 @@ export function recordEvalRun(
  *
  * Internal helper for parsing the history file
  */
-function readAllRecords(projectPath: string): EvalRunRecord[] {
+export function readAllRecords(projectPath: string): EvalRunRecord[] {
   const historyPath = getEvalHistoryPath(projectPath);
 
   if (!fs.existsSync(historyPath)) {

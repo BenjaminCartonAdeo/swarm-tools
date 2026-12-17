@@ -17,6 +17,7 @@ import {
 import { asArguments } from "./errors";
 import { applyToolGuards, assertCallContext } from "./proxy-rules";
 import { dispatchSpecialTool, runBackendSpec } from "./proxy-backend";
+import { syncRuntimeProjectPath } from "./runtime";
 
 /** Local dispatch for `spec.kind === "local"`; injected by `registerTools`. */
 export type LocalDispatcher = (
@@ -45,6 +46,7 @@ export async function executeSpec(
   }
 
   const sessionID = await assertCallContext(runtime, context, spec.name);
+  await syncRuntimeProjectPath(runtime, sessionID);
   await assertPermission({
     sessionID,
     agent: context.agent as string,

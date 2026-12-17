@@ -6,7 +6,7 @@
  * - expected: validation criteria (min/max subtasks, required files)
  */
 
-export interface DecompositionTestCase {
+interface DecompositionTestCase {
   input: {
     task: string;
     context?: string;

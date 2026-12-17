@@ -15,7 +15,7 @@ const CATEGORY_PREFIXES = ["agent_", "task_", "message_", "file_"] as const;
 /**
  * True when the event should be shown for the given filter.
  */
-export function matchesFilter(event: AgentEvent, filter: EventFilter): boolean {
+function matchesFilter(event: AgentEvent, filter: EventFilter): boolean {
   if (filter === "all") return true;
   if (filter === event.type) return true;
   // Category prefix matching
@@ -27,7 +27,7 @@ export function matchesFilter(event: AgentEvent, filter: EventFilter): boolean {
 /**
  * Filter events and reverse them so the newest is first.
  */
-export function filterEvents(events: AgentEvent[], filter: EventFilter): AgentEvent[] {
+function filterEvents(events: AgentEvent[], filter: EventFilter): AgentEvent[] {
   const filtered = events.filter((event) => matchesFilter(event, filter));
   // Reverse to show newest first
   return [...filtered].reverse();

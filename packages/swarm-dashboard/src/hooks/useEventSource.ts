@@ -1,33 +1,17 @@
 /**
- * Generic EventSource hook with automatic reconnection
- * 
- * Features:
- * - Exponential backoff on connection failures (1s -> 2s -> 4s -> ... max 30s)
- * - Automatic reconnection on error/close
- * - lastEventId tracking for resumable streams
- * - Connection state management
- * - Cleanup on unmount
- * 
- * Based on SSE best practices:
- * - EventSource handles reconnection natively, but we wrap for state tracking
- * - lastEventId enables server-side replay from last received event
- * - Exponential backoff prevents server hammering on failures
+ * Generic EventSource hook with native reconnection
+ *
+ * EventSource reconnects on its own, honouring the server's `retry:` pacing
+ * and replaying from the last seen `id:` via `Last-Event-ID`. This hook only
+ * wraps it for connection-state tracking, cursor persistence across page
+ * reloads, and cleanup on unmount.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { UseEventSourceState } from "../lib/types";
 import { useCursorPersistence } from "./useCursorPersistence";
 
-const MAX_RETRY_DELAY = 30000; // 30 seconds
-const INITIAL_RETRY_DELAY = 1000; // 1 second
-
-export interface UseEventSourceOptions {
-  /** Enable automatic reconnection on error (default: true) */
-  reconnect?: boolean;
-  /** Initial retry delay in ms (default: 1000) */
-  initialRetryDelay?: number;
-  /** Maximum retry delay in ms (default: 30000) */
-  maxRetryDelay?: number;
+interface UseEventSourceOptions {
   /** Called when a message is received */
   onMessage?: (event: MessageEvent) => void;
   /** Called when connection opens */
@@ -41,9 +25,6 @@ export function useEventSource(
   options: UseEventSourceOptions = {}
 ) {
   const {
-    reconnect = true,
-    initialRetryDelay = INITIAL_RETRY_DELAY,
-    maxRetryDelay = MAX_RETRY_DELAY,
     onMessage,
     onOpen,
     onError,
@@ -55,8 +36,6 @@ export function useEventSource(
   });
 
   const eventSourceRef = useRef<EventSource | null>(null);
-  const retryTimeoutRef = useRef<number | null>(null);
-  const retryDelayRef = useRef(initialRetryDelay);
   const unmountedRef = useRef(false);
   
   // Cursor persistence for resumable streams
@@ -121,25 +100,16 @@ export function useEventSource(
           error: undefined,
         }));
         
-        // Reset retry delay on successful connection
-        retryDelayRef.current = initialRetryDelay;
-        
         // Use ref to get latest callback without causing reconnect
         onOpenRef.current?.();
       };
 
       es.onmessage = (event: MessageEvent) => {
         if (unmountedRef.current) return;
-        
-        // Track last event ID for resumable streams
-        // EventSource provides this via event.lastEventId (SSE id: field)
+
+        // Persist cursor to localStorage for page reload recovery.
+        // EventSource replays from the last seen id natively within a page.
         if (event.lastEventId) {
-          setState((prev) => ({
-            ...prev,
-            lastEventId: event.lastEventId,
-          }));
-          
-          // Persist cursor to localStorage for page reload recovery
           setCursor(event.lastEventId);
         }
         
@@ -149,39 +119,19 @@ export function useEventSource(
 
       es.onerror = () => {
         if (unmountedRef.current) return;
-        
+
+        // The browser reconnects on its own; only surface health state here.
         const error = new Error("EventSource connection error");
-        
+
         setState((prev) => ({
           ...prev,
           state: "error",
           error,
           retryCount: prev.retryCount + 1,
         }));
-        
+
         // Use ref to get latest callback without causing reconnect
         onErrorRef.current?.(error);
-        
-        // Close the connection
-        es.close();
-        
-        // Schedule reconnection if enabled
-        if (reconnect) {
-          const delay = Math.min(
-            retryDelayRef.current,
-            maxRetryDelay
-          );
-          
-          retryTimeoutRef.current = window.setTimeout(() => {
-            connect();
-          }, delay);
-          
-          // Exponential backoff
-          retryDelayRef.current = Math.min(
-            retryDelayRef.current * 2,
-            maxRetryDelay
-          );
-        }
       };
     } catch (error) {
       setState((prev) => ({
@@ -197,19 +147,14 @@ export function useEventSource(
   // Callbacks are stored in refs, so they don't need to be dependencies
   // This prevents reconnection when callbacks change (the key fix!)
   // getCursor and setCursor are stable (memoized by useCursorPersistence)
-  }, [url, reconnect, initialRetryDelay, maxRetryDelay, getCursor, setCursor]);
+  }, [url, getCursor, setCursor]);
 
   const disconnect = useCallback(() => {
     if (eventSourceRef.current) {
       eventSourceRef.current.close();
       eventSourceRef.current = null;
     }
-    
-    if (retryTimeoutRef.current) {
-      clearTimeout(retryTimeoutRef.current);
-      retryTimeoutRef.current = null;
-    }
-    
+
     setState((prev) => ({
       ...prev,
       state: "closed",
@@ -233,8 +178,6 @@ export function useEventSource(
 
   return {
     ...state,
-    /** Manually trigger reconnection */
-    reconnect: connect,
     /** Manually disconnect */
     disconnect,
   };

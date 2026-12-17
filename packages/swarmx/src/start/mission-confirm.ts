@@ -7,19 +7,27 @@
  */
 import { loadDraft } from "../workunit/drafts.js";
 import { getMission } from "../workunit/mission.js";
-import type { MissionDraft } from "./create.js";
+import { missionDraftHash, type MissionDraft } from "./create.js";
 import {
   TOOL,
   createFromDraft,
   createdFromExisting,
   emptyOutput,
+  guardMissionStart,
   loadRoster,
   resolveAgents,
+  workerPermissionViolations,
   type MissionToolDeps,
   type StartMissionInput,
   type StartMissionOutput,
 } from "./mission-create.js";
-import { asRecord, invalid } from "./mission-cells.js";
+import {
+  asRecord,
+  cellTableRows,
+  invalid,
+  renderCellTable,
+  renderCellWaves,
+} from "./mission-cells.js";
 import type { Violation } from "./types.js";
 
 function blankReason(decisions: StartMissionInput["decisions"]): Violation | null {
@@ -74,13 +82,22 @@ export async function confirmDraft(deps: MissionToolDeps, input: StartMissionInp
   const roster = await loadRoster(deps.runtime);
   const { agents, unresolved } = resolveAgents(draft.cells, roster, decisions);
   if (unresolved.length > 0) {
+    const cellView = cellTableRows(draft.cells, agents);
     return {
       ...emptyOutput(
         "needs_decisions",
-        `cannot resolve an agent for ${unresolved.join(", ")}; pass decisions with a reason per cell`,
+        [
+          `cannot resolve an agent for ${unresolved.join(", ")}; pass decisions with a reason per cell`,
+          "",
+          renderCellTable(cellView),
+          "",
+          renderCellWaves(cellView),
+          "",
+          "Décisions attendues : decisions: { <cell>: { agent, reason } } pour chaque cellule « à décider ».",
+        ].join("\n"),
       ),
       hash: row.hash,
-      cells: draft.cells.map((cell) => ({ key: cell.key, agent: agents[cell.key] ?? null, kind: cell.kind })),
+      cells: cellView,
       next_actions: [
         {
           tool: TOOL,
@@ -90,6 +107,33 @@ export async function confirmDraft(deps: MissionToolDeps, input: StartMissionInp
       ],
     };
   }
+  const permissionViolations = workerPermissionViolations(agents, roster);
+  if (permissionViolations.length > 0) {
+    const cellView = cellTableRows(draft.cells, agents);
+    return {
+      ...emptyOutput(
+        "invalid",
+        [
+          "invalid: a resolved worker agent cannot call the required swarm tools",
+          "",
+          renderCellTable(cellView),
+          "",
+          ...permissionViolations.map((violation) => `- ${violation.message}`),
+        ].join("\n"),
+      ),
+      hash: row.hash,
+      violations: permissionViolations,
+      cells: cellView,
+    };
+  }
+  const incomingMissionId = `swarmx-${missionDraftHash(draft)}`;
+  await guardMissionStart({
+    runtime: deps.runtime,
+    db: deps.db,
+    project: deps.project,
+    sessionId: deps.sessionId,
+    incomingMissionId,
+  });
   return createFromDraft(
     deps.runtime,
     deps.projectPath,

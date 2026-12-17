@@ -102,24 +102,41 @@ async function runNativeSetBudget(
  * Refuses `swarm_finish` while an epic still owes its consolidation.
  *
  * Rule: an epic with more than one work cell must be consolidated (a
- * `completed` consolidation) before the mission closes; a single-cell epic or a
- * mission whose attempts carry no epic needs nothing.
+ * `completed` consolidation) before the mission closes — but only when at least
+ * one work cell is actually completed (unit `DONE`, or closed-done in the hive).
+ * A mission whose cells were all refused or never dispatched has nothing to
+ * consolidate, so an unsuccessful mission can always be closed.
  *
  * Read-only and best effort: when `hive_cells` is unavailable the finish is
  * allowed — a backend read failure must not deadlock the coordinator. The
  * consolidation cell itself is not counted as a work cell.
  */
+/** A close reason that means "this cell landed"; anchored so `incomplete`/`not done` never match. */
+const CLOSED_DONE_REASON = /^(done|completed?|finished|shipped|merged)\b/i;
+
+function isClosedDoneWorkCell(cell: EpicChildCell): boolean {
+  const status = cell.status.trim().toLowerCase();
+  if (status !== "closed" && status !== "completed" && status !== "done") return false;
+  const reason = (cell.closedReason ?? "").trim();
+  // An empty reason says nothing; only a unit in state `DONE` may claim the cell.
+  return reason.length > 0 && CLOSED_DONE_REASON.test(reason);
+}
+
 async function assertConsolidationComplete(
   runtime: SwarmxRuntime,
   sessionID: string,
   consolidationState: ConsolidationState | undefined,
-  attemptEpicIDs: Iterable<string | undefined>,
+  units: readonly WorkUnit[],
 ): Promise<void> {
   const epicIDs = new Set<string>();
   if (consolidationState !== undefined) epicIDs.add(consolidationState.epicID);
-  for (const attemptEpicID of attemptEpicIDs) {
-    if (attemptEpicID !== undefined && attemptEpicID.length > 0) epicIDs.add(attemptEpicID);
+  for (const unit of units) {
+    const epicID = unit.evidence_json === null ? undefined : nativeEvidence(unit)?.epicID;
+    if (epicID !== undefined && epicID.length > 0) epicIDs.add(epicID);
   }
+  const doneCellIDs = new Set(
+    units.flatMap((unit) => (unit.state === "DONE" && unit.cell_id !== null ? [unit.cell_id] : [])),
+  );
   for (const epicID of epicIDs) {
     const consolidation = consolidationState?.epicID === epicID ? consolidationState : undefined;
     if (consolidation?.status === "completed") continue;
@@ -142,10 +159,26 @@ async function assertConsolidationComplete(
       (cell) => cell.id !== epicID && cell.id !== consolidation?.cellID,
     );
     if (workCells.length <= 1) continue;
+    const completed = workCells.filter(
+      (cell) => doneCellIDs.has(cell.id) || isClosedDoneWorkCell(cell),
+    );
+    // Nothing landed: an unsuccessful mission may close without a consolidation.
+    if (completed.length === 0) continue;
+    const remaining = workCells.filter((cell) => !completed.includes(cell));
+    const action =
+      remaining.length === 0
+        ? `All ${workCells.length} work cells are complete; the only remaining action is to complete the epic consolidation` +
+          `${consolidation === undefined ? "" : ` cell (${consolidation.cellID})`}, or close the mission as unsuccessful: ` +
+          `swarm_finish({ abandon: true, reason: "<why the mission is a no-go>" })`
+        : `Either complete the remaining cells (${remaining.map((cell) => cell.id).join(", ")}) ` +
+          `and their consolidation, or close the mission as unsuccessful: ` +
+          `swarm_finish({ abandon: true, reason: "<why the mission is a no-go>" })`;
     throw new LocalToolError(
       "swarm_finish",
       "conflict",
-      `consolidation required: epic ${epicID} has ${workCells.length} cells and no completed consolidation (${consolidation === undefined ? "none prepared" : `status=${consolidation.status}`})`,
+      `consolidation required: epic ${epicID} has ${workCells.length} work cells ` +
+        `(${completed.length} completed) and no completed consolidation ` +
+        `(${consolidation === undefined ? "none prepared" : `status=${consolidation.status}`}). ${action}`,
     );
   }
 }
@@ -257,7 +290,7 @@ async function runNativeFinish(
           runtime,
           scope.sessionID,
           parseNativeConsolidation(scope.mission.consolidation_json),
-          units.map((unit) => (unit.evidence_json === null ? undefined : nativeEvidence(unit)?.epicID)),
+          units,
         );
       }
     }
@@ -265,8 +298,14 @@ async function runNativeFinish(
     let mission: Mission;
     try {
       mission = abandon
-        ? await scope.runtime.commands.cancel(actor, { missionPk: scope.mission.id })
-        : await scope.runtime.commands.finish(actor, { missionPk: scope.mission.id });
+        ? await scope.runtime.commands.cancel(actor, {
+            missionPk: scope.mission.id,
+            ...(reason.length === 0 ? {} : { reason }),
+          })
+        : await scope.runtime.commands.finish(actor, {
+            missionPk: scope.mission.id,
+            ...(reason.length === 0 ? {} : { reason }),
+          });
     } catch (error) {
       if (error instanceof MissionNotDrainedError) {
         throw new LocalToolError(tool, "conflict", "mission has unrevoked worker attempts");

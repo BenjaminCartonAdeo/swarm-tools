@@ -30,6 +30,20 @@ test("swarm-coordinator asset denies direct implementation tools", () => {
   expect(text).toContain("action: shell");
 });
 
+test("swarm assets pin their models so an upgrade keeps them", () => {
+  // The model lives in the asset, not in a post-install patch: `swarmx upgrade`
+  // rewrites these files, so an unpinned model silently reverts to the default.
+  const expected = {
+    "swarm-coordinator.md": "model: opencode/subq-savant-1.4-free",
+    "swarm-worker.md": "model: opencode-go/deepseek-v4.1-flash",
+    "swarm-planner.md": "model: opencode-go/deepseek-v4.1-flash",
+    "swarm-researcher.md": "model: opencode-go/deepseek-v4.1-flash",
+  };
+  for (const [file, line] of Object.entries(expected)) {
+    expect(readFileSync(join(root, "assets/agents/swarm", file), "utf8")).toContain(line);
+  }
+});
+
 test("the worker protocol is compressed and keeps the closing contract", () => {
   const text = skill("swarm-worker-protocol", "SKILL.md");
   expect(text.split("\n").length).toBeLessThanOrEqual(60);

@@ -57,7 +57,6 @@ export {
 	closeSwarmMailLibSQL,
 	createInMemorySwarmMailLibSQL,
 	createInMemorySwarmMailLibSQL as createInMemorySwarmMail, // Alias for backward compatibility
-	getDatabasePath as getLibSQLDatabasePath,
 	getProjectTempDirName as getLibSQLProjectTempDirName,
 	getSwarmMailLibSQL,
 	hashProjectPath as hashLibSQLProjectPath,
@@ -80,7 +79,7 @@ export {
 // ============================================================================
 
 // Re-export checkSwarmHealth from correct location
-export { checkHealth as checkSwarmHealth } from "./streams/agent-mail";
+export { checkSwarmHealth } from "./streams/swarm-mail";
 
 // Auto-migration (project DB → global DB)
 export {
@@ -98,12 +97,64 @@ export type {
 	MigrationStats as AutoMigrationStats,
 	SourceType,
 } from "./streams/auto-migrate";
+// Stream event payload types (type-only: no Zod schemas reach consumers).
+// Cell*Event names are intentionally omitted: the hive module already exports
+// its own (different) Cell*Event interfaces from the root entrypoint.
 export type {
+	AgentActiveEvent,
+	AgentEvent,
+	AgentRegisteredEvent,
+	CassIndexedEvent,
+	CassSearchedEvent,
+	CassViewedEvent,
+	CheckpointCreatedEvent,
+	CompactionTriggeredEvent,
+	ContextCompactedEvent,
+	ContextInjectedEvent,
+	CoordinatorCompactionEvent,
+	CoordinatorDecisionEvent,
+	CoordinatorOutcomeEvent,
+	CoordinatorViolationEvent,
+	DecisionRecordedEvent,
 	DecompositionGeneratedEvent,
+	EpicCreatedEvent,
+	FileConflictEvent,
+	FileReleasedEvent,
+	FileReservedEvent,
+	HiveSyncedEvent,
+	HumanFeedbackEvent,
 	MailSessionState,
+	MemoryDeletedEvent,
+	MemoryFoundEvent,
+	MemoryStoredEvent,
+	MemoryUpdatedEvent,
+	MemoryValidatedEvent,
+	MessageAckedEvent,
+	MessageReadEvent,
+	MessageSentEvent,
+	ReviewCompletedEvent,
+	ReviewStartedEvent,
+	SkillCreatedEvent,
+	SkillLoadedEvent,
 	SubtaskOutcomeEvent,
+	SwarmCheckpointedEvent,
+	SwarmCompletedEvent,
+	SwarmDetectedEvent,
+	SwarmRecoveredEvent,
+	SwarmStartedEvent,
+	TaskBlockedEvent,
+	TaskCompletedEvent,
+	TaskProgressEvent,
+	TaskStartedEvent,
+	ThreadActivityEvent,
+	ThreadCreatedEvent,
+	ValidationCompletedEvent,
+	ValidationIssueEvent,
+	ValidationStartedEvent,
+	WorkerCompletedEvent,
+	WorkerSpawnedEvent,
 } from "./streams/events";
-// Event types and creation (from events.ts)
+// Event creation (from events.ts)
 export { createEvent } from "./streams/events";
 // Event store primitives (now using Drizzle via wrapper functions)
 // Projections (now using Drizzle via wrapper functions)
@@ -416,11 +467,9 @@ export {
 	transformIssue,
 	transformEvent,
 	transformDependency,
-	migrateLegacyHive,
 	type LegacyIssue,
 	type LegacyEvent,
 	type LegacyDependency,
-	type MigrationSummary as LegacyHiveMigrationSummary,
 } from "./migrations/legacy-hive-transformer";
 
 // Durable operation-keyed review feedback (idempotent swarm_review_feedback)
@@ -439,3 +488,19 @@ export {
 } from "./streams/review-feedback-store";
 export { isOperationIdUniqueViolation } from "./operation-id-conflict";
 export { createDecisionTraceWithReplay } from "./streams/decision-trace-store";
+
+// Durable deferred promises (distributed request/response over streams)
+export {
+	cleanupDeferreds,
+	createDeferred,
+	DurableDeferred,
+	DurableDeferredLive,
+	NotFoundError,
+	rejectDeferred,
+	resolveDeferred,
+	TimeoutError,
+} from "./streams/effect/index";
+export type {
+	DeferredConfig,
+	DeferredHandle,
+} from "./streams/effect/index";

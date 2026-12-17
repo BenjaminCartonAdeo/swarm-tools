@@ -353,6 +353,17 @@ describe("JSON Schemas", () => {
     }
   });
 
+  test("start-mission decisions is an open map keyed by cell", () => {
+    // A closed `{ agent, reason }` shape rejects the per-cell map the runtime
+    // reads (`{ <cellKey>: { agent, reason } }`) and demands keys that only
+    // exist per cell.
+    const spec = findToolSpec("swarm_start_mission");
+    const decisions = schemaProperties(spec as ToolSpec).decisions as Record<string, unknown>;
+    expect(decisions.type).toBe("object");
+    expect(decisions.additionalProperties).toMatchObject({ type: "object" });
+    expect(decisions.required).toBeUndefined();
+  });
+
   test("representative schemas keep V1 properties, required and enums", () => {
     const create = findToolSpec("hive_create");
     expect(create?.inputSchema.required).toEqual(["title"]);
@@ -378,6 +389,18 @@ describe("JSON Schemas", () => {
 
     const ready = findToolSpec("hive_ready");
     expect(schemaProperties(ready as ToolSpec)).toEqual({});
+  });
+
+  test("swarm_review_feedback exposes an explicit verdict override", () => {
+    const feedback = findToolSpec("swarm_review_feedback");
+    expect(feedback).toBeDefined();
+    const properties = schemaProperties(feedback as ToolSpec);
+    expect(properties.verdict).toMatchObject({
+      type: "string",
+      enum: ["approved", "needs_changes", "rejected"],
+    });
+    expect(String(feedback?.description)).toContain("verdict overrides status");
+    expect(feedback?.inputSchema.required).not.toContain("verdict");
   });
 
   test("swarm_review accepts an optional (possibly empty) path list for scoped diff generation", () => {

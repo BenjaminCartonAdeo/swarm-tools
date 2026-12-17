@@ -95,9 +95,19 @@ async function main(): Promise<void> {
   const readyPath = requiredEnv("SWARM_RACE_READY_PATH");
   const startPath = requiredEnv("SWARM_RACE_START_PATH");
   const db = await createLibSQLAdapter({ url: `file:${dbPath}` });
+  // Both race children initialise the same file: wait on the lock, don't fail.
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await db.query("PRAGMA busy_timeout = 10000");
+      await ensureWorkUnitSchema(db);
+      break;
+    } catch (error) {
+      if (!String(error).includes("SQLITE_BUSY") || attempt >= 100) throw error;
+      await Bun.sleep(50);
+    }
+  }
 
   try {
-    await ensureWorkUnitSchema(db);
     await Bun.write(readyPath, "ready\n");
     await waitForStart(startPath);
     const result = await runOperation(db, scenario, participant);

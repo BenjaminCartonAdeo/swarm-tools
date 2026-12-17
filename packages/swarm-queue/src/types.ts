@@ -3,7 +3,12 @@
  * Based on BullMQ types with swarm-specific extensions
  */
 
-import type { Job as BullJob, JobsOptions, QueueOptions, WorkerOptions } from "bullmq";
+import type {
+  Job as BullJob,
+  JobsOptions,
+  QueueOptions,
+  WorkerOptions,
+} from "bullmq";
 
 /**
  * Job data payload - generic to support different job types
@@ -25,114 +30,41 @@ export interface JobResult<T = unknown> {
 }
 
 /**
- * Job options - extends BullMQ JobsOptions with swarm-specific fields
+ * Job options - BullMQ's JobsOptions, unmodified.
+ *
+ * Job IDs default to nanoid when not provided (see SwarmQueue.addJob).
  */
-export interface JobOptions extends Omit<JobsOptions, "jobId"> {
-  /**
-   * Unique job ID - defaults to nanoid if not provided
-   */
-  jobId?: string;
+export type JobOptions = JobsOptions;
 
-  /**
-   * Priority (lower number = higher priority)
-   */
-  priority?: number;
-
-  /**
-   * Delay in milliseconds before job can be processed
-   */
-  delay?: number;
-
-  /**
-   * Number of times to retry failed jobs
-   */
-  attempts?: number;
-
-  /**
-   * Backoff strategy for retries
-   */
-  backoff?: {
-    type: "exponential" | "fixed";
-    delay: number;
-  };
-
-  /**
-   * Remove job on completion
-   */
-  removeOnComplete?: boolean | number;
-
-  /**
-   * Remove job on failure
-   */
-  removeOnFail?: boolean | number;
+/**
+ * Redis connection options (passed to ioredis)
+ */
+interface QueueConnectionOptions {
+  host?: string;
+  port?: number;
+  password?: string;
+  db?: number;
 }
 
 /**
- * Queue configuration - extends BullMQ QueueOptions
+ * Queue configuration - BullMQ QueueOptions plus name/connection
  */
-export interface QueueConfig extends Omit<QueueOptions, "connection"> {
-  /**
-   * Queue name
-   */
+export type QueueConfig = Omit<QueueOptions, "connection"> & {
+  /** Queue name */
   name: string;
-
-  /**
-   * Redis connection options (passed to ioredis)
-   */
-  connection?: {
-    host?: string;
-    port?: number;
-    password?: string;
-    db?: number;
-  };
-
-  /**
-   * Default job options for all jobs in this queue
-   */
-  defaultJobOptions?: JobOptions;
-}
+  /** Redis connection options */
+  connection?: QueueConnectionOptions;
+};
 
 /**
- * Worker configuration - extends BullMQ WorkerOptions
+ * Worker configuration - BullMQ WorkerOptions plus queueName/connection
  */
-export interface WorkerConfig extends Omit<WorkerOptions, "connection"> {
-  /**
-   * Queue name to process
-   */
+export type WorkerConfig = Omit<WorkerOptions, "connection"> & {
+  /** Queue name to process */
   queueName: string;
-
-  /**
-   * Redis connection options (passed to ioredis)
-   */
-  connection?: {
-    host?: string;
-    port?: number;
-    password?: string;
-    db?: number;
-  };
-
-  /**
-   * Number of concurrent jobs to process
-   */
-  concurrency?: number;
-
-  /**
-   * Max number of jobs to process per worker
-   */
-  maxStalledCount?: number;
-
-  /**
-   * Stalled job check interval (ms)
-   */
-  stalledInterval?: number;
-}
-
-/**
- * Job processor function type
- */
-export type JobProcessor<T = unknown, R = unknown> = (
-  job: BullJob<JobData<T>>
-) => Promise<JobResult<R>>;
+  /** Redis connection options */
+  connection?: QueueConnectionOptions;
+};
 
 /**
  * Queue client interface - facade for BullMQ Queue
@@ -170,26 +102,6 @@ export interface QueueClient {
 
   /**
    * Close queue connection
-   */
-  close(): Promise<void>;
-}
-
-/**
- * Worker client interface - facade for BullMQ Worker
- */
-export interface WorkerClient {
-  /**
-   * Start processing jobs
-   */
-  start(): Promise<void>;
-
-  /**
-   * Stop processing jobs
-   */
-  stop(): Promise<void>;
-
-  /**
-   * Close worker connection
    */
   close(): Promise<void>;
 }

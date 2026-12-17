@@ -6,7 +6,7 @@
  * Split out of `catalog.ts` verbatim (Task 6); declarations unchanged.
  */
 import { SWARM_STATUS_SPEC } from "./status";
-import { arr, bool, enumOf, local, num, obj, str } from "./spec-builder";
+import { arr, bool, enumOf, local, num, obj, record, str } from "./spec-builder";
 import { PROXIED_SPECS } from "./specs-proxied";
 import type { ToolSpec } from "../types";
 
@@ -67,17 +67,17 @@ export const LOCAL_SPECS: readonly ToolSpec[] = [
   ),
   local(
     "swarm_subtask_prompt",
-    "Generate the assigned cell's V2 subagent prompt. Embeds the worker protocol exactly once; fails closed with a load-or-stop instruction when the host cannot supply it. Requires at least one file path and does not dispatch.",
+    "Generate the assigned cell's V2 subagent prompt, or read its frozen rendered prompt when only bead_id and epic_id are given. Embeds the worker protocol exactly once; fails closed with a load-or-stop instruction when the host cannot supply it. Does not dispatch.",
     {
-      agent_name: str("Agent name"),
+      agent_name: str("Agent name (required when rendering a new prompt)"),
       bead_id: str("Cell ID"),
       epic_id: str("Epic ID"),
-      subtask_title: str("Subtask title"),
-      subtask_description: str("Description"),
-      files: arr(str(), "Files to work on"),
+      subtask_title: str("Subtask title (required when rendering a new prompt)"),
+      subtask_description: str("Description (required when rendering a new prompt)"),
+      files: arr(str(), "Files to work on (required when rendering a new prompt)"),
       shared_context: str("Shared context"),
     },
-    ["agent_name", "bead_id", "epic_id", "subtask_title", "files"],
+    ["bead_id", "epic_id"],
   ),
   local(
     "swarm_agent_audit",
@@ -99,7 +99,7 @@ export const LOCAL_SPECS: readonly ToolSpec[] = [
   ),
   local(
     "swarm_cancel_completion",
-    "Coordinator-only: cancel a pending completion without a review receipt. Requires an explicit reason; preserves history and frees the cell for retry or blocked.",
+    "Coordinator-only: cancel a pending completion, or reap an attempt whose worker never submitted, without a review receipt. Requires an explicit reason; preserves history and frees the cell for retry.",
     { bead_id: str("Cell ID"), reason: str("Cancellation reason", { minLength: 1 }) },
     ["bead_id", "reason"],
   ),
@@ -182,12 +182,15 @@ export const LOCAL_SPECS: readonly ToolSpec[] = [
       mode: enumOf(["audit", "dev"], "Mission mode (default: audit when no cell is work)"),
       confirm: str("Draft hash returned by the previous call; creates the mission"),
       accept_risk: bool("Consent to cells × per-cell iterations > max_spawns (only when given)"),
-      decisions: obj(
-        {
-          agent: str("Chosen agent id"),
-          reason: str("Why this agent (non-blank)"),
-        },
-        ["agent", "reason"],
+      decisions: record(
+        obj(
+          {
+            agent: str("Chosen agent id"),
+            reason: str("Why this agent (non-blank)"),
+          },
+          ["agent", "reason"],
+        ),
+        "Per-cell decisions keyed by cell key; required only for cells the resolver cannot place",
       ),
     },
     [],

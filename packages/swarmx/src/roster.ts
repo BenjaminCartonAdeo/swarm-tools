@@ -18,7 +18,7 @@
  * duplicated one is normalized.
  */
 
-import type { RetryRootCause } from "./types";
+import type { AgentPermissionRule, RetryRootCause } from "./types";
 
 /** Agent fields used for resolution (subset of `Agent.Info`). */
 export interface RosterAgent {
@@ -27,6 +27,40 @@ export interface RosterAgent {
   readonly description?: string;
   readonly mode: "subagent" | "primary" | "all";
   readonly hidden: boolean;
+  readonly permissions?: readonly AgentPermissionRule[];
+}
+
+/** Tools a swarmx worker must be allowed to call to complete the protocol. */
+export const REQUIRED_WORKER_TOOLS = ["swarm_complete", "swarmmail_init", "swarm_progress"] as const;
+
+/** Last matching ordered permission rule effect for a tool, if any. */
+function lastPermissionEffect(
+  permissions: readonly AgentPermissionRule[],
+  tool: string,
+): AgentPermissionRule["effect"] | undefined {
+  let effect: AgentPermissionRule["effect"] | undefined;
+  for (const rule of permissions) {
+    const actionMatches = rule.action === "*" || rule.action === tool;
+    const resourceMatches = rule.resource === "*" || rule.resource === tool;
+    if (actionMatches && resourceMatches) effect = rule.effect;
+  }
+  return effect;
+}
+
+/**
+ * Lists the required worker tools denied by the agent's ordered permissions.
+ *
+ * OpenCode evaluates rules in order and the last matching rule wins (action
+ * and resource both match exact values or `*`). An absent or empty permission
+ * list keeps the permissive default; an unmatched tool is allowed.
+ */
+export function agentMissingWorkerTools(
+  agent: Pick<RosterAgent, "permissions">,
+  tools: readonly string[] = REQUIRED_WORKER_TOOLS,
+): string[] {
+  const permissions = agent.permissions;
+  if (permissions === undefined || permissions.length === 0) return [];
+  return tools.filter((tool) => lastPermissionEffect(permissions, tool) === "deny");
 }
 
 /** Minimal cell shape accepted by the resolver. */
@@ -311,16 +345,8 @@ const MARKER_PATTERN = /<!--\s*swarmx:cell=[^<>]*?-->/gi;
 /** Safe marker id: no whitespace, separator or tag delimiter. */
 const SAFE_ID = /^[^\s;<>]+$/;
 
-function stripMarkers(text: string): string {
+export function stripMarkers(text: string): string {
   return text.replace(MARKER_PATTERN, "");
-}
-
-/** Keeps the first occurrence of `needle`, drops every later one. */
-function dedupeOccurrences(text: string, needle: string): string {
-  const first = text.indexOf(needle);
-  if (first === -1) return text;
-  const end = first + needle.length;
-  return text.slice(0, end) + text.slice(end).split(needle).join("");
 }
 
 /** Number of non-overlapping `needle` occurrences in `text`. */

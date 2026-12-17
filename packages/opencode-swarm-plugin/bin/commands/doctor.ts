@@ -16,6 +16,7 @@
  */
 
 import type { DatabaseAdapter } from "swarm-mail";
+import { green, red, yellow, dim, bold, cyan } from "../swarm/ui.js";
 
 // ============================================================================
 // Types
@@ -45,17 +46,6 @@ export interface DoctorReport {
   fixed: number;
   timestamp: string;
 }
-
-// ============================================================================
-// Color utilities (inline to avoid cross-module deps)
-// ============================================================================
-
-const green = (s: string) => `\x1b[32m${s}\x1b[0m`;
-const red = (s: string) => `\x1b[31m${s}\x1b[0m`;
-const yellow = (s: string) => `\x1b[33m${s}\x1b[0m`;
-const dim = (s: string) => `\x1b[2m${s}\x1b[0m`;
-const bold = (s: string) => `\x1b[1m${s}\x1b[0m`;
-const cyan = (s: string) => `\x1b[36m${s}\x1b[0m`;
 
 // ============================================================================
 // Individual Health Checks
@@ -613,46 +603,4 @@ export function parseDoctorArgs(args: string[]): DoctorOptions {
     fix: args.includes("--fix"),
     json: args.includes("--json"),
   };
-}
-
-/**
- * Execute the enhanced doctor command
- * Called from swarm.ts when `swarm doctor --deep` is used
- */
-export async function doctorDeep(args: string[] = []) {
-  const options = parseDoctorArgs(args);
-
-  // Dynamic import to keep the module testable
-  const { getSwarmMailLibSQL, createHiveAdapter } = await import("swarm-mail");
-
-  const projectPath = process.cwd();
-
-  try {
-    // Get database connections
-    const swarmMail = await getSwarmMailLibSQL(projectPath);
-    const db = await swarmMail.getDatabase();
-
-    // Ensure hive schema exists
-    const hiveAdapter = createHiveAdapter(db, projectPath);
-    await hiveAdapter.runMigrations();
-
-    // Run the doctor
-    const report = await runDoctor(db, options);
-
-    // Output
-    if (options.json) {
-      console.log(JSON.stringify(report, null, 2));
-    } else {
-      console.log(formatDoctorReport(report, options));
-    }
-
-    // Exit with error code if issues found
-    if (report.failed > 0 && !options.fix) {
-      process.exit(1);
-    }
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    console.error(red(`Doctor failed: ${msg}`));
-    process.exit(1);
-  }
 }

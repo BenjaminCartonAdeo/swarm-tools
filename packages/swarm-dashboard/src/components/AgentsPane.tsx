@@ -10,15 +10,14 @@ import { AgentCard } from "./AgentCard";
 import { useAgentGroups } from "../hooks/useAgentGroups";
 import type { AgentEvent, ConnectionState } from "../lib/types";
 
-export interface AgentsPaneProps {
-  /** Events array from useSwarmEvents or useWebSocket hook */
+interface AgentsPaneProps {
+  /** Events array from useSwarmEvents hook */
   events: AgentEvent[];
   /** Connection state */
   state: ConnectionState | "disconnected";
 }
 
 export function AgentsPane({ events, state }: AgentsPaneProps) {
-  console.log("[AgentsPane] events:", events.length, "state:", state);
   
   // Track collapsed projects
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(new Set());

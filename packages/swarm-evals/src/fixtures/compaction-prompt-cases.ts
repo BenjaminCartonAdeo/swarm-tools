@@ -15,7 +15,7 @@ import type { CompactionPrompt } from "opencode-swarm-plugin/compaction-prompt-s
 /**
  * Compaction prompt test case structure
  */
-export interface CompactionPromptTestCase {
+interface CompactionPromptTestCase {
 	name: string;
 	description: string;
 	/**

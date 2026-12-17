@@ -313,6 +313,61 @@ export const swarm_spawn_researcher = tool({
 });
 
 /**
+ * Detect a retry envelope produced by `swarm_spawn_retry`.
+ *
+ * The header is anchored at line start so incidental mentions of
+ * "RETRY ATTEMPT" inside task text do not trigger unwrapping.
+ */
+const RETRY_ENVELOPE_HEADER = /^⚠️ \*\*RETRY ATTEMPT/m;
+const RETRY_ORIGINAL_TASK_MARKER = /^## ORIGINAL TASK[ \t]*$/m;
+const RETRY_YOUR_MISSION_MARKER = /^## YOUR MISSION[ \t]*$/gm;
+const RETRY_UNWRAP_MAX_DEPTH = 10;
+
+/**
+ * Strip retry envelopes that were embedded as the "original task".
+ *
+ * Coordinators sometimes retry a retry, passing the previous retry prompt as
+ * `original_prompt`. Embedding that verbatim nests envelopes (and duplicates
+ * every stale `## ISSUES FROM PREVIOUS ATTEMPT` section), which bloats the
+ * prompt and buries the real task. Unwrapping keeps exactly one envelope.
+ *
+ * Returns the input unchanged when it carries no retry envelope or when the
+ * envelope is malformed. Recursion is capped to avoid pathological input.
+ */
+function unwrapRetryPrompt(prompt: string, depth = 0): string {
+  if (depth >= RETRY_UNWRAP_MAX_DEPTH) {
+    return prompt;
+  }
+  if (!RETRY_ENVELOPE_HEADER.test(prompt)) {
+    return prompt;
+  }
+
+  const startMatch = RETRY_ORIGINAL_TASK_MARKER.exec(prompt);
+  if (!startMatch) {
+    return prompt;
+  }
+  const bodyStart = startMatch.index + startMatch[0].length;
+
+  // Use the LAST "## YOUR MISSION" so a task body that itself contains that
+  // header is not truncated; for a single well-formed envelope this is the
+  // same marker as "the next one".
+  const missionIndexes = [...prompt.matchAll(RETRY_YOUR_MISSION_MARKER)]
+    .map((match) => match.index)
+    .filter((index) => index > bodyStart);
+  const bodyEnd = missionIndexes[missionIndexes.length - 1];
+  if (bodyEnd === undefined) {
+    return prompt;
+  }
+
+  const body = prompt.slice(bodyStart, bodyEnd).trim();
+  if (!body) {
+    return prompt;
+  }
+
+  return unwrapRetryPrompt(body, depth + 1);
+}
+
+/**
  * Generate retry prompt for a worker that needs to fix issues from review feedback
  * 
  * Coordinators use this when swarm_review_feedback returns "needs_changes".
@@ -400,6 +455,9 @@ Review this carefully - some changes may be correct and should be preserved.`
 
     // Build the retry prompt — the ceiling comes from the mission budget.
     const maxAttempts = args.max_attempts ?? 3;
+    // A retry of a retry passes the previous retry prompt as original_prompt.
+    // Unwrap it so this envelope is not nested inside the previous one.
+    const originalPrompt = unwrapRetryPrompt(args.original_prompt);
     const retryPrompt = `⚠️ **RETRY ATTEMPT ${args.attempt}/${maxAttempts}**
 
 This is a retry of a previously attempted subtask. The coordinator reviewed the previous attempt and found issues that need to be fixed.
@@ -410,7 +468,7 @@ ${diffSection}
 
 ## ORIGINAL TASK
 
-${args.original_prompt}
+${originalPrompt}
 
 ## YOUR MISSION
 

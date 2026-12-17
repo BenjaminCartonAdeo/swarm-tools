@@ -82,17 +82,6 @@ describe("token watchdog classification", () => {
     expect(watchdog.evaluate("ses", 310_000)?.level).toBe("warning");
   });
 
-  test("reset(sessionID) forgets one session; reset() forgets all", () => {
-    const watchdog = createTokenWatchdog();
-    expect(watchdog.evaluate("ses-a", 310_000)?.level).toBe("warning");
-    expect(watchdog.evaluate("ses-b", 310_000)?.level).toBe("warning");
-    watchdog.reset("ses-a");
-    expect(watchdog.evaluate("ses-a", 310_000)?.level).toBe("warning");
-    expect(watchdog.evaluate("ses-b", 310_000)).toBeUndefined();
-    watchdog.reset();
-    expect(watchdog.evaluate("ses-b", 310_000)?.level).toBe("warning");
-  });
-
   test("non-finite and negative counts are ignored", () => {
     const watchdog = createTokenWatchdog();
     expect(watchdog.evaluate("ses", Number.NaN)).toBeUndefined();
@@ -102,9 +91,59 @@ describe("token watchdog classification", () => {
     expect(watchdog.evaluate("ses", 310_000)?.level).toBe("warning");
   });
 
-  test("invalid custom thresholds are rejected", () => {
-    expect(() => createTokenWatchdog({ warnAt: 0 })).toThrow(RangeError);
-    expect(() => createTokenWatchdog({ warnAt: 500, noticeAt: 300 })).toThrow(RangeError);
+  test("default options use the production constants", () => {
+    const watchdog = createTokenWatchdog({});
+    expect(watchdog.evaluate("ses", TOKEN_WARN_THRESHOLD - 1)).toBeUndefined();
+    const warning = watchdog.evaluate("ses", TOKEN_WARN_THRESHOLD);
+    expect(warning?.level).toBe("warning");
+    expect(warning?.threshold).toBe(TOKEN_WARN_THRESHOLD);
+    const notice = watchdog.evaluate("ses", TOKEN_NOTICE_THRESHOLD);
+    expect(notice?.level).toBe("notice");
+    expect(notice?.threshold).toBe(TOKEN_NOTICE_THRESHOLD);
+  });
+
+  test("custom thresholds are honored", () => {
+    const watchdog = createTokenWatchdog({ warnAt: 100, noticeAt: 200 });
+    expect(watchdog.evaluate("ses", 99)).toBeUndefined();
+    const warning = watchdog.evaluate("ses", 100);
+    expect(warning?.level).toBe("warning");
+    expect(warning?.threshold).toBe(100);
+    const notice = watchdog.evaluate("ses", 200);
+    expect(notice?.level).toBe("notice");
+    expect(notice?.threshold).toBe(200);
+  });
+
+  test.each([
+    [{ warnAt: 0 }, "zero warnAt"],
+    [{ warnAt: -10 }, "negative warnAt"],
+    [{ warnAt: 500_000, noticeAt: 500_000 }, "equal thresholds"],
+    [{ warnAt: 600_000 }, "warnAt above default noticeAt"],
+    [{ noticeAt: -1 }, "negative noticeAt"],
+    [{ warnAt: Number.NaN }, "NaN warnAt"],
+  ])("rejects invalid options %p (%s) with RangeError", (options) => {
+    expect(() => createTokenWatchdog(options)).toThrow(RangeError);
+  });
+
+  test("reset(sessionID) forgets only that session", () => {
+    const watchdog = createTokenWatchdog();
+    expect(watchdog.evaluate("ses-a", 310_000)?.level).toBe("warning");
+    expect(watchdog.evaluate("ses-b", 310_000)?.level).toBe("warning");
+
+    watchdog.reset("ses-a");
+
+    expect(watchdog.evaluate("ses-a", 310_000)?.level).toBe("warning");
+    expect(watchdog.evaluate("ses-b", 320_000)).toBeUndefined();
+  });
+
+  test("reset() forgets every session", () => {
+    const watchdog = createTokenWatchdog();
+    expect(watchdog.evaluate("ses-a", 510_000)?.level).toBe("notice");
+    expect(watchdog.evaluate("ses-b", 310_000)?.level).toBe("warning");
+
+    watchdog.reset();
+
+    expect(watchdog.evaluate("ses-a", 310_000)?.level).toBe("warning");
+    expect(watchdog.evaluate("ses-b", 310_000)?.level).toBe("warning");
   });
 });
 

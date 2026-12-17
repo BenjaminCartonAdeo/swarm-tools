@@ -495,11 +495,6 @@ export const allTools = {
 } as const;
 
 /**
- * Type for CLI tool names (all available tools)
- */
-export type CLIToolName = keyof typeof allTools;
-
-/**
  * Re-export storage module
  *
  * Includes:
@@ -507,7 +502,6 @@ export type CLIToolName = keyof typeof allTools;
  * - getStorage, setStorage, resetStorage - Global instance management
  * - InMemoryStorage, SemanticMemoryStorage - Storage implementations
  * - isSemanticMemoryAvailable - Availability check
- * - DEFAULT_STORAGE_CONFIG - Default configuration
  *
  * Types:
  * - LearningStorage - Unified storage interface
@@ -522,7 +516,6 @@ export {
   InMemoryStorage,
   SemanticMemoryStorage,
   isSemanticMemoryAvailable,
-  DEFAULT_STORAGE_CONFIG,
   type LearningStorage,
   type StorageConfig,
   type StorageBackend,

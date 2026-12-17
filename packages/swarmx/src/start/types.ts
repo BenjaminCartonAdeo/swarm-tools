@@ -43,6 +43,7 @@ export type ViolationCode =
   | "bad_complexity"
   | "budget_exceeded"
   | "acceptance_command_not_allowed"
+  | "agent_swarm_tools_denied"
   | "plan_import";
 
 export interface Violation {

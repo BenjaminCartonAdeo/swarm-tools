@@ -13,7 +13,7 @@ import { getMission } from "./shared.js";
 const FORCE_GUARD_SQL = `EXISTS (SELECT 1 FROM swarmx_missions m WHERE m.id = ? AND m.session_id = ? AND m.fence = ? AND m.state = 'CLOSING')
   AND NOT EXISTS (SELECT 1 FROM swarmx_work_units lu WHERE lu.mission_pk = ? AND lu.state NOT IN ${TERMINAL_WORK_UNIT_STATES_SQL}
     AND NOT (lu.state IN ('PUBLISHING', 'RETURNING') AND EXISTS (
-      SELECT 1 FROM swarmx_effects fe WHERE fe.unit_id = lu.id AND fe.state = 'failed_mandatory')))`;
+      SELECT 1 FROM swarmx_effects fe WHERE fe.unit_id = lu.id AND fe.state IN ('failed_mandatory', 'unknown'))))`;
 
 /**
  * Coordinator forced close: (1) orphan unfinished effects and clear claim tokens, (2) fail evidenced units,

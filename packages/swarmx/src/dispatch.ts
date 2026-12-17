@@ -18,6 +18,7 @@ import type { WorkUnitRuntime } from "./workunit/ports";
 import { getMission } from "./workunit/mission";
 import { listUnits } from "./workunit/mission";
 import { assertGate, DISPATCH_TOOL_NAME, loadGateContext } from "./workunit/gate";
+import { asRecord } from "./start/mission-cells";
 
 export { DISPATCH_TOOL_NAME, extractCellMarker } from "./workunit/gate";
 
@@ -41,16 +42,8 @@ export type DispatchAfterEvent = DispatchBeforeEvent &
     | { readonly status: "error"; readonly error: unknown }
   );
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-/** Canonicalizes a prompt for byte comparison (`\r\n` → `\n`, then trailing whitespace). */
-export function normalizePrompt(text: string): string {
-  return text.replace(/\r\n/g, "\n").trimEnd();
-}
+/** Canonicalizes a prompt for byte comparison — re-exported for the dispatch gate. */
+export { normalizePrompt } from "./start/prompt";
 
 /**
  * Gate evaluated before a `subagent` call executes.
@@ -96,7 +89,7 @@ export async function settleAfter(
 
 function childSessionID(result: unknown): string | undefined {
   const record = asRecord(result);
-  if (record === undefined) return undefined;
+  if (record === null) return undefined;
   for (const key of ["sessionID", "sessionId", "session_id", "workerSessionID", "worker_session_id"]) {
     if (typeof record[key] === "string" && record[key].length > 0) return record[key];
   }

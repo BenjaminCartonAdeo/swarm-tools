@@ -4,6 +4,7 @@ import { asProjectPath } from "../project-path";
 import {
   LocalToolError,
   type ConsolidationState,
+  type MissionCellSnapshot,
   type SwarmxRuntime,
   type ToolExecuteContextLike,
   type ToolExecuteResult,
@@ -11,8 +12,13 @@ import {
 import { derivedCellStatus } from "../workunit/derived-status";
 import { listEffects } from "../workunit/effects";
 import { listUnits } from "../workunit/mission";
-import { nextActionsForUnit, type NextAction } from "../workunit/next-actions";
+import {
+  dedupeNextActions,
+  nextActionsForUnit,
+  type NextAction,
+} from "../workunit/next-actions";
 import { projectMission } from "../workunit/projection";
+import { readReviewFeedback } from "../workunit/review-feedback";
 import type { Mission, WorkUnit } from "../workunit/schema";
 import { listCellSpecs } from "../workunit/specs";
 import { asArguments, nativeConflict, parseEpicCells, requireStringInput } from "./errors";
@@ -46,7 +52,150 @@ interface MissionStatusCell {
     readonly reason: string;
     readonly at: number;
   }[];
+  /** Reviewer feedback, normalised; `null` when the cell has no review. */
+  readonly review_feedback: ReturnType<typeof readReviewFeedback>;
   readonly next_actions: readonly NextAction[];
+}
+
+interface StatusCellEntry {
+  readonly id: string;
+  readonly title?: string;
+  readonly status?: string;
+  readonly attempts: number;
+}
+
+type CellSpecRow = Awaited<ReturnType<typeof listCellSpecs>>[number];
+
+interface HiveScope {
+  readonly adapter: ReturnType<typeof hiveFor>;
+  readonly path: NonNullable<ReturnType<typeof asProjectPath>>;
+  readonly epicId: string;
+}
+
+function resolveHiveScope(
+  native: NonNullable<SwarmxRuntime["workUnit"]>,
+  mission: Mission,
+  projectPath: string | undefined,
+): HiveScope | undefined {
+  if (projectPath === undefined || mission.epic_id === null) return undefined;
+  const path = asProjectPath(projectPath);
+  if (path === undefined) return undefined;
+  return { adapter: hiveFor(native.db, path), path, epicId: mission.epic_id };
+}
+
+function buildProjectedCellMap(projected: readonly MissionCellSnapshot[]): Map<string, StatusCellEntry> {
+  const cells = new Map<string, StatusCellEntry>();
+  for (const cell of projected) {
+    cells.set(cell.id, {
+      id: cell.id,
+      ...(cell.title === undefined ? {} : { title: cell.title }),
+      ...(cell.status === undefined ? {} : { status: cell.status }),
+      attempts: cell.attempts,
+    });
+  }
+  return cells;
+}
+
+function mergeHiveCells(
+  cells: Map<string, StatusCellEntry>,
+  hiveCells: readonly { readonly id: string; readonly title: string; readonly status: string }[],
+  epicId: string,
+): void {
+  for (const cell of hiveCells) {
+    if (cell.id === epicId) continue;
+    const existing = cells.get(cell.id);
+    cells.set(cell.id, {
+      id: cell.id,
+      title: existing?.title ?? cell.title,
+      status: existing?.status ?? cell.status,
+      attempts: existing?.attempts ?? 0,
+    });
+  }
+}
+
+async function collectBlockedBy(
+  scope: HiveScope | undefined,
+  cellId: string,
+): Promise<string[]> {
+  if (scope === undefined) return [];
+  const dependencies = await scope.adapter.getDependencies(scope.path, cellId);
+  const blockedBy: string[] = [];
+  for (const dependency of dependencies) {
+    const target = await scope.adapter.getCell(scope.path, dependency.depends_on_id);
+    if (target === null || target.status !== "closed") blockedBy.push(dependency.depends_on_id);
+  }
+  return blockedBy;
+}
+
+async function unmetDependencies(
+  scope: HiveScope | undefined,
+  cellId: string,
+  spec: CellSpecRow | undefined,
+  specKeys: ReadonlyMap<string, string>,
+): Promise<string[]> {
+  const blockedBy = await collectBlockedBy(scope, cellId);
+  const waivedKeys = new Set((spec?.waived ?? []).map((entry) => entry.dependencyId));
+  return blockedBy.filter((dependencyCellId) => {
+    const key = specKeys.get(dependencyCellId);
+    return key === undefined || !waivedKeys.has(key);
+  });
+}
+
+function waivedDependenciesField(
+  spec: CellSpecRow | undefined,
+): { waived_dependencies?: MissionStatusCell["waived_dependencies"] } {
+  if (spec === undefined || spec.waived.length === 0) return {};
+  return {
+    waived_dependencies: spec.waived.map((entry) => ({
+      dependency_id: entry.dependencyId,
+      reason: entry.reason,
+      at: entry.at,
+    })),
+  };
+}
+
+interface BuildStatusCellInput {
+  readonly cell: StatusCellEntry;
+  readonly unit: WorkUnit | undefined;
+  readonly db: NonNullable<SwarmxRuntime["workUnit"]>["db"];
+  readonly scope: HiveScope | undefined;
+  readonly spec: CellSpecRow | undefined;
+  readonly specKeys: ReadonlyMap<string, string>;
+}
+
+async function buildMissionStatusCell(input: BuildStatusCellInput): Promise<MissionStatusCell> {
+  const { cell, unit, db, scope, spec, specKeys } = input;
+  const effects = unit === undefined ? [] : await listEffects(db, unit.id);
+  const unmet = await unmetDependencies(scope, cell.id, spec, specKeys);
+  return {
+    cell_id: cell.id,
+    derived_status: derivedCellStatus({
+      hiveStatus: unit === undefined ? (cell.status ?? null) : null,
+      unit: unit ?? null,
+      blockedBy: unmet,
+    }),
+    ...(unit === undefined ? {} : { unit_state: unit.state }),
+    effects: effects.map((effect) => ({ kind: effect.kind, state: effect.state, attempt: effect.attempt })),
+    blocked_by: unmet,
+    ...waivedDependenciesField(spec),
+    review_feedback: unit === undefined ? null : readReviewFeedback(unit),
+    next_actions: unit === undefined ? [] : nextActionsForUnit(unit, effects),
+  };
+}
+
+function buildMissionNextActions(views: readonly MissionStatusCell[]): NextAction[] {
+  const nextActions: NextAction[] = [];
+  const allDone = views.length > 0 && views.every((view) => view.derived_status === "done");
+  if (allDone) {
+    nextActions.push({ tool: "swarm_finish", why: "Every cell is done; close the mission." });
+  } else {
+    for (const view of views) {
+      if (view.derived_status !== "needs_changes") continue;
+      const retry = view.next_actions.find((action) => action.tool === "swarm_spawn_retry");
+      if (retry !== undefined) nextActions.push(retry);
+    }
+  }
+  return dedupeNextActions(nextActions);
 }
 
 /**
@@ -65,90 +214,32 @@ async function missionStatusCellView(
 ): Promise<{ cells: MissionStatusCell[]; nextActions: NextAction[] }> {
   const projected = await native.store.loadCells(projectID, sessionID);
   const units = await listUnits(native.db, mission.id);
-  const cells = new Map<string, { id: string; title?: string; status?: string; attempts: number }>();
-  for (const cell of projected) {
-    cells.set(cell.id, {
-      id: cell.id,
-      ...(cell.title === undefined ? {} : { title: cell.title }),
-      ...(cell.status === undefined ? {} : { status: cell.status }),
-      attempts: cell.attempts,
-    });
-  }
-  const path = projectPath === undefined ? undefined : asProjectPath(projectPath);
-  const adapter = path === undefined ? undefined : hiveFor(native.db, path);
+  const cells = buildProjectedCellMap(projected);
+  const scope = resolveHiveScope(native, mission, projectPath);
   // Hive dependency edges belong to the epic's children; a mission without an
   // epic has no Hive scope, so the ledger projection is the whole truth.
-  const hiveScoped = adapter !== undefined && path !== undefined && mission.epic_id !== null;
-  if (hiveScoped && adapter !== undefined && path !== undefined && mission.epic_id !== null) {
-    const hiveCells = await adapter.queryCells(path, { parent_id: mission.epic_id, limit: 200 });
-    for (const cell of hiveCells) {
-      if (cell.id === mission.epic_id) continue;
-      const existing = cells.get(cell.id);
-      cells.set(cell.id, {
-        id: cell.id,
-        title: existing?.title ?? cell.title,
-        status: existing?.status ?? cell.status,
-        attempts: existing?.attempts ?? 0,
-      });
-    }
+  if (scope !== undefined) {
+    const hiveCells = await scope.adapter.queryCells(scope.path, { parent_id: scope.epicId, limit: 200 });
+    mergeHiveCells(cells, hiveCells, scope.epicId);
   }
-  const views: MissionStatusCell[] = [];
-  const ordered = [...cells.values()].sort((left, right) => left.id.localeCompare(right.id));
   const specs = await listCellSpecs(native.db, mission.id);
   const specByCell = new Map(specs.map((row) => [row.cellId, row]));
   const keyByCell = new Map(specs.map((row) => [row.cellId, row.specKey]));
+  const ordered = [...cells.values()].sort((left, right) => left.id.localeCompare(right.id));
+  const views: MissionStatusCell[] = [];
   for (const cell of ordered) {
-    const unit = latestCellUnit(units, cell.id);
-    const effects = unit === undefined ? [] : await listEffects(native.db, unit.id);
-    const blockedBy: string[] = [];
-    if (hiveScoped && adapter !== undefined && path !== undefined) {
-      const dependencies = await adapter.getDependencies(path, cell.id);
-      for (const dependency of dependencies) {
-        const target = await adapter.getCell(path, dependency.depends_on_id);
-        if (target === null || target.status !== "closed") blockedBy.push(dependency.depends_on_id);
-      }
-    }
-    const spec = specByCell.get(cell.id);
-    const waivedKeys = new Set((spec?.waived ?? []).map((entry) => entry.dependencyId));
-    const unmet = blockedBy.filter((dependencyCellId) => {
-      const key = keyByCell.get(dependencyCellId);
-      return key === undefined || !waivedKeys.has(key);
-    });
-    views.push({
-      cell_id: cell.id,
-      derived_status: derivedCellStatus({
-        hiveStatus: unit === undefined ? (cell.status ?? null) : null,
-        unit: unit ?? null,
-        blockedBy: unmet,
+    views.push(
+      await buildMissionStatusCell({
+        cell,
+        unit: latestCellUnit(units, cell.id),
+        db: native.db,
+        scope,
+        spec: specByCell.get(cell.id),
+        specKeys: keyByCell,
       }),
-      ...(unit === undefined ? {} : { unit_state: unit.state }),
-      effects: effects.map((effect) => ({ kind: effect.kind, state: effect.state, attempt: effect.attempt })),
-      blocked_by: unmet,
-      ...(spec === undefined || spec.waived.length === 0
-        ? {}
-        : {
-            waived_dependencies: spec.waived.map((entry) => ({
-              dependency_id: entry.dependencyId,
-              reason: entry.reason,
-              at: entry.at,
-            })),
-          }),
-      next_actions: unit === undefined ? [] : nextActionsForUnit(unit, effects),
-    });
+    );
   }
-  const nextActions: NextAction[] = [];
-  if (views.length > 0 && views.every((view) => view.derived_status === "done")) {
-    nextActions.push({ tool: "swarm_finish", why: "Every cell is done; close the mission." });
-  } else {
-    for (const view of views.filter((candidate) => candidate.derived_status === "needs_changes")) {
-      nextActions.push({
-        tool: "swarm_spawn_retry",
-        args: { cell_id: view.cell_id },
-        why: `Cell ${view.cell_id} was sent back; dispatch another attempt.`,
-      });
-    }
-  }
-  return { cells: views, nextActions };
+  return { cells: views, nextActions: buildMissionNextActions(views) };
 }
 
 export async function runMissionStatus(
@@ -282,6 +373,7 @@ export async function listEpicChildCells(
           id: cell.id,
           status: cell.status,
           ...(cell.title === undefined ? {} : { title: cell.title }),
+          ...(cell.closed_reason == null ? {} : { closedReason: cell.closed_reason }),
         }));
       } catch (error) {
         // A database that never received the Hive schema (the unit-test rigs, or a
@@ -426,7 +518,10 @@ async function runNativeCancelCompletion(
     throw new LocalToolError("swarm_cancel_completion", "not_found", "no active mission");
   }
   const unit = latestCellUnit(await listUnits(scope.runtime.db, scope.mission.id), beadID);
-  if (unit === undefined || !(unit.state === "SUBMITTED" || (unit.state === "CANCELLED" && unit.reason === reason))) {
+  // Any pre-decision state can be withdrawn: waiting for a review, or a worker
+  // attempt that never bound or never submitted. The command still fences it.
+  const withdrawable = new Set(["SUBMITTED", "RESERVED", "BOUND", "IN_REVIEW"]);
+  if (unit === undefined || !(withdrawable.has(unit.state) || (unit.state === "CANCELLED" && unit.reason === reason))) {
     throw new LocalToolError("swarm_cancel_completion", "not_found", "no pending completion for this cell in the active mission");
   }
   try {

@@ -7,7 +7,7 @@ interface StartOutput {
   mission: { epic_id: string };
 }
 
-test("a placeholder prompt is rejected with prompt_mismatch, then the verbatim prompt succeeds", async () => {
+test("a truncated prompt is rejected with prompt_mismatch, then the marker or verbatim prompt succeeds", async () => {
   const scenario = await createScenario({});
   const created = scenarioOutput<StartOutput>(await scenario.call("swarm_start_mission", {
     raw_args: "--auto",
@@ -24,18 +24,20 @@ test("a placeholder prompt is rejected with prompt_mismatch, then the verbatim p
     ],
   }));
   const cell = created.cells[0]!;
+  const verbatim = await cellPrompt(scenario, cell.cell_id);
   const marker = `<!-- swarmx:cell=${cell.cell_id}; epic=${created.mission.epic_id} -->`;
 
   let reason: string | undefined;
   try {
-    await scenario.dispatch({ agent: cell.agent, description: "Research API", prompt: marker });
+    await scenario.dispatch({ agent: cell.agent, description: "Research API", prompt: verbatim.slice(0, -40) });
   } catch (error) {
     reason = (error as { reason?: string }).reason;
   }
   expect(reason).toBe("prompt_mismatch");
 
-  const verbatim = await cellPrompt(scenario, cell.cell_id);
+  // The bare cell marker is always expanded to the frozen prompt, even when
+  // reference mode is off: it is the documented prompt_mismatch recovery.
   await expect(
-    scenario.dispatch({ agent: cell.agent, description: "Research API", prompt: verbatim }),
+    scenario.dispatch({ agent: cell.agent, description: "Research API", prompt: marker }),
   ).resolves.toBeDefined();
 });

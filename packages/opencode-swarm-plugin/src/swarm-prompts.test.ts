@@ -923,6 +923,98 @@ describe("swarm_spawn_retry tool", () => {
     const parsed = JSON.parse(result);
     expect(parsed.prompt).toMatch(/preserve.*working|fix.*while preserving/i);
   });
+
+  test("does not nest a retry envelope when original_prompt is itself a retry prompt", async () => {
+    const { swarm_spawn_retry } = await import("./swarm-prompts");
+
+    const originalTask = "Original task: implement feature X";
+
+    const firstResult = await swarm_spawn_retry.execute({
+      bead_id: "test-project-abc123-task1",
+      epic_id: "test-project-abc123-epic1",
+      original_prompt: originalTask,
+      attempt: 1,
+      issues: JSON.stringify([
+        { file: "src/feature.ts", line: 42, issue: "Missing null check", suggestion: "Add null check" },
+      ]),
+      files: ["src/feature.ts"],
+    });
+    const firstPrompt = JSON.parse(firstResult).prompt;
+    expect(firstPrompt).toContain("RETRY ATTEMPT 1/3");
+
+    const secondResult = await swarm_spawn_retry.execute({
+      bead_id: "test-project-abc123-task1",
+      epic_id: "test-project-abc123-epic1",
+      original_prompt: firstPrompt,
+      attempt: 2,
+      issues: JSON.stringify([
+        { file: "src/feature.ts", line: 43, issue: "Still no null check", suggestion: "Add null check" },
+      ]),
+      files: ["src/feature.ts"],
+    });
+    const secondPrompt = JSON.parse(secondResult).prompt;
+
+    const headerCount = secondPrompt.split("⚠️ **RETRY ATTEMPT").length - 1;
+    expect(headerCount).toBe(1);
+    expect(secondPrompt).toContain("RETRY ATTEMPT 2/3");
+    expect(secondPrompt).toContain(originalTask);
+  });
+
+  test("collapses two nested retry envelopes into a single envelope", async () => {
+    const { swarm_spawn_retry } = await import("./swarm-prompts");
+
+    const originalTask = "UNIQUE TASK MARKER: implement feature Y";
+    const baseArgs = {
+      bead_id: "test-project-abc123-task1",
+      epic_id: "test-project-abc123-epic1",
+      files: ["src/feature.ts"],
+    };
+
+    const firstPrompt = JSON.parse(
+      await swarm_spawn_retry.execute({
+        ...baseArgs,
+        original_prompt: originalTask,
+        attempt: 1,
+        issues: JSON.stringify([
+          { file: "src/a.ts", line: 1, issue: "FIRST ISSUE TEXT", suggestion: "Fix first" },
+        ]),
+      }),
+    ).prompt;
+
+    const secondPrompt = JSON.parse(
+      await swarm_spawn_retry.execute({
+        ...baseArgs,
+        original_prompt: firstPrompt,
+        attempt: 2,
+        issues: JSON.stringify([
+          { file: "src/b.ts", line: 2, issue: "SECOND ISSUE TEXT", suggestion: "Fix second" },
+        ]),
+      }),
+    ).prompt;
+
+    const thirdPrompt = JSON.parse(
+      await swarm_spawn_retry.execute({
+        ...baseArgs,
+        original_prompt: secondPrompt,
+        attempt: 3,
+        issues: JSON.stringify([
+          { file: "src/c.ts", line: 3, issue: "THIRD ISSUE TEXT", suggestion: "Fix third" },
+        ]),
+      }),
+    ).prompt;
+
+    const headerCount = thirdPrompt.split("⚠️ **RETRY ATTEMPT").length - 1;
+    expect(headerCount).toBe(1);
+    expect(thirdPrompt).toContain("RETRY ATTEMPT 3/3");
+    expect(thirdPrompt).toContain(originalTask);
+
+    // Stale issue sections from previous attempts must not be duplicated
+    const issuesSectionCount = thirdPrompt.split("## ISSUES FROM PREVIOUS ATTEMPT").length - 1;
+    expect(issuesSectionCount).toBe(1);
+    expect(thirdPrompt).toContain("THIRD ISSUE TEXT");
+    expect(thirdPrompt).not.toContain("FIRST ISSUE TEXT");
+    expect(thirdPrompt).not.toContain("SECOND ISSUE TEXT");
+  });
 });
 
 describe("COORDINATOR_PROMPT", () => {

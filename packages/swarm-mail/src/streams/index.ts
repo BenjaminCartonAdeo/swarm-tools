@@ -1,7 +1,7 @@
 /**
  * SwarmMail Streams - Utility functions and re-exports
  *
- * This module provides utility functions (withTimeout, withTiming, getDatabasePath)
+ * This module provides utility functions (withTiming, getDatabasePath)
  * and re-exports from other modules for backward compatibility.
  *
  * For database access, use:
@@ -13,33 +13,6 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { getMainRepoPath } from "../db/worktree.js";
 import { migrateLocalDbToGlobal } from "./auto-migrate.js";
-
-// ============================================================================
-// Query Timeout Wrapper
-// ============================================================================
-
-/**
- * Wrap a promise with a timeout
- *
- * @param promise - The promise to wrap
- * @param ms - Timeout in milliseconds
- * @param operation - Operation name for error message
- * @returns The result of the promise
- * @throws Error if timeout is reached
- */
-export async function withTimeout<T>(
-	promise: Promise<T>,
-	ms: number,
-	operation: string,
-): Promise<T> {
-	const timeout = new Promise<never>((_, reject) =>
-		setTimeout(
-			() => reject(new Error(`${operation} timed out after ${ms}ms`)),
-			ms,
-		),
-	);
-	return Promise.race([promise, timeout]);
-}
 
 // ============================================================================
 // Performance Monitoring
@@ -139,7 +112,6 @@ export function getOldProjectDbPaths(projectPath: string): {
 // Exports
 // ============================================================================
 
-export * from "./agent-mail";
 export * from "./events";
 export * from "./migrations";
 export type {
@@ -180,4 +152,3 @@ export * from "./swarm-mail";
 export * from "./decision-trace-store";
 
 // Client buffer for backpressure handling
-export * from "./client-buffer";

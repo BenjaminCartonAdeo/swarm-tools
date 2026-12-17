@@ -1,4 +1,5 @@
 ---
+model: opencode-go/deepseek-v4.1-flash
 description: Executes subtasks in a swarm - fast, focused, cost-effective
 mode: subagent
 permissions:

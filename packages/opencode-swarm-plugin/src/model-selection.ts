@@ -12,6 +12,9 @@
 
 import type { DecomposedSubtask } from "./schemas/task";
 
+/** Fallback model when neither lite nor primary is configured. */
+const FALLBACK_MODEL = "opencode-go/deepseek-v4.1-flash";
+
 /**
  * Configuration interface for swarm models
  */
@@ -59,10 +62,10 @@ export function selectWorkerModel(
 
     if (allDocs || allTests) {
       // Use lite model if configured, otherwise fall back to primary
-      return config.liteModel || config.primaryModel || "opencode-go/deepseek-v4.1-flash";
+      return config.liteModel || config.primaryModel || FALLBACK_MODEL;
     }
   }
 
   // Priority 3: Default to primary model
-  return config.primaryModel || "opencode-go/deepseek-v4.1-flash";
+  return config.primaryModel || FALLBACK_MODEL;
 }

@@ -13,10 +13,43 @@ import {
   CoordinatorEventSchema,
   type CoordinatorSession,
   CoordinatorSessionSchema,
-  captureCoordinatorEvent,
+  DEFAULT_EVAL_DATA_PATH,
+  type PartialEvalRecord,
+  appendEvalRecord,
   captureCompactionEvent,
+  captureCoordinatorEvent,
+  captureHumanFeedback,
+  ensureEvalDataDir,
+  exportForEvalite,
+  getEvalDataPath,
+  getEvalDataStats,
+  readEvalRecords,
+  readPartialRecords,
   saveSession,
+  updateEvalRecord,
 } from "./eval-capture.ts";
+
+describe("public eval-capture exports", () => {
+  test("imports the 11 public API names", () => {
+    expect(DEFAULT_EVAL_DATA_PATH).toBe(".opencode/eval-data.jsonl");
+    expect(typeof getEvalDataPath).toBe("function");
+    expect(typeof ensureEvalDataDir).toBe("function");
+    expect(typeof appendEvalRecord).toBe("function");
+    expect(typeof readEvalRecords).toBe("function");
+    expect(typeof readPartialRecords).toBe("function");
+    expect(typeof updateEvalRecord).toBe("function");
+    expect(typeof captureHumanFeedback).toBe("function");
+    expect(typeof exportForEvalite).toBe("function");
+    expect(typeof getEvalDataStats).toBe("function");
+
+    const partial: PartialEvalRecord = {
+      id: "eval-1",
+      timestamp: new Date().toISOString(),
+      task: "test",
+    };
+    expect(partial.id).toBe("eval-1");
+  });
+});
 
 describe("CoordinatorEvent schemas", () => {
   describe("DECISION events", () => {

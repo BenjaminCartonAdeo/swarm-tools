@@ -101,8 +101,7 @@ function assembleTree(cellMap: Map<string, Cell>): Cell[] {
 /**
  * Fold cell events into a priority-sorted cell tree.
  */
-export function buildCellTree(events: AgentEvent[]): Cell[] {
-  console.log("[CellsPane] Computing cells from", events.length, "events");
+function buildCellTree(events: AgentEvent[]): Cell[] {
   return assembleTree(buildCellMap(events));
 }
 

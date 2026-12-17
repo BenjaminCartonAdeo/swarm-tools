@@ -19,6 +19,7 @@
  * - Calculate scores with decay
  * - Track voting statistics
  */
+import { randomUUID } from "node:crypto";
 import { tool } from "@opencode-ai/plugin";
 import {
   CreateMandateArgsSchema,
@@ -59,7 +60,7 @@ export class MandateError extends Error {
  */
 function generateMandateId(): string {
   const timestamp = Date.now().toString(36);
-  const random = Math.random().toString(36).substring(2, 8);
+  const random = randomUUID().slice(0, 6);
   return `mandate-${timestamp}-${random}`;
 }
 
@@ -70,7 +71,7 @@ function generateMandateId(): string {
  */
 function generateVoteId(): string {
   const timestamp = Date.now().toString(36);
-  const random = Math.random().toString(36).substring(2, 8);
+  const random = randomUUID().slice(0, 6);
   return `vote-${timestamp}-${random}`;
 }
 

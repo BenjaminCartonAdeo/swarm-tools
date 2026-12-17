@@ -74,9 +74,7 @@ export function trackAgentMailState(
   if (toolName === "agentmail_reserve" && output.output) {
     const state = tracking.getState();
     if (state) {
-      // Extract reservation count from output if present
-      const match = output.output.match(/Reserved (\d+) path/);
-      if (match) {
+      if (/Reserved \d+ path/.test(output.output)) {
         // Track reservation for cleanup
         state.reservations.push(Date.now());
       }
