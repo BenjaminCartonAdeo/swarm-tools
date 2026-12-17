@@ -7,6 +7,8 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { realpath, rm } from "node:fs/promises";
 
 import { createInMemorySwarmMailLibSQL } from "swarm-mail";
@@ -29,7 +31,7 @@ const WORKER_SESSION = "session-broker-worker";
 const WORKER_AGENT = "development/java-pro";
 const EPIC_ID = "epic-broker";
 
-const PROJECT_PATH = asProjectPath(mkdtempSync("/tmp/opencode/swarmx-broker-"))!;
+const PROJECT_PATH = asProjectPath(mkdtempSync(join(tmpdir(), "swarmx-broker-")))!;
 
 const AGENTS: readonly FakeAgentInfo[] = [
   {
