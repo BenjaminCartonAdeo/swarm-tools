@@ -35,6 +35,8 @@ description: Event-sourced messaging system for multi-agent coordination
 
 **Swarm Mail** is an embedded, event-sourced messaging system for multi-agent coordination. Built on **Durable Streams** primitives with Effect-TS, it provides actor-model communication without external server dependencies.
 
+All state lives in a local **libSQL** database (SQLite-compatible, via `@libsql/client`). By default the database is the global swarm-tools database at `~/.config/swarm-tools/swarm.db`.
+
 ## What Problem Does It Solve?
 
 When multiple AI agents work on the same codebase in parallel, they need to:
@@ -44,6 +46,7 @@ When multiple AI agents work on the same codebase in parallel, they need to:
 - **Request/response** - synchronous-style RPC for data queries
 - **Resume after crashes** - positioned consumption with checkpointing
 - **Audit all actions** - full event history for debugging and learning
+- **Remember learnings** - semantic memory with vector embeddings
 
 Traditional solutions require external servers (Redis, Kafka, NATS). Swarm Mail is **embedded** - just libSQL (embedded SQLite) + Effect-TS.
 
@@ -51,48 +54,45 @@ Traditional solutions require external servers (Redis, Kafka, NATS). Swarm Mail 
 
 - ✅ **Local-first** - No external servers, no network dependencies
 - ✅ **Event-sourced** - Full audit trail of all agent actions
-- ✅ **Resumable** - Checkpointed cursors for exactly-once processing
-- ✅ **Type-safe** - Effect-TS with full type inference
-- ✅ **Actor-model** - Mailboxes, envelopes, distributed promises
-- ✅ **File safety** - CAS-based locks for mutual exclusion
-- ✅ **Semantic memory** - Vector embeddings for persistent agent learning
+- ✅ **Resumable** - Offset-based durable streams with checkpointed cursors
+- ✅ **Type-safe** - TypeScript APIs with Zod validation
+- ✅ **File safety** - Reservations and CAS-style locks for mutual exclusion
+- ✅ **Semantic memory** - libSQL vector embeddings (`F32_BLOB`) + FTS5 fallback for persistent agent learning
 
 ---
 
 ## Architecture Stack
-
-Swarm Mail is built in **3 tiers** - primitives, patterns, and coordination layers.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                              SWARM MAIL STACK                               │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │                                                                             │
-│   TIER 3: COORDINATION                                                      │
+│   COORDINATION API                                                          │
 │   ┌─────────────────────────────────────────────────────────────────────┐   │
-│   │  ask<Req, Res>() - Request/Response over Streams (RPC-style)        │   │
+│   │  initSwarmAgent / sendSwarmMessage / reserveSwarmFiles / inbox      │   │
 │   └─────────────────────────────────────────────────────────────────────┘   │
 │                                      │                                      │
-│   TIER 2: PATTERNS                   ▼                                      │
+│   DURABLE STREAMS & PATTERNS         ▼                                      │
 │   ┌───────────────────────┐    ┌───────────────────────┐                    │
-│   │    DurableMailbox     │    │     DurableLock       │                    │
-│   │  Actor Inbox + Reply  │    │  CAS Mutual Exclusion │                    │
+│   │  DurableStreamAdapter │    │   DurableDeferred     │                    │
+│   │  offsets + SSE server │    │  Distributed Promise  │                    │
 │   └───────────────────────┘    └───────────────────────┘                    │
 │              │                           │                                  │
-│   TIER 1: PRIMITIVES                     ▼                                  │
-│   ┌───────────────────────┐    ┌───────────────────────┐                    │
-│   │    DurableCursor      │    │   DurableDeferred     │                    │
-│   │  Checkpointed Reader  │    │  Distributed Promise  │                    │
-│   └───────────────────────┘    └───────────────────────┘                    │
-│              │                           │                                  │
-│   MEMORY                                 ▼                                  │
+│   EVENT STORE & PROJECTIONS              ▼                                  │
 │   ┌─────────────────────────────────────────────────────────────────────┐   │
-│   │  Semantic Memory - Vector embeddings (pgvector) + Ollama            │   │
+│   │  events log → agents, messages, recipients, reservations, locks     │   │
+│   │  cursors, deferred, decision traces                                 │   │
+│   └─────────────────────────────────────────────────────────────────────┘   │
+│                                      │                                      │
+│   MEMORY                             ▼                                      │
+│   ┌─────────────────────────────────────────────────────────────────────┐   │
+│   │  Semantic Memory - F32_BLOB vectors + FTS5 + optional Ollama        │   │
 │   └─────────────────────────────────────────────────────────────────────┘   │
 │                                      │                                      │
 │   STORAGE                            ▼                                      │
 │   ┌─────────────────────────────────────────────────────────────────────┐   │
-│   │              libSQL (Embedded SQLite) + Migrations                  │   │
+│   │        libSQL (Embedded SQLite) via @libsql/client + migrations     │   │
 │   └─────────────────────────────────────────────────────────────────────┘   │
 │                                                                             │
 └─────────────────────────────────────────────────────────────────────────────┘
@@ -111,71 +111,62 @@ npm install swarm-mail
 ### Initialize Agent
 
 ```typescript
-import { Effect } from "effect";
-import { DurableAskLive } from "swarm-mail/streams/effect/layers";
 import {
   initSwarmAgent,
   sendSwarmMessage,
   reserveSwarmFiles,
 } from "swarm-mail";
 
-const program = Effect.gen(function* () {
-  // 1. Initialize agent
-  const { agentName, projectKey } = yield* Effect.promise(() =>
-    initSwarmAgent({
-      projectPath: "/abs/path",
-      taskDescription: "bd-123.2: Auth service",
-    }),
-  );
-
-  console.log(`Agent: ${agentName}`); // e.g., "DarkStone"
-
-  // 2. Reserve files
-  const { granted, conflicts } = yield* Effect.promise(() =>
-    reserveSwarmFiles({
-      projectPath: projectKey,
-      agentName,
-      paths: ["src/auth/**"],
-      reason: "bd-123.2: Auth service",
-      exclusive: true,
-    }),
-  );
-
-  if (conflicts.length > 0) {
-    console.warn("File conflicts detected:", conflicts);
-  }
-
-  // 3. Report progress
-  yield* Effect.promise(() =>
-    sendSwarmMessage({
-      projectPath: projectKey,
-      fromAgent: agentName,
-      toAgents: ["coordinator"],
-      subject: "Progress: bd-123.2",
-      body: "Reserved files, starting work",
-      threadId: "bd-123",
-      importance: "normal",
-    }),
-  );
-
-  // 4. Do work...
-  yield* Effect.sleep("5 seconds");
-
-  // 5. Report completion
-  yield* Effect.promise(() =>
-    sendSwarmMessage({
-      projectPath: projectKey,
-      fromAgent: agentName,
-      toAgents: ["coordinator"],
-      subject: "Complete: bd-123.2",
-      body: "Auth service implemented",
-      threadId: "bd-123",
-      importance: "high",
-    }),
-  );
+// 1. Initialize agent
+const { agentName, projectKey } = await initSwarmAgent({
+  projectPath: "/abs/path",
+  taskDescription: "swarm-mail-lf2p4u-abc123.2: Auth service",
 });
 
-Effect.runPromise(program.pipe(Effect.provide(DurableAskLive)));
+console.log(`Agent: ${agentName}`); // e.g., "DarkStone"
+
+// 2. Reserve files
+const { granted, conflicts } = await reserveSwarmFiles({
+  projectPath: projectKey,
+  agentName,
+  paths: ["src/auth/**"],
+  reason: "swarm-mail-lf2p4u-abc123.2: Auth service",
+  exclusive: true,
+});
+
+if (conflicts.length > 0) {
+  console.warn("File conflicts detected:", conflicts);
+}
+
+// 3. Report progress
+await sendSwarmMessage({
+  projectPath: projectKey,
+  fromAgent: agentName,
+  toAgents: ["coordinator"],
+  subject: "Progress: swarm-mail-lf2p4u-abc123.2",
+  body: "Reserved files, starting work",
+  threadId: "swarm-mail-lf2p4u-abc123",
+  importance: "normal",
+});
+
+// 4. Report completion
+await sendSwarmMessage({
+  projectPath: projectKey,
+  fromAgent: agentName,
+  toAgents: ["coordinator"],
+  subject: "Complete: swarm-mail-lf2p4u-abc123.2",
+  body: "Auth service implemented",
+  threadId: "swarm-mail-lf2p4u-abc123",
+  importance: "high",
+});
+```
+
+For a lower-level handle on the database, use the libSQL convenience layer:
+
+```typescript
+import { getSwarmMailLibSQL } from "swarm-mail";
+
+const swarmMail = await getSwarmMailLibSQL("/abs/path");
 ```
 
 ---
@@ -188,7 +179,7 @@ Swarm Mail is fully event-sourced. **All state changes are events first, materia
 
 ```
 ┌─────────────┐
-│   Action    │  Agent calls API (e.g., sendMessage)
+│   Action    │  Agent calls API (e.g., sendSwarmMessage)
 └──────┬──────┘
        │
        ▼
@@ -206,26 +197,26 @@ Swarm Mail is fully event-sourced. **All state changes are events first, materia
        ▼
 ┌─────────────┐
 │   Update    │  updateProjections() triggers based on event type
-│   Views     │  - message_sent → INSERT messages, UPDATE agent read status
+│   Views     │  - message_sent → INSERT messages + message_recipients
 └──────┬──────┘  - file_reserved → INSERT reservations
-       │         - message_read → UPDATE message read flags
+       │         - message_read → UPDATE message_recipients.read_at
        ▼
 ┌─────────────┐
-│   Query     │  getInbox(), getMessage(), getReservations()
+│   Query     │  getSwarmInbox(), readSwarmMessage(), getActiveReservations()
 │   Views     │  Fast queries on materialized tables
 └─────────────┘
 ```
 
 ### Event Types
 
-| Event Type         | Trigger                      | Projections Updated              |
-| ------------------ | ---------------------------- | -------------------------------- |
-| `agent_registered` | Agent init                   | `agents` table                   |
-| `message_sent`     | sendMessage()                | `messages`, `message_recipients` |
-| `message_read`     | readMessage(markAsRead=true) | `messages.read_by` JSONB         |
-| `message_acked`    | acknowledgeMessage()         | `messages.acked_by` JSONB        |
-| `file_reserved`    | reserveFiles()               | `reservations`                   |
-| `file_released`    | releaseFiles()               | `reservations` (DELETE expired)  |
+| Event Type         | Trigger                      | Projections Updated                       |
+| ------------------ | ---------------------------- | ----------------------------------------- |
+| `agent_registered` | Agent init                   | `agents` table                            |
+| `message_sent`     | sendSwarmMessage()           | `messages`, `message_recipients`          |
+| `message_read`     | readSwarmMessage()           | `message_recipients.read_at`              |
+| `message_acked`    | acknowledgeSwarmMessage()    | `message_recipients.acked_at`             |
+| `file_reserved`    | reserveSwarmFiles()         | `reservations`                            |
+| `file_released`    | releaseSwarmFiles()          | `reservations` (DELETE expired)           |
 
 ### Why Event Sourcing?
 
@@ -233,7 +224,7 @@ Swarm Mail is fully event-sourced. **All state changes are events first, materia
 - ✅ **Time travel** - replay events to reconstruct past state
 - ✅ **Debugging** - when agents conflict, trace exact sequence of events
 - ✅ **Learning** - analyze event patterns to improve swarm strategies
-- ✅ **Resumability** - cursors checkpoint position, replay from there on crash
+- ✅ **Resumability** - durable stream offsets and cursors replay from any point
 
 ---
 
@@ -246,7 +237,7 @@ Swarm Mail is **inspired by** [Agent Mail](https://github.com/sst/opencode) (SST
 | **Architecture**         | MCP server (external process) | Embedded (libSQL in-process)           |
 | **Storage**              | SQLite file                   | libSQL (SQLite-compatible)             |
 | **Dependencies**         | Requires MCP server running   | Zero external deps, just npm install   |
-| **Effect-TS**            | No                            | Yes (full Effect integration)          |
+| **Effect-TS**            | No                            | Yes (DurableDeferred + internal Effect) |
 | **Event Sourcing**       | No (CRUD operations)          | Yes (append-only event log)            |
 | **Cursors**              | No (queries are one-shot)     | Yes (resumable positioned consumption) |
 | **Distributed Promises** | No                            | Yes (DurableDeferred)                  |
@@ -263,7 +254,6 @@ Swarm Mail is **inspired by** [Agent Mail](https://github.com/sst/opencode) (SST
 **When to Use Swarm Mail:**
 
 - You want embedded, zero-config coordination
-- You're building Effect-TS applications
 - You need event sourcing and audit trails
 - You want resumable cursors for exactly-once semantics
 - You're using this plugin's learning/swarm features
@@ -272,105 +262,68 @@ Swarm Mail is **inspired by** [Agent Mail](https://github.com/sst/opencode) (SST
 
 ## Database Schema
 
-Swarm Mail uses **libSQL** (SQLite-compatible embedded database). Schema is managed via migrations.
+Swarm Mail uses **libSQL** (SQLite-compatible embedded database) via `@libsql/client`. Schema is initialized and upgraded with migrations in the root libSQL database, `~/.config/swarm-tools/swarm.db`.
+
+> **Legacy note:** PGLite is deprecated and retained only to migrate old databases into libSQL (see [`migratePGLiteToGlobal` / `migratePGLiteToLibSQL`](/docs/packages/swarm-mail/architecture)). New deployments always use libSQL.
 
 ### Core Tables
 
 #### `events` - Append-Only Event Log
 
 ```sql
-CREATE TABLE events (
-  id SERIAL PRIMARY KEY,
-  sequence SERIAL,              -- Auto-increment, never gaps
-  type TEXT NOT NULL,           -- Event type (message_sent, file_reserved, etc.)
-  timestamp BIGINT NOT NULL,    -- Unix timestamp in ms
-  payload JSONB NOT NULL,       -- Event-specific data
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  type TEXT NOT NULL,                     -- Event type (message_sent, file_reserved, etc.)
   project_key TEXT NOT NULL,
-  agent_name TEXT
+  timestamp INTEGER NOT NULL,             -- Unix timestamp in ms
+  sequence INTEGER GENERATED ALWAYS AS (id) STORED,
+  data TEXT NOT NULL,                     -- Event-specific JSON payload
+  operation_id TEXT                       -- Optional idempotency key
 );
-CREATE INDEX idx_events_sequence ON events(sequence);
-CREATE INDEX idx_events_type ON events(type);
-CREATE INDEX idx_events_project ON events(project_key);
+
+CREATE INDEX IF NOT EXISTS idx_events_project_key ON events(project_key);
+CREATE INDEX IF NOT EXISTS idx_events_type ON events(type);
+CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp);
+CREATE INDEX IF NOT EXISTS idx_events_project_type ON events(project_key, type);
+CREATE INDEX IF NOT EXISTS idx_events_project_timestamp ON events(project_key, timestamp);
 ```
 
 **All state changes flow through this table.** Other tables are materialized views.
 
-See the [Primitives](/docs/packages/swarm-mail/primitives) documentation for detailed schema of each primitive's tables.
+See the [Primitives](/docs/packages/swarm-mail/primitives) documentation for the detailed schema of each primitive's tables, the [Architecture](/docs/packages/swarm-mail/architecture) deep dive for storage and migration internals, and [Semantic Memory](/docs/packages/swarm-mail/memory) for libSQL vector storage.
 
 ---
 
 ## Effect-TS Integration
 
-Swarm Mail is **built with Effect** - a functional effect system for TypeScript.
-
-### Why Effect?
-
-- ✅ **Composability** - combine primitives into patterns without callback hell
-- ✅ **Type inference** - full TypeScript inference for errors and dependencies
-- ✅ **Retries** - built-in retry schedules with exponential backoff
-- ✅ **Resource safety** - `Effect.ensuring` guarantees cleanup (like try/finally)
-- ✅ **Dependency injection** - Layers for services, no globals
-
-### Services and Layers
-
-Each primitive is an Effect **Service** (via `Context.Tag`):
+Swarm Mail uses **Effect** internally and exposes an Effect service for distributed promises (`DurableDeferred`). The main coordination APIs (`initSwarmAgent`, `sendSwarmMessage`, etc.) are async functions.
 
 ```typescript
-// Define service interface
-export class DurableCursor extends Context.Tag("DurableCursor")<
-  DurableCursor,
-  DurableCursorService
->() {}
+import { DurableDeferred, DurableDeferredLive } from "swarm-mail";
+import { Effect } from "effect";
 
-// Implement service
-export const DurableCursorLive = DurableCursor.of({
-  create: createCursorImpl,
-});
-
-// Use service in Effect
 const program = Effect.gen(function* () {
-  const cursor = yield* DurableCursor; // Service dependency
-  const consumer = yield* cursor.create({ stream: "..." });
-  // ...
+  const deferred = yield* DurableDeferred;
+  // The service methods take an explicit DatabaseAdapter handle.
+  // See architecture.mdx for a complete create/resolve example.
+  return deferred;
 });
 
-// Provide service implementation
-Effect.runPromise(program.pipe(Effect.provide(DurableCursorLive)));
+Effect.runPromise(program.pipe(Effect.provide(DurableDeferredLive)));
 ```
 
-**Layers compose** - higher-level services depend on lower-level ones:
+Error types such as `TimeoutError` and `NotFoundError` are exported from the root package for typed Deferred handling.
 
-```typescript
-// DurableMailbox depends on DurableCursor
-const MailboxLayer = Layer.mergeAll(CursorLayer, DurableMailboxLive);
+---
 
-// Ask pattern depends on Mailbox + Deferred
-export const DurableAskLive = Layer.mergeAll(DurableDeferredLive, MailboxLayer);
+## CLI Binaries
 
-// Use in program
-const program = Effect.gen(function* () {
-  const mailbox = yield* DurableMailbox;
-  const response = yield* ask({ mailbox, to: "worker-2", payload: {...} });
-});
+The `swarm-mail` package ships two command-line tools:
 
-Effect.runPromise(program.pipe(Effect.provide(DurableAskLive)));
-```
-
-### Error Handling
-
-Effect has **typed errors** - errors are part of the Effect signature:
-
-```typescript
-// Effect<Success, Error, Requirements>
-type MyEffect = Effect.Effect<number, LockError | TimeoutError, DurableLock>;
-
-// Handle specific error types
-yield *
-  lockService.acquire("resource").pipe(
-    Effect.catchTag("LockTimeout", () => Effect.succeed(null)),
-    Effect.catchTag("LockContention", () => Effect.fail(new MyError())),
-  );
-```
+| Binary | Purpose |
+|--------|---------|
+| `swarm-db` | Read-only SQL and analytics queries against the libSQL database (defaults to `~/.config/swarm-tools/swarm.db`) |
+| `swarm-mail-daemon` | Manage the local socket daemon process (`start`, `stop`, `status`) |
 
 ---
 
@@ -378,8 +331,8 @@ yield *
 
 - **[Kyle Matthews](https://twitter.com/kylemathews)** (Founder/CPO @ [Electric SQL](https://electric-sql.com/)) - The Durable Streams protocol and the insight that composable primitives can build powerful actor systems. [Original tweet](https://x.com/kylemathews/status/1999896667030700098)
 - **[Agent Mail](https://github.com/sst/opencode)** - Multi-agent coordination layer for OpenCode (SST). Swarm Mail's API surface is heavily inspired by Agent Mail's design.
-- **[Electric SQL](https://electric-sql.com/)** - Real-time sync engine for Postgres. The cursor pattern and positioned consumption ideas come from Electric's sync protocol.
-- **[Effect-TS](https://effect.website/)** - Functional effect system powering the implementation. Effect's composability and type safety make the primitives ergonomic.
+- **[Electric SQL](https://electric-sql.com/)** - Real-time sync engine. The cursor pattern and positioned consumption ideas come from Electric's sync protocol.
+- **[Effect-TS](https://effect.website/)** - Functional effect system powering the implementation.
 
 ---
 

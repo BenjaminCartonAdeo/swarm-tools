@@ -1,27 +1,28 @@
-# Clawdbot Swarm Plugin
+# swarm-tools
 
-Multi-agent swarm coordination for Clawdbot with hivemind memory, cells, and parallel workflows.
+OpenClaw/Clawdbot plugin for swarm coordination: hivemind memory, Hive cells, and swarm workflows.
 
-## What It Does
-
-- **Hivemind Memory**: Semantic memory that persists across sessions
-- **Cells (Hive)**: Track tasks, bugs, features with status
-- **Swarm Coordination**: Decompose tasks, spawn workers, coordinate parallel work
-- **Lifecycle Hooks**: Automatic context injection and preservation
+Published on npm as `swarm-tools` (current version `0.59.7`). This package is an OpenClaw/Clawdbot plugin package; it does not declare a CLI bin. All tool execution delegates to the `swarm` CLI from [`opencode-swarm-plugin`](https://www.npmjs.com/package/opencode-swarm-plugin).
 
 ## Installation
 
-```bash
-# Install swarm CLI (required)
-npm install -g @opencode/swarm
+### 1. Install the swarm CLI (required)
 
-# Install plugin
-clawdbot plugins install clawdbot-swarm-plugin
+```bash
+npm install -g opencode-swarm-plugin
+# or
+bun add -g opencode-swarm-plugin
+
+swarm --version
 ```
+
+### 2. Install the plugin
+
+Install `swarm-tools` through your OpenClaw/Clawdbot plugin installation flow (the package exposes its plugin entry at `index.ts` via `openclaw.extensions` / `clawdbot.extensions`).
 
 ## Configuration
 
-Add to `~/.clawdbot/clawdbot.json`:
+Add the plugin entry to `~/.clawdbot/clawdbot.json` (or the OpenClaw equivalent):
 
 ```json
 {
@@ -29,92 +30,52 @@ Add to `~/.clawdbot/clawdbot.json`:
     "entries": {
       "swarm-tools": {
         "enabled": true,
-        "autoQueryHivemind": true,
-        "autoStoreOnCompaction": true,
-        "truncateToolResults": true,
-        "maxToolResultLines": 100
+        "autoRecall": true,
+        "autoCapture": true,
+        "maxRecallResults": 3,
+        "minScore": 0.55,
+        "memoryScope": "global"
       }
     }
   }
 }
 ```
 
+Additional options supported by the plugin include `dedupScore`, `globalMemoryPath` (default `~/clawd`), `decayTierFilter`, `extractEntitiesOnCapture`, `recallCooldownMs`, `maxCapturePerTurn`, `captureContentLimit`, `recallContentLimit`, and `debug`.
+
 ## Features
 
-### Automatic Context Injection
+### Automatic Context Injection (Recall)
 
-On every agent start, hivemind is queried for relevant prior learnings:
-
-```
-before_agent_start → hivemind_find(session context) → inject into system prompt
-```
-
-### Compaction Survival
-
-Before context compaction, important state is saved:
+Before an agent starts, hivemind is queried and relevant memories are injected:
 
 ```
-before_compaction → hivemind_store(session summary) → persists across sessions
+before_agent_start → hivemind recall → inject into context
 ```
 
-### Tool Result Truncation
+### Automatic Capture
 
-Large Bash/Read outputs are truncated to save context:
+At the end of an agent turn, important information can be stored back to hivemind:
 
 ```
-tool_result_persist → truncate to maxToolResultLines → keep head + tail
+agent_end → hivemind capture → persists across sessions
 ```
 
-## Tools
+### Tools
 
-### Hive (Task Tracking)
-- `hive_cells` - List/filter cells
-- `hive_create` - Create a cell (task/bug/feature)
-- `hive_create_epic` - Create epic with subtasks
-- `hive_update` - Update cell status
-- `hive_close` - Close cell with reason
-- `hive_ready` - Get next unblocked cell
+- **Hive (Cells)**: `hive_cells`, `hive_projects`, `hive_create`, `hive_create_epic`, `hive_update`, `hive_close`, `hive_ready`, `hive_query`
+- **Hivemind (Memory)**: `hivemind_find`, `hivemind_store`, `hivemind_get`, `hivemind_stats`
+- **Swarmmail (Coordination)**: `swarmmail_init`, `swarmmail_reserve`, `swarmmail_release`, `swarmmail_send`, `swarmmail_inbox`
+- **Swarm (Orchestration)**: `swarm_decompose`, `swarm_spawn_subtask`, `swarm_progress`, `swarm_complete`, `swarm_review`, `swarm_status`
 
-### Hivemind (Memory)
-- `hivemind_find` - Semantic search
-- `hivemind_store` - Store learning
-- `hivemind_get` - Get by ID
-- `hivemind_stats` - Memory stats
+The package also bundles a fallback MCP server (`bin/mcp-server.js`, not a CLI bin) that shells out to `swarm tool <name> --json` and exposes the same tool set.
 
-### Swarmmail (Coordination)
-- `swarmmail_init` - Initialize agent session
-- `swarmmail_reserve` - Reserve files exclusively
-- `swarmmail_release` - Release reservations
-- `swarmmail_send` - Message other agents
-- `swarmmail_inbox` - Check messages
-
-### Swarm (Orchestration)
-- `swarm_decompose` - Get decomposition prompt
-- `swarm_spawn_subtask` - Prepare worker prompt
-- `swarm_progress` - Report progress
-- `swarm_complete` - Mark task complete
-- `swarm_review` - Generate review prompt
-- `swarm_status` - Swarm status
-
-## CLI Commands
-
-```bash
-# Check swarm status
-clawdbot swarm status
-
-# List open cells
-clawdbot swarm cells
-
-# Search memory
-clawdbot swarm memory "auth patterns" --limit 5
-```
-
-## Workflow: Running a Swarm
+## Workflow
 
 ```
 User: /swarm "add user auth"
        ↓
-Coordinator: swarm_decompose → hive_create_epic
+Coordinator: swarm_decompose → hive_create_epic (cells in the Hive)
        ↓
 Coordinator: swarm_spawn_subtask × N → parallel workers
        ↓
@@ -127,8 +88,8 @@ Coordinator: swarm_review → merge → ship
 
 ```
 ┌─────────────────┐
-│    Clawdbot     │
-│    Gateway      │
+│  Clawdbot /     │
+│  OpenClaw       │
 └────────┬────────┘
          │
     ┌────▼────┐
@@ -136,16 +97,16 @@ Coordinator: swarm_review → merge → ship
     └────┬────┘
          │ exec("swarm tool <name> --json")
     ┌────▼────┐
-    │  swarm  │ ← CLI (source of truth)
+    │  swarm  │ ← CLI from opencode-swarm-plugin
     │   CLI   │
     └────┬────┘
          │
-    ┌────▼────────────────┐
-    │ ~/.config/swarm.db  │ ← shared global state
-    │ ├── Hive (cells)    │
-    │ ├── Hivemind (mem)  │
-    │ └── Swarmmail       │
-    └─────────────────────┘
+    ┌────▼──────────────────────────┐
+    │ ~/.config/swarm-tools/swarm.db│ ← single global libSQL DB
+    │ ├── Hive (cells)              │
+    │ ├── Hivemind (memories)       │
+    │ └── Swarmmail (events)        │
+    └───────────────────────────────┘
 ```
 
 ## License

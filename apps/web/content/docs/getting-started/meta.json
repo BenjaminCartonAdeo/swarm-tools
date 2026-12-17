@@ -1,5 +1,5 @@
 {
-  "title": "Getting Started",
-  "description": "Quick start guides and core concepts",
-  "pages": ["index", "quickstart", "philosophy"]
+	"title": "Getting Started",
+	"description": "Quick start guides and core concepts",
+	"pages": ["index", "quickstart", "walkthrough", "philosophy"]
 }

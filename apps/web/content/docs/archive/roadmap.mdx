@@ -1,266 +1,106 @@
 ---
 title: Roadmap
-description: Future plans and experimental features for Swarm Tools
+description: Current packages, shipped features, and future directions for Swarm Tools
 ---
 
 # Roadmap
 
-Future plans for Swarm Tools. Organized by package and priority.
+Current workspace packages, implemented capabilities, and open directions for Swarm Tools.
 
-## Current Status (v0.1.x)
+## Current Status
 
-**What exists today:**
-- swarm-mail package (event sourcing, projections, durable primitives)
-- opencode-swarm-plugin (beads, swarm orchestration, learning, skills)
-- PGLite-based storage (local-first, no external servers)
-- Pattern maturity tracking with confidence decay
-- Anti-pattern detection and inversion
+Swarm Tools is a Turborepo + Bun monorepo with independently versioned packages sharing a libSQL event store, Hive work tracking, and multi-agent coordination primitives.
 
-**What works:**
-- Multi-agent task decomposition with file reservations
-- Event-sourced coordination with full audit trail
-- Durable primitives (mailbox, lock, cursor, deferred)
-- Skills system with bundled domain expertise
-- Learning from decomposition outcomes
+### Packages
 
----
+| Package | Version | Publishing | What it does |
+|---------|---------|------------|--------------|
+| `swarm-mail` | 1.11.2 | public | libSQL event store, projections, Hive cells, durable primitives, hivemind semantic memory and session indexing |
+| `opencode-swarm-plugin` | 0.63.2 | public | OpenCode plugin, Hive/Swarm/Swarm Mail/Queue tools, hooks, skills, and the `swarm` CLI |
+| `claude-code-swarm-plugin` | 0.63.3 | public | Claude Code plugin and MCP server exposing the shared tool surface |
+| `swarm-tools` | 0.59.7 | public | MCP server and OpenClaw/Clawdbot plugin bridge |
+| `swarm-queue` | 0.1.0 | public | BullMQ + Redis job queue library with sandboxed workers and pino logging |
+| `@swarmtools/evals` | 0.2.40 | public | Evalite suites and scorers for coordinator behavior, decomposition, and compaction |
+| `@benjamin/swarmx` | 0.1.0 | private | OpenCode V2 mission orchestration: dispatch gates, mission ledger, review, spawn budget, compaction and token watchdog |
+| `swarm-dashboard` | 0.0.15 | private | React/Vite dashboard for SSE events, agents, and Hive cells |
+| `@swarmtools/web` | private | docs | Fumadocs documentation site |
 
-## Near-Term (v0.2 - Q1 2025)
+### What Works Today
 
-### Performance Optimizations
+- **libSQL storage** - All coordination data lives in the global SQLite-compatible database `~/.config/swarm-tools/swarm.db` via `@libsql/client`, Drizzle ORM, and schema migrations. PGLite is deprecated and used only for legacy migration (`swarm migrate`).
+- **Event store and projections** - Append-only events with materialized projections for agents, messages, reservations, eval records, swarm contexts, and decision traces.
+- **Hive work tracking** - Event-sourced cells (`hive_*` tools) with epics, dependencies, labels, comments, ready-work queries, idempotent create/completion, JSONL export/import, and 3-way merge. `beads_*` names remain as deprecated aliases.
+- **Swarm Mail** - `swarmmail_*` messaging, file reservations, threads, and acknowledgements.
+- **Durable primitives** - Effect-TS mailbox, lock, cursor, and deferred services.
+- **Hivemind memory** - Semantic memory with embeddings, entity extraction, links, session indexing, decay tiers, and `.hive/memories.jsonl` git sync; `hivemind_*` tools and `swarm memory` CLI.
+- **Swarm orchestration** - `swarm_*` tools for decomposition prompts, validation, subtask dispatch, progress, review, review feedback, completion, and outcome recording.
+- **swarmx V2 orchestration** - OpenCode V2 plugin with mission ledger, dispatch gates, per-cell review flow, spawn and iteration budgets, compaction contributions, permission hooks, and token-pressure watchdog. Private preview at 0.1.0.
+- **Background queue** - `swarm-queue` on BullMQ/Redis with `queue_submit`, `queue_status`, `queue_list`, `queue_cancel` tools, a CLI queue command module (`bin/commands/queue.ts`, not yet wired into the main `swarm` entry point), and sandboxed workers.
+- **Observability** - `swarm` CLI commands for SQL analytics (`query`), terminal dashboard (`dashboard`), replay (`replay`), export (`export --format json|csv|otlp`), stats, history, observability health (`o11y`), log/session inspection (`log`), and SSE server (`serve`, default port 4483; `viz` deprecated alias). The private React dashboard consumes the SSE stream and cells API.
+- **Evaluation** - Evalite suites in `@swarmtools/evals` for coordinator sessions, decomposition, and compaction resumption, integrated with `swarm eval` and session capture.
+- **Worktrees and review/verify** - `swarm_worktree_*` tools for isolated worktrees and `swarm_review` / `swarm_review_feedback` / verification gates in the plugin and swarmx flows.
+- **Host integrations** - OpenCode, Claude Code, and MCP/OpenClaw wrappers share the tool surface.
 
-**Problem:** Polling-based inbox checking wastes CPU and adds latency.
+## Future Directions
 
-**Solution:** Live queries with PGLite's `LISTEN/NOTIFY` support.
+These are open directions grounded in the current repo, not commitments or separate packages.
 
-**Impact:**
-- Notification latency: 500ms → ~10ms (50x faster)
-- CPU usage: 5-10% → ~1% (5-10x reduction)
-- Zero polling queries in idle state
+### Storage and Migration Cleanup
 
-**Deliverables:**
-- `watchInbox()` - Live inbox updates
-- `watchEvents()` - Live event stream
-- Batch message send API
-- Batch event append API
+- Complete migration paths and cleanup for legacy PGLite databases and `.beads` directories
+- Continue consolidating legacy Beads-era names and schemas behind Hive/Cells terminology while preserving deprecated aliases
+- Improve schema migration ergonomics and replay/rebuild tooling for projections
 
----
+### swarmx Preview Hardening
 
-### Message Queue Features
+- Stabilize the mission ledger, dispatch gates, review lifecycle, and recovery commands for broader use
+- Broaden parity between native swarmx completions and legacy `swarm_complete` verification behavior
+- Improve token-watchdog and compaction contribution reporting
 
-**Problem:** No priority handling, no dead-letter queue, no TTL cleanup.
+### Queue and Background Work
 
-**Solution:** Priority queues (4 levels), DLQ with retry tracking, TTL with background cleanup.
+- Expand queue tooling (`queue_*` tools and the queue command module) and worker supervision options
+- Document job patterns for hivemind backfills and other long-running maintenance
+- Keep queue state observable through CLI and tooling without duplicating event-store data
 
-**Impact:**
-- Critical messages processed first (priority 0 = urgent)
-- Failed messages retry 3x before DLQ
-- Expired messages cleaned up automatically
+### Dashboard and DevTools
 
-**Deliverables:**
-- Priority column in messages table
-- `failed_messages` table with retry logic
-- `expires_at` column with background cleanup job
-- Pub/sub with wildcard topic subscriptions
+- Improve dashboard views for cells, agents, reservations, and event filtering
+- Add more replay/export filters and diagnostics to the `swarm` CLI
+- Keep observability local-first: SQL presets, logs, sessions, SSE, and OTLP event export
 
----
+### Memory and Evaluation
 
-## Mid-Term (v0.3-v0.4 - Q2 2025)
+- Refine hivemind indexing, decay, and retrieval quality
+- Expand eval suites for decomposition, coordinator behavior, compaction, and swarmx flows
+- Improve session capture quality and regression reporting in `swarm stats` / `swarm eval`
 
-### DevTools + CLI
+### PTY and Remote Process Monitoring
 
-**Problem:** No visibility into swarm coordination, debugging is manual.
-
-**Solution:** CLI + embeddable SvelteKit UI for observability.
-
-**Deliverables:**
-- CLI: `swarm events`, `swarm messages`, `swarm locks`, `swarm replay`
-- DevTools UI: event stream viewer, message inbox/outbox, file reservation timeline
-- Real-time updates via SSE
-- Static export (works offline)
-
-**Example:**
-
-```bash
-# Tail events in real-time
-swarm events --tail
-
-# Replay event stream from specific point
-swarm replay --from 1234
-
-# View file locks
-swarm locks
-```
-
----
-
-### Metrics + Tracing
-
-**Problem:** No production monitoring, no distributed tracing.
-
-**Solution:** Prometheus metrics + OpenTelemetry tracing.
-
-**Deliverables:**
-- `/metrics` endpoint with Prometheus format
-- Message send/receive latency histogram
-- Lock contention histogram
-- Queue depth gauge
-- OpenTelemetry spans for message flows
-- Trace context propagation across agents
-- Grafana dashboard template
-- Jaeger/Zipkin integration guide
-
----
-
-## Long-Term (v1.0+ - Q3 2025 and beyond)
-
-### Saga Pattern
-
-**Problem:** Long-running multi-agent workflows need orchestration and compensation (undo).
-
-**Solution:** Saga coordinator with compensation pattern.
-
-**Deliverables:**
-- `saga_instances` and `saga_steps` tables
-- Saga orchestration pattern
-- Compensation (undo) support for failed steps
-- Saga viewer in DevTools UI
-- 3+ example saga workflows
-
-**Example:**
-
-```typescript
-const saga = Saga.create('user-onboarding')
-  .step('create-account', createAccount, undoCreateAccount)
-  .step('send-email', sendWelcomeEmail, undoSendEmail)
-  .step('setup-profile', setupProfile, undoSetupProfile)
-  .execute();
-```
-
----
-
-### Additional Standalone Packages
-
-**Potential future packages:**
-
-| Package | Purpose | Status |
-|---------|---------|--------|
-| `@swarmtools/vector` | Embeddings, vector storage for semantic search | Planned |
-| `@swarmtools/learning` | Pattern maturity, anti-pattern detection (extracted) | Planned |
-| `@swarmtools/skills` | Knowledge injection, SKILL.md format (extracted) | Planned |
-| `@swarmtools/structured` | Schema validation, JSON extraction (extracted) | Planned |
-| `@swarmtools/guardrails` | Rate limiting, output guards (extracted) | Planned |
-
-**Why extract?** Each package solves one problem well. Users can mix and match what they need without pulling in the entire plugin.
-
----
-
-## Experimental Ideas (No ETA)
-
-### Auto-Healing Swarms
-
-Agents detect and recover from blockers autonomously without coordinator intervention.
-
-**Example:** Agent A is blocked on schema from Agent B. Agent A automatically sends a high-priority request to Agent B and waits for response.
-
----
-
-### Semantic Code Search
-
-Vector-based codebase exploration for decomposition context. Query CASS + codebase embeddings for relevant files.
-
-**Example:** "Find all authentication-related files" returns ranked results based on semantic similarity.
-
----
-
-### Prevention Pipeline Integration
-
-Auto-generate prevention patterns from debug sessions. Store in semantic memory and apply to future swarms.
-
-**Example:** After debugging "headers already sent" error, create UBS scanner rule and store prevention pattern for future decompositions.
-
----
+- ADR-006 records a proposed design for cell-owned PTY sessions and CI monitoring. It is not implemented in the current repo; any future work should add a real package and tool surface before documentation claims it as available.
 
 ### Multi-Project Coordination
 
-Cross-repo dependencies and shared context. Swarms coordinate across monorepo boundaries.
-
-**Example:** Frontend swarm waits for backend API schema swarm to complete before implementing client.
-
----
-
-### Learning Export/Import
-
-Share pattern maturity across teams. Export learning data as JSON, import into other projects.
-
-**Example:** Team A's proven decomposition strategies become Team B's starting point.
-
----
-
-## Community-Driven
-
-**Want a feature?** Open an issue on [GitHub](https://github.com/joelhooks/opencode-swarm-plugin).
-
-**Want to contribute?** We welcome PRs for:
-- New bundled skills
-- Custom database adapters
-- Performance improvements
-- Documentation enhancements
-
----
+- Improve cross-project visibility (`hive_projects`, project keys) across the global database
+- Explore shared coordination and learning workflows across repositories without breaking local-first operation
 
 ## Release Philosophy
 
 **Incremental value.** Each release delivers a complete feature that solves a real problem.
 
-**Backward compatibility.** Breaking changes only in major versions.
+**Backward compatibility.** Breaking changes require version coordination; deprecated aliases warn before removal.
 
-**Performance first.** Optimizations come before new features.
+**Local-first.** Core coordination runs against embedded libSQL with no required external server. Redis is needed only for queue features.
 
-**Local-first.** No external dependencies or cloud services required.
-
----
-
-## Version History
-
-| Version | Release | Key Features |
-|---------|---------|--------------|
-| **0.1.0** | Jan 2025 | swarm-mail package extraction, PGLite storage, durable primitives |
-| **0.2.0** | Q1 2025 (planned) | Live queries, batch operations, priority queues, DLQ |
-| **0.3.0** | Q2 2025 (planned) | DevTools UI, CLI, real-time observability |
-| **0.4.0** | Q2 2025 (planned) | Prometheus metrics, OpenTelemetry tracing |
-| **1.0.0** | Q3 2025 (planned) | Stable release with all core features |
-| **2.0.0** | TBD | Saga pattern, additional standalone packages |
-
----
-
-## Success Metrics
-
-**v0.2 (Performance):**
-- 50x faster notification latency
-- 5x lower CPU usage
-- Zero polling in idle state
-
-**v0.3 (DevTools):**
-- 80% of developers use DevTools UI for debugging
-- CLI used in 50%+ of support cases
-
-**v0.4 (Observability):**
-- Metrics dashboard used in production monitoring
-- Distributed traces reduce debugging time by 50%
-
-**v1.0 (Adoption):**
-- swarm-mail used in 10+ external projects
-- 100+ GitHub stars
-- 5+ community-contributed skills
-
----
+**Small boundaries.** Shared primitives live in `swarm-mail`; host integrations stay in their plugin packages.
 
 ## Next Steps
 
-- [OpenCode Plugin Reference](/docs/opencode-plugin) - Current tool documentation
-- [Swarm Mail Architecture](/docs/swarm-mail) - Event sourcing deep dive
-- [GitHub Issues](https://github.com/joelhooks/opencode-swarm-plugin/issues) - Feature requests and bugs
+- [OpenCode Plugin Reference](/docs/packages/opencode-plugin) - Current tool documentation
+- [swarm-mail Architecture](/docs/packages/swarm-mail) - Event sourcing, Hive, and primitives
+- [Quickstart](/docs/getting-started/quickstart) - Install and run a first swarm
+- [Decisions](/docs/decisions) - ADRs and design reviews
+- [GitHub Issues](https://github.com/joelhooks/swarm-tools/issues) - Feature requests and bugs
 
 ## License
 

@@ -15,19 +15,21 @@ description: Persistent vector-based memory for agent learning and knowledge ret
     ║   │                          — Chinese Proverb          │     ║
     ║   └─────────────────────────────────────────────────────┘     ║
     ║                                                               ║
-    ║   Vector embeddings + PGLite = Persistent agent learning     ║
+    ║   libSQL vectors (F32_BLOB) + FTS5 = Persistent learning      ║
     ║                                                               ║
     ╚═══════════════════════════════════════════════════════════════╝
 ```
 
 ## Overview
 
-**Semantic Memory** provides persistent, searchable storage for agent learnings. Built on **pgvector** (vector similarity search) with **Ollama** embeddings, it enables agents to:
+**Semantic Memory** provides persistent, searchable storage for agent learnings. Built on **libSQL** (SQLite-compatible, via `@libsql/client`) with the native libSQL vector extension and **Ollama** embeddings, it enables agents to:
 
 - **Store learnings** - Capture debugging insights, architectural decisions, domain patterns
-- **Search by meaning** - Find relevant memories via semantic similarity, not just keywords
+- **Search by meaning** - Find relevant memories via vector similarity, not just keywords
 - **Decay over time** - Old memories fade unless validated (90-day half-life)
-- **Graceful fallback** - Full-text search when Ollama unavailable
+- **Graceful fallback** - FTS5 full-text search when Ollama unavailable
+
+Memory lives in the same libSQL database as the rest of Swarm Mail (`~/.config/swarm-tools/swarm.db` by default). Embeddings are stored inline in the `memories` table as `embedding F32_BLOB(1024)`; there is no separate embeddings table and no external vector database dependency.
 
 ## Why Semantic Memory?
 
@@ -46,21 +48,21 @@ Without persistent memory, agents solve the same problems repeatedly. Semantic m
 
 ## Architecture
 
-Semantic Memory is embedded in swarm-mail's PGLite instance:
+Semantic Memory is embedded in Swarm Mail's libSQL database:
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                        swarm-mail PGLite                        │
+│                    swarm-mail libSQL database                   │
 ├─────────────────────────────────────────────────────────────────┤
 │                                                                 │
 │   ┌─────────────┐  ┌─────────────┐  ┌─────────────────────────┐ │
-│   │   events    │  │    hive     │  │   memories + embeddings │ │
-│   │   (stream)  │  │   (cells)   │  │   (vector search)       │ │
+│   │   events    │  │    hive     │  │        memories         │ │
+│   │   (stream)  │  │   (cells)   │  │ content + F32_BLOB(1024)│ │
 │   └─────────────┘  └─────────────┘  └─────────────────────────┘ │
 │                                                                 │
 │   ┌─────────────────────────────────────────────────────────┐   │
-│   │                    pgvector extension                    │   │
-│   │              (1024-dim cosine similarity)                │   │
+│   │  memories_fts (FTS5) + libsql_vector_idx(embedding)     │   │
+│   │  vector_distance_cos(embedding, vector(?))              │   │
 │   └─────────────────────────────────────────────────────────┘   │
 │                                                                 │
 └─────────────────────────────────────────────────────────────────┘
@@ -77,11 +79,12 @@ Semantic Memory is embedded in swarm-mail's PGLite instance:
 
 | Component | Purpose |
 |-----------|---------|
-| `memories` table | Content, metadata, tags, collection, timestamps |
-| `memory_embeddings` table | 1024-dim vectors for similarity search |
-| `pgvector` extension | Cosine similarity via `<=>` operator |
-| Ollama integration | Embedding generation (mxbai-embed-large) |
-| FTS fallback | Full-text search when Ollama unavailable |
+| `memories` table | Content, metadata, tags, collection, timestamps, decay state, inline `embedding F32_BLOB(1024)` |
+| libSQL vector extension | Cosine distance via `vector_distance_cos(embedding, vector(?))`; lower distance = more similar |
+| `idx_memories_embedding` | Vector index using `libsql_vector_idx(embedding)` |
+| `memories_fts` (FTS5) | Full-text search table kept in sync by triggers |
+| Ollama integration | Embedding generation with `mxbai-embed-large` (1024 dimensions) |
+| Knowledge graph tables | `memory_links`, `entities`, `relationships`, `memory_entities`, `entity_taxonomy` |
 
 ---
 
@@ -110,7 +113,7 @@ ollama serve
 ollama pull mxbai-embed-large
 ```
 
-Without Ollama, memory falls back to full-text search (still functional, less semantic).
+Without Ollama, memory falls back to FTS5 full-text search (still functional, less semantic).
 
 ### Configuring the Embedding Model
 
@@ -122,14 +125,7 @@ You can switch embedding models via environment variables:
 | `OLLAMA_MODEL` | `mxbai-embed-large` | Embedding model name |
 | `OLLAMA_EMBED_DIM` | Auto-detected | Override embedding dimension |
 
-**Supported models and dimensions:**
-
-| Model | Dimensions | Context | Notes |
-|-------|------------|---------|-------|
-| `mxbai-embed-large` | 1024 | 512 tokens | Default, high quality |
-| `nomic-embed-text` | 768 | 8192 tokens | Large context window |
-| `all-minilm` | 384 | 512 tokens | Lightweight, fast |
-| `snowflake-arctic-embed` | 1024 | 512 tokens | Alternative high quality |
+The default `mxbai-embed-large` model produces 1024-dimensional vectors, matching the `embedding F32_BLOB(1024)` column. The dimension is resolved from `OLLAMA_MODEL` / `OLLAMA_EMBED_DIM` when the schema is initialized; unknown models fall back to 1024 unless `OLLAMA_EMBED_DIM` is set.
 
 **Example: Using nomic-embed-text**
 
@@ -144,73 +140,75 @@ export OLLAMA_MODEL=nomic-embed-text
 OLLAMA_MODEL=nomic-embed-text
 ```
 
-**Note:** If you switch models after already storing memories, you should regenerate embeddings or start fresh. Different models produce incompatible vector spaces.
-
-**Custom models:** If using a model not in the table above, set `OLLAMA_EMBED_DIM` to the correct dimension:
-
-```bash
-export OLLAMA_MODEL=my-custom-model
-export OLLAMA_EMBED_DIM=512
-```
+**Note:** If you switch models (or dimensions) after already storing memories, you should regenerate embeddings or start fresh. Different models produce incompatible vector spaces, and the schema column dimension must match the embedding dimension.
 
 ### Using the Tools
 
-The plugin exposes 8 memory tools:
+The plugin exposes **8 memory tools** under the `hivemind` namespace:
 
 ```typescript
 // Store a learning
-semantic-memory_store({
+hivemind_store({
   information: "OAuth refresh tokens need 5min buffer before expiry...",
   tags: "auth,tokens,oauth",
   metadata: JSON.stringify({ priority: "high" })
 })
 
-// Search by meaning
-semantic-memory_find({
+// Search by meaning (all memories: learnings + session history)
+hivemind_find({
   query: "token refresh race condition",
   limit: 5,
   expand: true  // Full content, not truncated
 })
 
 // Get specific memory
-semantic-memory_get({ id: "mem-abc123" })
+hivemind_get({ id: "mem-abc123" })
 
-// Validate memory (reset decay)
-semantic-memory_validate({ id: "mem-abc123" })
+// Validate memory (reset decay timer)
+hivemind_validate({ id: "mem-abc123" })
 
 // Remove outdated memory
-semantic-memory_remove({ id: "mem-abc123" })
+hivemind_remove({ id: "mem-abc123" })
 
-// List all memories
-semantic-memory_list({ collection: "default" })
+// Combined statistics and health check
+hivemind_stats()
 
-// Get statistics
-semantic-memory_stats()
+// Index AI coding agent session directories
+hivemind_index({ full: false })
 
-// Check Ollama health
-semantic-memory_check()
+// Sync memories to .hive/memories.jsonl for git sharing
+hivemind_sync()
 ```
+
+**Deprecated aliases:** `semantic-memory_store`, `semantic-memory_find`, `semantic-memory_get`, `semantic-memory_remove`, `semantic-memory_validate`, `semantic-memory_list`, `semantic-memory_stats`, `semantic-memory_check`, and `semantic-memory_upsert` are retained as aliases that forward to the corresponding `hivemind_*` tools (for example, `semantic-memory_list` → `hivemind_find`). The `cass_*` aliases also forward to `hivemind_*`.
 
 ---
 
 ## API Reference
 
-### `semantic-memory_store`
+All tools accept an optional `project_key` string to override the project scope (defaults to the current working directory). Each tool returns JSON text unless noted.
+
+### `hivemind_store`
 
 Store a memory with automatic embedding generation.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `information` | string | ✅ | Memory content (the learning) |
-| `collection` | string | | Collection name (default: "default") |
-| `tags` | string | | Comma-separated tags (e.g., "auth,tokens") |
+| `collection` | string | | Collection name (default: `"default"`) |
+| `tags` | string | | Comma-separated tags (e.g., `"auth,tokens"`) |
 | `metadata` | string | | JSON string with additional metadata |
+| `confidence` | number | | Confidence level 0.0–1.0 affecting decay rate (default: 0.7) |
+| `autoTag` | boolean | | Auto-generate tags using LLM (default: false) |
+| `autoLink` | boolean | | Auto-link to related memories (default: false) |
+| `extractEntities` | boolean | | Extract entities (people, places, technologies) (default: false) |
+| `project_key` | string | | Override project scope |
 
-**Returns:** `{ id: "mem-abc123" }`
+**Returns:** JSON result containing the stored memory identifier.
 
 **Example:**
 ```typescript
-semantic-memory_store({
+hivemind_store({
   information: `OAuth refresh tokens need 5min buffer before expiry to avoid 
 race conditions. Without buffer, token refresh can fail mid-request if expiry 
 happens between check and use. Implemented with: 
@@ -223,91 +221,100 @@ if (expiresAt - Date.now() < 300000) refresh()`,
 })
 ```
 
-### `semantic-memory_find`
+### `hivemind_find`
 
-Search memories by semantic similarity or full-text.
+Search all memories (manual learnings + AI session history) by vector similarity or full-text search.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `query` | string | ✅ | Search query |
 | `limit` | number | | Max results (default: 10) |
-| `collection` | string | | Filter by collection |
-| `expand` | boolean | | Return full content (default: false = truncated) |
-| `fts` | boolean | | Force full-text search (default: false = vector) |
+| `collection` | string | | Filter by collection (e.g., `"default"`, `"claude"`, `"cursor"`) |
+| `expand` | boolean | | Return full content instead of truncated preview (default: false) |
+| `fts` | boolean | | Use full-text search instead of vector search (default: false) |
+| `project_key` | string | | Override project scope |
 
-**Returns:** Array of `{ memory, score }` sorted by relevance.
+**Returns:** JSON search results sorted by relevance.
 
 **Example:**
 ```typescript
 // Vector search (semantic similarity)
-semantic-memory_find({
+hivemind_find({
   query: "authentication token expiry",
   limit: 5,
   expand: true
 })
 
 // Full-text search (keyword matching)
-semantic-memory_find({
+hivemind_find({
   query: "OAuth refresh",
   fts: true
 })
 ```
 
-### `semantic-memory_get`
+### `hivemind_get`
 
-Retrieve a specific memory by ID.
+Retrieve a specific memory by ID. Works for both learnings and session memories.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `id` | string | ✅ | Memory ID |
+| `project_key` | string | | Override project scope |
 
-**Returns:** Memory object or "Memory not found"
+**Returns:** Memory JSON or `"Memory not found"`.
 
-### `semantic-memory_validate`
+### `hivemind_validate`
 
 Validate a memory is still accurate, resetting its decay timer.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `id` | string | ✅ | Memory ID |
-
-**Returns:** `{ success: true, message: "Memory validated" }`
+| `project_key` | string | | Override project scope |
 
 **When to use:** After confirming a memory helped solve a problem correctly.
 
-### `semantic-memory_remove`
+### `hivemind_remove`
 
 Delete a memory permanently.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `id` | string | ✅ | Memory ID |
-
-**Returns:** `{ success: true, message: "Memory removed" }`
+| `project_key` | string | | Override project scope |
 
 **When to use:** Memory is outdated, incorrect, or superseded.
 
-### `semantic-memory_list`
+### `hivemind_stats`
 
-List all stored memories.
+Get combined statistics and health check.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `collection` | string | | Filter by collection |
+| `project_key` | string | | Override project scope |
 
-**Returns:** Array of memory objects.
+**Returns:** JSON with memory counts (`memories`, `embeddings`), Ollama health (`healthy`, `ollama_available`), and session indexer statistics (`sessions`).
 
-### `semantic-memory_stats`
+### `hivemind_index`
 
-Get database statistics.
+Index AI coding agent session directories (Claude, Cursor, OpenCode, Aider, etc.) for searchable history.
 
-**Returns:** `{ memories: 42, embeddings: 42 }`
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `full` | boolean | | Force full rebuild instead of incremental indexing (default: false) |
+| `project_key` | string | | Override project scope |
 
-### `semantic-memory_check`
+**Returns:** Text summary of indexed sessions, chunks, and timing.
 
-Check if Ollama is available for embedding generation.
+### `hivemind_sync`
 
-**Returns:** `{ ollama: true, model: "mxbai-embed-large" }` or `{ ollama: false }`
+Sync memories to `.hive/memories.jsonl` for git-based sharing. Team members can sync their local databases from the JSONL file. Embeddings are not included in JSONL and are regenerated on import when Ollama is available.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `project_key` | string | | Override project scope |
+
+**Returns:** JSON with `success`, `imported`, `exported`, and a message.
 
 ---
 
@@ -327,7 +334,7 @@ score = raw_score × 0.5^(age_days / 90)
 | 180 days | 0.25 | 25% relevance |
 | 1 year | 0.06 | 6% relevance |
 
-**Validation resets decay:** When you confirm a memory is still accurate via `semantic-memory_validate`, its timestamp resets to now.
+**Validation resets decay:** When you confirm a memory is still accurate via `hivemind_validate`, its decay timer is reset.
 
 **Why decay?** Stale knowledge is dangerous. Outdated patterns, deprecated APIs, and superseded decisions should fade unless actively maintained.
 
@@ -356,12 +363,12 @@ Include the **problem**, **solution**, and **reasoning**:
 
 ```typescript
 // ❌ BAD: No context
-semantic-memory_store({
+hivemind_store({
   information: "Changed auth timeout to 5 minutes"
 })
 
 // ✅ GOOD: Full context
-semantic-memory_store({
+hivemind_store({
   information: `OAuth refresh tokens need 5min buffer before expiry to avoid 
 race conditions. Without buffer, token refresh can fail mid-request if expiry 
 happens between check and use. 
@@ -387,42 +394,47 @@ Affects: All API clients using refresh tokens.`,
 
 ```typescript
 // Before debugging auth issues
-semantic-memory_find({ query: "authentication error 401", limit: 5 })
+hivemind_find({ query: "authentication error 401", limit: 5 })
 
 // Before architectural decisions
-semantic-memory_find({ query: "event sourcing tradeoffs", limit: 5 })
+hivemind_find({ query: "event sourcing tradeoffs", limit: 5 })
 ```
 
 ---
 
 ## Migration from Standalone MCP
 
-If you were using the standalone [semantic-memory MCP server](https://github.com/joelhooks/semantic-memory), migrate your data:
+If you were using the standalone [semantic-memory MCP server](https://github.com/joelhooks/semantic-memory), migrate its data into the libSQL database:
 
 ```typescript
-import { migrateLegacyMemories } from "swarm-mail/memory";
+import { getSwarmMailLibSQL, migrateLegacyMemories } from "swarm-mail";
 
-// Migrate from ~/.semantic-memory to swarm-mail
+const swarmMail = await getSwarmMailLibSQL("/abs/path/to/project");
+const targetDb = await swarmMail.getDatabase();
+
+// Migrate legacy data into the libSQL database
 const result = await migrateLegacyMemories({
-  legacyDbPath: "~/.semantic-memory/db",
-  targetDb: swarmMailDb,
-  dryRun: false  // Set true to preview
+  legacyPath: "~/.semantic-memory/memory",
+  targetDb,
+  dryRun: false // Set true to preview
 });
 
 console.log(`Migrated ${result.migrated} memories`);
 console.log(`Skipped ${result.skipped} (already exist)`);
-console.log(`Failed ${result.failed} (see errors)`);
+console.log(`Failed ${result.failed}`, result.errors);
 ```
+
+This migration reads the old legacy database format and writes memories into libSQL. New deployments always use libSQL; see [Architecture](/docs/packages/swarm-mail/architecture) for legacy database migration notes.
 
 ### Deprecation Notice
 
 > ⚠️ **The standalone semantic-memory MCP server is deprecated.**
 >
 > Use the embedded memory in `opencode-swarm-plugin` instead:
-> - Single PGLite instance (no duplicate databases)
+> - Single libSQL database (no duplicate databases)
 > - No separate MCP server process
 > - Integrated with swarm coordination
-> - Same tool interface (`semantic-memory_*`)
+> - Tools are exposed as `hivemind_*` (with deprecated `semantic-memory_*` aliases)
 >
 > The standalone server will continue to work but won't receive updates.
 
@@ -430,42 +442,99 @@ console.log(`Failed ${result.failed} (see errors)`);
 
 ## Database Schema
 
+Schema source of truth: `packages/swarm-mail/src/memory/libsql-schema.ts` and the Drizzle schema in `packages/swarm-mail/src/db/schema/memory.ts`.
+
 ### `memories` Table
 
+The embedding is stored inline on the memory row:
+
 ```sql
-CREATE TABLE memories (
-  id TEXT PRIMARY KEY,           -- e.g., "mem-abc123"
-  content TEXT NOT NULL,         -- The memory content
-  metadata JSONB DEFAULT '{}',   -- Tags, source, etc.
+CREATE TABLE IF NOT EXISTS memories (
+  id TEXT PRIMARY KEY,
+  content TEXT NOT NULL,
+  metadata TEXT DEFAULT '{}',
   collection TEXT DEFAULT 'default',
-  created_at TIMESTAMP NOT NULL,
-  updated_at TIMESTAMP NOT NULL
+  tags TEXT DEFAULT '[]',
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now')),
+  decay_factor REAL DEFAULT 1.0,
+  embedding F32_BLOB(1024),
+  valid_from TEXT,
+  valid_until TEXT,
+  superseded_by TEXT REFERENCES memories(id),
+  auto_tags TEXT,
+  keywords TEXT,
+  access_count TEXT DEFAULT '0',
+  last_accessed TEXT DEFAULT (datetime('now')),
+  category TEXT,
+  status TEXT DEFAULT 'active'
 );
 
-CREATE INDEX idx_memories_collection ON memories(collection);
-CREATE INDEX idx_memories_created ON memories(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_memories_collection ON memories(collection);
+CREATE INDEX IF NOT EXISTS idx_memories_embedding
+  ON memories(libsql_vector_idx(embedding));
 ```
 
-### `memory_embeddings` Table
+### Full-Text Search (FTS5)
 
 ```sql
-CREATE TABLE memory_embeddings (
-  id SERIAL PRIMARY KEY,
-  memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
-  embedding vector(1024) NOT NULL,  -- pgvector type
-  UNIQUE(memory_id)
-);
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts
+  USING fts5(id UNINDEXED, content, content=memories, content_rowid=rowid);
 
-CREATE INDEX idx_memory_embeddings_vector 
-  ON memory_embeddings USING ivfflat (embedding vector_cosine_ops);
+CREATE TRIGGER IF NOT EXISTS memories_fts_insert
+  AFTER INSERT ON memories
+  BEGIN
+    INSERT INTO memories_fts(rowid, id, content)
+    VALUES (new.rowid, new.id, new.content);
+  END;
+
+CREATE TRIGGER IF NOT EXISTS memories_fts_delete
+  AFTER DELETE ON memories
+  BEGIN
+    DELETE FROM memories_fts WHERE rowid = old.rowid;
+  END;
+
+CREATE TRIGGER IF NOT EXISTS memories_fts_update
+  AFTER UPDATE ON memories
+  BEGIN
+    UPDATE memories_fts
+    SET id = new.id, content = new.content
+    WHERE rowid = new.rowid;
+  END;
 ```
 
-### Full-Text Search Index
+### Vector Search
+
+Similarity search uses the libSQL vector extension:
 
 ```sql
-CREATE INDEX idx_memories_fts 
-  ON memories USING gin(to_tsvector('english', content));
+SELECT id, content,
+  vector_distance_cos(embedding, vector(?)) AS distance
+FROM memories
+WHERE collection = ?
+ORDER BY distance
+LIMIT ?;
 ```
+
+`vector_distance_cos()` returns distance (0 = identical, 2 = opposite); to get a similarity score, use `similarity = 1 - distance`. Lower distance means higher similarity.
+
+### Supporting Tables
+
+The memory schema also creates `memory_links`, `entities`, `relationships`, `memory_entities`, and `entity_taxonomy` for Zettelkasten-style links, extracted entities, entity relationships, and SKOS-style taxonomy relationships.
+
+### Counting Rows on Vector Tables
+
+**Known libSQL quirk:** `COUNT(*)` returns `0` on tables with vector columns (such as `memories`), even when rows exist. Always count a specific column:
+
+```sql
+-- WRONG: returns 0 on memories
+SELECT COUNT(*) FROM memories;
+
+-- CORRECT
+SELECT COUNT(id) FROM memories;
+```
+
+Use `COUNT(id)` or `COUNT(column_name)` for any table containing an `F32_BLOB` vector column.
 
 ---
 
@@ -488,32 +557,36 @@ ollama pull mxbai-embed-large
 
 ### Slow searches
 
-Vector search requires the IVFFlat index. If searches are slow:
+Vector search requires the vector index. Verify it exists:
 
 ```sql
--- Check index exists
-SELECT indexname FROM pg_indexes WHERE tablename = 'memory_embeddings';
-
--- Rebuild if needed (run via swarm-mail migration)
+-- Check the vector index (SQLite/libSQL metadata)
+SELECT name, sql FROM sqlite_master
+WHERE type = 'index' AND name = 'idx_memories_embedding';
 ```
+
+If the index is missing, recreate the memory schema via the migration/schema helpers (for example `createLibSQLMemorySchema`).
 
 ### Memory not found after store
 
-Ensure you're using the same project path. Memory adapters are cached per project:
+Memory records live in the shared global libSQL database (`~/.config/swarm-tools/swarm.db`), and adapters are scoped by project. Use the same project path (or pass the same `project_key` tool argument):
 
 ```typescript
-// These use different databases!
-const adapter1 = await getMemoryAdapter("/project/a");
-const adapter2 = await getMemoryAdapter("/project/b");
+// Different project scopes search different project_key namespaces
+hivemind_find({ query: "auth", project_key: "/project/a" })
+hivemind_find({ query: "auth", project_key: "/project/b" })
 ```
+
+### `COUNT(*)` returns 0
+
+This is the libSQL vector-column quirk described above. Use `COUNT(id)` instead of `COUNT(*)`.
 
 ---
 
 ## Credits
 
 - **[Ollama](https://ollama.ai/)** - Local LLM inference for embeddings
-- **[pgvector](https://github.com/pgvector/pgvector)** - Vector similarity for Postgres
-- **[PGLite](https://pglite.dev/)** - Embedded Postgres in WASM
+- **[libSQL](https://github.com/tursodatabase/libsql)** - Embedded SQLite with native vector and FTS5 support
 - **[mxbai-embed-large](https://huggingface.co/mixedbread-ai/mxbai-embed-large-v1)** - 1024-dim embedding model
 
 ---

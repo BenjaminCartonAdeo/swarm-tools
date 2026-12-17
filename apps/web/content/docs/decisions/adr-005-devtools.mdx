@@ -1,210 +1,103 @@
 ---
 title: "ADR-005: DevTools + Observability"
-description: SvelteKit UI, CLI, metrics, distributed tracing
+description: swarm CLI, SSE server, React dashboard, replay, and event export
 ---
 
 import { Callout } from 'fumadocs-ui/components/callout';
 
 # ADR-005: DevTools + Observability
 
-<Callout type="warn">
-**Status:** Proposed  
+<Callout type="info">
+**Status:** Implemented  
 **Date:** December 2024
 </Callout>
 
 ## Context
 
-Swarm Mail currently has no visibility:
+Multi-agent swarms need visibility into events, cells, agents, messages, reservations, and session capture. Debugging a coordination failure requires seeing the event stream, replaying a run, and inspecting the Hive state, often without a UI.
 
-- No UI to inspect events, messages, locks
-- No metrics on latency, queue depth, throughput
-- No distributed tracing across agents
-- Hard to debug coordination issues
-
-Need both developer tools (UI + CLI) and production observability (metrics + tracing).
+The current repo ships observability through the `swarm` CLI, an SSE stream server, a React dashboard package, and the `swarm-dashboard` frontend. There is no SvelteKit app, no Prometheus `/metrics` endpoint, and no OpenTelemetry tracer instrumentation; observability is event-log, session-log, and stream based.
 
 ## Decision
 
-Build layered observability:
+Build observability around the shared libSQL event log and a layered set of local tools.
 
-### 1. DevTools UI (SvelteKit)
+### 1. `swarm` CLI
 
-**Stack:**
+The CLI in `packages/opencode-swarm-plugin/bin/swarm.ts` provides:
 
-- SvelteKit for SSR + static export
-- Vite for dev server + build
-- Server-Sent Events (SSE) for real-time updates
-- Embeddable static build
+| Command | Purpose |
+|---------|---------|
+| `swarm query` | SQL analytics with `--sql`, `--preset`, and `--format table\|csv\|json` |
+| `swarm dashboard` | Live terminal UI with worker status, progress, locks, and messages (`--epic`, `--refresh`) |
+| `swarm replay <epic-id>` | Replay epic events with speed and filter controls (`--type`, `--agent`, `--since`, `--until`) |
+| `swarm export` | Export events as JSON, CSV, or OTLP (`--epic`, `--output`) |
+| `swarm stats` | Health metrics and strategy/pattern insights (`--since`, `--regressions`, `--json`) |
+| `swarm history` | Recent swarm activity timeline (`--status`, `--strategy`, `--verbose`) |
+| `swarm o11y` | Observability health dashboard covering hook coverage, event capture, and session quality |
+| `swarm log` | Filter logs by module, level, time, or watch mode; inspect captured coordinator sessions |
+| `swarm cells` | List or fetch Hive cells directly from the database |
+| `swarm memory` | Manage hivemind memories and sessions |
+| `swarm eval` | Eval status, history, and run commands |
+| `swarm serve` | Start the SSE stream server (default port 4483) |
+| `swarm migrate` | Migrate a legacy PGlite database to libSQL |
 
-**Features:**
+`swarm viz` remains as a deprecated alias for `swarm serve` and prints a deprecation notice.
 
-- Event stream viewer (filterable, searchable)
-- Message inbox/outbox per agent
-- File reservation timeline
-- Saga instance tracker (future)
+Preset queries cover common diagnostics such as failed decompositions, duration by strategy, file conflicts, worker success rates, review rejections, blocked tasks, agent activity, event frequency, error patterns, compaction stats, and decision quality.
 
-**Build:**
+### 2. Stream Server (`swarm serve`)
 
-```bash
-cd apps/devtools
-bun run build  # Static export to apps/devtools/build
-```
+`swarm serve` starts a `DurableStreamServer` backed by the project's lane in the libSQL database:
 
-**Embed in plugin:**
+- Default port: `4483` ("HIVE" on a phone keypad)
+- SSE stream endpoint under `/streams/<project-key>`
+- Cell API at `/cells` for the dashboard
+- Uses the project's swarm-mail and Hive adapters directly
 
-```typescript
-// Serve static UI at /_swarm/devtools
-const server = serve({
-  port: 4000,
-  fetch: (req) => {
-    if (req.url.startsWith("/_swarm/devtools")) {
-      return serveStatic("apps/devtools/build");
-    }
-  },
-});
-```
+The server provides live delivery for the dashboard and other SSE clients without polling the database from each client.
 
-### 2. CLI (@effect/cli)
+### 3. Dashboard UI (`swarm-dashboard`)
 
-**Commands:**
+`packages/swarm-dashboard` is a private workspace package (0.0.15) built with React 19, TypeScript, Vite, and Tailwind CSS 4. It displays:
 
-```bash
-swarm events [--project <key>] [--type <type>] [--tail]
-swarm messages [--agent <name>] [--unread]
-swarm locks [--agent <name>]
-swarm replay --from <sequence> [--to <sequence>]
-swarm metrics
-```
+- **Active agents** - Registered agents grouped by project with live updates
+- **Event stream** - Filterable SSE events with timestamps and cursor persistence
+- **Cells pane** - Epic and subtask hierarchy with status
+- **Theme toggle** - Light/dark display
 
-**Implementation:**
+The dashboard consumes the SSE server (`swarm serve`) and loads cells from its API. The stream URL is configurable; the `useSwarmEvents` hook defaults to port 4483.
 
-```typescript
-import { Command } from "@effect/cli";
+### 4. Analytics, Export, and Evaluation
 
-const eventsCommand = Command.make(
-  "events",
-  {
-    project: Options.string("project").optional,
-    type: Options.string("type").optional,
-    tail: Options.boolean("tail"),
-  },
-  ({ project, type, tail }) => {
-    // Query events table, optionally --tail with live query
-  },
-);
-```
-
-### 3. Metrics (Prometheus)
-
-**Histograms:**
-
-- `swarm_message_latency_seconds` - Send to receive time
-- `swarm_lock_contention_seconds` - Time waiting for lock
-- `swarm_queue_depth` - Unread messages per agent
-
-**Counters:**
-
-- `swarm_events_total{type}` - Events by type
-- `swarm_messages_sent_total{sender, recipient}`
-- `swarm_locks_acquired_total{agent}`
-
-**Example:**
-
-```typescript
-import { Registry, Histogram } from 'prom-client'
-
-const messageLatency = new Histogram({
-  name: 'swarm_message_latency_seconds',
-  help: 'Message delivery latency',
-  buckets: [0.01, 0.05, 0.1, 0.5, 1.0, 5.0]
-})
-
-// Record latency
-const start = Date.now()
-await sendMessage(msg)
-const latency = (Date.now() - start) / 1000
-messageLatency.observe(latency)
-```
-
-### 4. Distributed Tracing (OpenTelemetry)
-
-**Integration:**
-
-```typescript
-import { @effect/opentelemetry } from '@effect/opentelemetry'
-import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node'
-
-const provider = new NodeTracerProvider()
-const tracer = provider.getTracer('swarm-mail')
-
-// Trace message send
-const span = tracer.startSpan('sendMessage', {
-  attributes: {
-    'swarm.sender': 'AgentA',
-    'swarm.recipient': 'AgentB',
-    'swarm.thread_id': 'bd-123'
-  }
-})
-
-await sendMessage(msg)
-span.end()
-```
-
-**Trace Propagation:**
-
-- Add trace_id to message metadata
-- Worker agents continue traces from parents
-- Visualize full swarm execution flow
+- Event data lives in the global libSQL database (`~/.config/swarm-tools/swarm.db`), so SQL analytics and replay operate on the same record used by tools.
+- `swarm export --format otlp` serializes events to OTLP-formatted output for external pipelines; this is event export, not live tracing instrumentation.
+- Coordinator session capture writes JSONL session records that `swarm log sessions` can inspect and `@swarmtools/evals` scores with Evalite.
+- Logging uses the project's structured logger with module namespaces and levels, exposed through `swarm log`.
 
 ## Consequences
 
 ### Easier
 
-- **Visibility** - See all events, messages, locks in real-time
-- **Debugging** - Trace issues across agents via distributed tracing
-- **Performance** - Identify slow operations via histograms
-- **Operations** - CLI for prod debugging without UI
+- **Debugging** - Inspect events, cells, messages, locks, and sessions from the CLI
+- **Replay** - Reconstruct coordination timelines with filtering and speed control
+- **Live monitoring** - Dashboard receives SSE updates from the stream server
+- **Portable analytics** - SQL presets and export formats run against the local database
+- **Session quality** - `swarm o11y` and session capture surface hook and event coverage
 
 ### More Difficult
 
-- **Maintenance** - Another app to maintain (DevTools UI)
-- **Bundle size** - Metrics/tracing deps increase plugin size
-- **Performance overhead** - Instrumentation adds latency
-- **Configuration** - Metrics exporters, trace backends
+- **UI maintenance** - The dashboard is an additional app with its own build and tests
+- **Stream lifecycle** - SSE clients must handle reconnects and cursor persistence
+- **Data volume** - Analytics and replay depend on event retention and compaction
+- **Separate stacks** - Metrics/tracing backends such as Prometheus or Jaeger are not built in; exports and logs can feed external tooling
 
-## Implementation Notes
+### Risks & Mitigations
 
-### Phase 1: CLI (Week 1)
-
-- Add @effect/cli dependency
-- Implement events, messages, locks commands
-- Test with real swarm sessions
-
-### Phase 2: DevTools UI (Week 2-3)
-
-- Scaffold SvelteKit app
-- Build event stream viewer
-- Add SSE endpoint for real-time updates
-- Static export + embed in plugin
-
-### Phase 3: Metrics (Week 4)
-
-- Add prom-client dependency
-- Instrument send/receive latency
-- Add queue depth gauge
-- Expose /metrics endpoint
-
-### Phase 4: Tracing (Week 5)
-
-- Add @effect/opentelemetry
-- Instrument message send/receive
-- Propagate trace context
-- Test with Jaeger/Zipkin
-
-### Success Criteria
-
-- [ ] CLI can tail events in real-time
-- [ ] DevTools UI shows live message stream
-- [ ] Metrics exposed at /metrics endpoint
-- [ ] Traces visible in Jaeger UI
-- [ ] Documentation for all observability tools
+| Risk                              | Impact | Mitigation                                          |
+| --------------------------------- | ------ | --------------------------------------------------- |
+| Missing live events on reconnect  | Medium | Cursor persistence and replay from the event log    |
+| Sensitive data in logs/sessions   | Medium | Local files; avoid logging secrets in payloads      |
+| Large event tables                | Medium | Preset filters, limits, and compaction events       |
+| Dashboard/server version skew     | Low    | Dashboard is private and coupled to the CLI stream  |
+| Unclear observability scope       | Low    | `swarm o11y` reports hook and capture coverage      |

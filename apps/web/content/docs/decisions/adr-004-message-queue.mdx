@@ -1,195 +1,94 @@
 ---
 title: "ADR-004: Message Queue Features"
-description: Priority queues, DLQ, TTL, pub/sub, saga orchestration
+description: BullMQ/Redis job queue with queue_* tools and CLI commands
 ---
 
 import { Callout } from 'fumadocs-ui/components/callout';
 
-# ADR-004: Advanced Message Queue Features
+# ADR-004: Background Job Queue
 
-<Callout type="warn">
-**Status:** Proposed  
+<Callout type="info">
+**Status:** Implemented  
 **Date:** December 2024
 </Callout>
 
 ## Context
 
-Current Swarm Mail message queue is basic:
+Agent-to-agent messaging is event-sourced through `swarm-mail` and stored in the global libSQL database. That path handles coordination messages, file reservations, and durable primitives. Background work with retries, delays, job state inspection, and horizontal workers needs a distributed queue rather than the embedded database event log.
 
-- FIFO message delivery
-- No priority ordering
-- No retry/dead-letter handling
-- No TTL/expiration
-- No pub/sub or saga patterns
-
-Research shows PGLite supports all enterprise message queue patterns:
-
-- Priority queues via `ORDER BY priority DESC`
-- Dead Letter Queues (DLQ) with retry tracking
-- Time-To-Live (TTL) with expires_at timestamps
-- Pub/sub via topic filtering
-- Saga orchestration with compensation
+The repo ships `packages/swarm-queue`, built on BullMQ and Redis (`ioredis`) with `pino` logging. It is consumed by `opencode-swarm-plugin` for tool and CLI integration and by `swarm-mail` scripts for background maintenance work.
 
 ## Decision
 
-Add enterprise message queue features using standard SQL patterns.
+Implement background job processing with a dedicated BullMQ + Redis queue package.
 
-### 1. Priority Queues
+### Queue Library (`swarm-queue`)
 
-```sql
-ALTER TABLE messages ADD COLUMN priority INTEGER DEFAULT 1;
-CREATE INDEX idx_messages_priority ON messages(recipient, priority DESC, received_at DESC);
+`swarm-queue` is a public package (0.1.0) that exports:
 
--- Fetch highest priority first
-SELECT * FROM messages
-WHERE recipient = $1 AND read_at IS NULL
-ORDER BY priority DESC, received_at DESC
-LIMIT 5;
-```
+- **`SwarmQueue` / `createSwarmQueue`** - typed facade over BullMQ `Queue` for adding and managing jobs
+- **`SwarmWorker` / `createSwarmWorker`** - worker facade with sandboxed job execution support
+- **`runSandboxed` / `DEFAULT_SANDBOX_CONFIG`** - sandboxed processor execution helpers
+- **Types** - `JobData<T>` (`{ type, payload, metadata? }`), `JobResult<T>` (`{ success, data?, error?, metadata? }`), `JobOptions` (BullMQ `JobsOptions`), `QueueConfig`, `WorkerConfig`
+- **Deprecated compatibility wrappers** - `createQueue`, `createWorker`, `JobProcessor`, and `success()` remain for older callers
 
-Priority levels:
+Jobs carry a `type` and JSON `payload`. BullMQ job options provide priority, delay, retry attempts/backoff, removal-on-complete, and other standard BullMQ behavior. Job IDs default to nanoid when not supplied.
 
-- 0 = urgent (blocks, errors)
-- 1 = high (task completion, conflicts)
-- 2 = normal (progress updates)
-- 3 = low (info, FYI)
+Connection configuration accepts Redis host, port, password, and database. Defaults are `localhost:6379`; the CLI queue module also reads `REDIS_HOST` and `REDIS_PORT`.
 
-### 2. Dead Letter Queue (DLQ)
+### Tool Surface
 
-```sql
-CREATE TABLE failed_messages (
-  id SERIAL PRIMARY KEY,
-  original_message_id INTEGER REFERENCES messages(id),
-  retry_count INTEGER NOT NULL,
-  failure_reason TEXT NOT NULL,
-  failed_at TIMESTAMP NOT NULL DEFAULT NOW(),
-  will_retry_at TIMESTAMP,  -- NULL = no retry
-  metadata JSONB
-);
+`opencode-swarm-plugin` registers four queue tools:
 
--- Move to DLQ after 3 retries
-INSERT INTO failed_messages (original_message_id, retry_count, failure_reason)
-VALUES ($1, $2, $3);
-```
+| Tool | Purpose |
+|------|---------|
+| `queue_submit` | Submit a job with `type`, `payload`, optional `queue_name`, priority, delay, attempts, and removal options |
+| `queue_status` | Read job state, progress, data, and failure information by job ID |
+| `queue_list` | List jobs filtered by state (`waiting`, `active`, `completed`, `failed`, `delayed`) |
+| `queue_cancel` | Remove a job in any state |
 
-### 3. Time-To-Live (TTL)
+The default tool queue name is `swarm`; callers can pass `queue_name` explicitly. The same tools are exposed through the shared tool definitions used by other host plugins.
 
-```sql
-ALTER TABLE messages ADD COLUMN expires_at TIMESTAMP;
+### CLI Module
 
--- Background cleanup job
-DELETE FROM messages
-WHERE expires_at IS NOT NULL AND expires_at < NOW() AND read_at IS NULL;
+`packages/opencode-swarm-plugin/bin/commands/queue.ts` implements a queue command module (`submit`, `status`, `list`, `worker`) built on `swarm-queue`, defaulting to the `swarm-tasks` queue name (configurable with `SWARM_QUEUE_NAME`) and `localhost:6379`. The module is not currently dispatched from the main `swarm` CLI entry point; queue operations are accessed today through the `queue_*` tools and the `swarm-queue` API.
 
--- Fetch only non-expired messages
-SELECT * FROM messages
-WHERE recipient = $1 AND read_at IS NULL
-  AND (expires_at IS NULL OR expires_at > NOW())
-ORDER BY priority DESC, received_at DESC;
-```
+### Background Usage
 
-### 4. Pub/Sub Topics
+Hivemind backfill scripts in `packages/swarm-mail/scripts/` submit embedding jobs to the queue and run workers using `createSwarmQueue` and `SwarmWorker`. This keeps long-running memory indexing work off the interactive tool path.
 
-```sql
-ALTER TABLE messages ADD COLUMN topic VARCHAR(255);
-CREATE INDEX idx_messages_topic ON messages(topic, received_at DESC);
+### Relationship to Swarm Mail
 
--- Subscribe to topic pattern
-SELECT * FROM messages
-WHERE topic LIKE 'builds.%' AND received_at > $1
-ORDER BY received_at ASC;
+Queue jobs are separate from swarm-mail messages:
 
--- Wildcard subscriptions
-WHERE topic LIKE 'agent.%.error'  -- All agent errors
-WHERE topic LIKE 'bead.%.status'  -- All bead status updates
-```
+- **Swarm Mail messages** are coordination events stored in libSQL with inbox, threads, acknowledgements, and file reservations.
+- **Queue jobs** are background tasks managed by BullMQ/Redis with scheduling, retries, state transitions, and worker concurrency.
 
-### 5. Saga Orchestration Pattern
-
-```sql
-CREATE TABLE saga_instances (
-  id SERIAL PRIMARY KEY,
-  saga_id VARCHAR(255) UNIQUE NOT NULL,  -- e.g., "epic-bd-123"
-  coordinator VARCHAR(255) NOT NULL,
-  status VARCHAR(50) NOT NULL,  -- pending, in_progress, completed, failed, compensating
-  data JSONB NOT NULL,
-  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-);
-
-CREATE TABLE saga_steps (
-  id SERIAL PRIMARY KEY,
-  saga_id VARCHAR(255) REFERENCES saga_instances(saga_id),
-  step_name VARCHAR(255) NOT NULL,
-  agent VARCHAR(255) NOT NULL,
-  status VARCHAR(50) NOT NULL,  -- pending, completed, failed, compensated
-  compensation_for INTEGER REFERENCES saga_steps(id),  -- Undo for this step
-  data JSONB,
-  completed_at TIMESTAMP
-);
-```
-
-Saga workflow:
-
-1. Coordinator creates saga_instance
-2. Sends step messages to worker agents
-3. Workers complete steps, update saga_steps
-4. On failure, coordinator sends compensation messages
-5. Workers execute compensation (undo) logic
+Redis is required for queue operations. When Redis is unavailable, queue tests skip and queue-backed commands cannot process jobs.
 
 ## Consequences
 
 ### Easier
 
-- **Priority handling** - Critical messages processed first
-- **Resilience** - Failed messages retry or move to DLQ
-- **TTL enforcement** - Stale messages auto-expire
-- **Event broadcasting** - Pub/sub topics for loosely coupled agents
-- **Long-running workflows** - Saga pattern for multi-agent coordination
+- **Reliable background work** - BullMQ provides retries, delays, priorities, and job state tracking
+- **Observability** - Jobs can be inspected and cancelled by ID through the `queue_*` tools and the `swarm-queue` API
+- **Horizontal processing** - Multiple workers can consume from the same queue with configurable concurrency
+- **Sandboxing** - Worker execution can run through `runSandboxed`
+- **Clear separation** - Embedded event-sourced coordination stays in libSQL while heavier asynchronous jobs use Redis
 
 ### More Difficult
 
-- **Schema complexity** - More tables, indexes, constraints
-- **Background jobs** - TTL cleanup requires cron/scheduler
-- **Testing** - More failure modes to test (retries, DLQ, compensations)
-- **Debugging** - Saga state tracking adds visibility requirements
+- **Operational dependency** - Redis must be available for queue features and workers
+- **Two storage systems** - Coordination state is in libSQL and job state is in Redis
+- **Worker supervision** - Workers must be started and monitored separately from the plugin host
+- **Job result contracts** - Producers and consumers share payload/result types for each job type
 
-## Implementation Notes
+### Risks & Mitigations
 
-### Phase 1: Priority Queues
-
-- Add priority column with default=1 (existing messages unaffected)
-- Update getInbox() to ORDER BY priority DESC
-- Add priority parameter to sendMessage()
-
-### Phase 2: DLQ + Retries
-
-- Create failed_messages table
-- Add retry logic to message processing
-- Exponential backoff: 1min, 5min, 30min, DLQ
-
-### Phase 3: TTL
-
-- Add expires_at column
-- Background cleanup job (run every 5 minutes)
-- Filter expired messages in queries
-
-### Phase 4: Pub/Sub
-
-- Add topic column
-- Update sendMessage() to accept topic
-- Add subscribeToTopic() using live queries
-
-### Phase 5: Sagas (Future)
-
-- Create saga tables
-- Add saga coordinator logic
-- Implement compensation pattern
-
-### Success Criteria
-
-- [ ] Priority messages processed before normal
-- [ ] Failed messages retry 3x before DLQ
-- [ ] Expired messages cleaned up within 5 minutes
-- [ ] Topic subscriptions work with wildcards
-- [ ] Saga pattern demonstrated with 3+ step workflow
+| Risk                              | Impact | Mitigation                                          |
+| --------------------------------- | ------ | --------------------------------------------------- |
+| Redis unavailable                 | High   | Clear errors and skipped queue tests without Redis  |
+| Duplicate job execution           | Medium | Idempotent job types and job IDs                    |
+| Runaway worker processes          | Medium | Sandboxing, concurrency limits, and job cancellation |
+| Job payload drift                 | Medium | Shared typed job contracts and validation           |
+| Queue state lost on Redis reset   | Medium | Treat Redis as transient; store durable results separately |

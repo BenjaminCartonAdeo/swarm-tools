@@ -1,331 +1,163 @@
 ---
 title: "EDR-001: Event-Sourced Beads"
-description: Hybrid CRUD + event audit trail using Effect-TS
+description: Event-sourced Hive cells backed by libSQL and materialized projections
 ---
 
 import { Callout } from 'fumadocs-ui/components/callout';
 
-# Event-Sourced Beads with Effect-TS
+# Event-Sourced Beads
 
 <Callout type="info">
-**Status:** Research Complete  
+**Status:** Implemented  
 **Date:** December 2025  
-**Recommendation:** Build (Hybrid Approach)
+**Implementation:** Event-sourced Hive cells on libSQL with JSONL projection sync
 </Callout>
 
 ## Executive Summary
 
-**Question:** How feasible is rebuilding [steveyegge/beads](https://github.com/steveyegge/beads) using Effect-TS durable streams and event sourcing?
+Hive work-item tracking (cells, epics, dependencies, labels, comments) is implemented in TypeScript on the shared libSQL database. The original design was inspired by [steveyegge/beads](https://github.com/steveyegge/beads), and the legacy "beads" terminology remains in table names and deprecated tool aliases, but the current user-facing domain is **Hive / Cells**.
 
-**Answer:** Highly feasible with 75% infrastructure reuse from swarm-mail.
+Cells use a hybrid event-backed model:
 
-| Aspect | Assessment |
-|--------|------------|
-| **Technical Feasibility** | High - swarm-mail provides solid foundation |
-| **Effort Estimate** | 2-3 weeks MVP, 4-6 weeks full parity |
-| **Risk Level** | Medium - git sync proven, event sourcing adds complexity |
-| **Recommendation** | **BUILD IT** - hybrid CRUD + event audit trail |
+- Every cell mutation appends a typed `cell_*` event to the shared append-only `events` table.
+- Materialized projection tables (`beads` with a `cells` view alias, dependencies, labels, comments, blocked cache, dirty tracking) are updated alongside the event in the same libSQL database.
+- JSONL files exported from projections support git-based sharing, while events stay local in libSQL.
 
-## Problem Statement
+This page describes the current implementation rather than a feasibility study.
 
-We have two separate systems:
-1. **steveyegge/beads** (Go) - Battle-tested issue tracker with git sync
-2. **swarm-mail** (TypeScript/Effect) - Event sourcing primitives for agent coordination
-
-The goal: A unified TypeScript implementation that maintains beads' proven git sync while leveraging swarm-mail's event sourcing infrastructure.
-
-## Architecture Comparison
-
-### steveyegge/beads (Current)
+## Current Architecture
 
 ```
-┌─────────────────────────────────────────┐
-│           steveyegge/beads              │
-├─────────────────────────────────────────┤
-│  CLI (bd) - 50+ subcommands             │
-├─────────────────────────────────────────┤
-│  RPC Layer (daemon architecture)        │
-├─────────────────────────────────────────┤
-│  Storage (SQLite)                       │
-│  ├── issues table (CRUD, mutable)       │
-│  ├── dependencies table                 │
-│  ├── events table (AUDIT ONLY)          │
-│  └── blocked_issues_cache (derived)     │
-├─────────────────────────────────────────┤
-│  Git Sync                               │
-│  ├── JSONL export (snapshots)           │
-│  ├── 3-way merge driver                 │
-│  └── Hash-based IDs                     │
-└─────────────────────────────────────────┘
+┌──────────────────────────────────────────────┐
+│ Plugin tools (hive_*; beads_* deprecated)    │
+│ HiveAdapter / HiveStore API                  │
+├──────────────────────────────────────────────┤
+│ Shared event log (libSQL `events` table)     │
+│ ├── type: cell_created, cell_closed, ...     │
+│ ├── data: JSON payload                       │
+│ └── sequence generated from id               │
+├──────────────────────────────────────────────┤
+│ Projections (Drizzle, same libSQL database)  │
+│ ├── beads table (cells view alias)           │
+│ ├── bead_dependencies                        │
+│ ├── bead_labels                              │
+│ ├── bead_comments                            │
+│ ├── blocked_beads_cache                      │
+│ └── dirty_beads / schema_version             │
+├──────────────────────────────────────────────┤
+│ Git JSONL sync (from projections)            │
+│ ├── export / import                          │
+│ ├── 3-way merge (merge3Way / mergeJsonl)     │
+│ └── FlushManager debounced export            │
+└──────────────────────────────────────────────┘
 ```
 
-**Key insight:** beads is **NOT event-sourced**. It's hybrid CRUD + event audit trail. Events are for audit only, not replayed for state reconstruction.
+**Key implementation files:**
 
-### Proposed Hybrid Architecture
+- Schema: `packages/swarm-mail/src/db/schema/hive.ts` (projection tables) and `packages/swarm-mail/src/db/schema/streams.ts` (`events` table)
+- Drizzle schema for cell payloads: `packages/opencode-swarm-plugin/src/schemas/cell-events.ts`
+- Event types: `packages/swarm-mail/src/hive/events.ts`
+- Event appends and projections: `packages/swarm-mail/src/hive/store/events.ts`, `packages/swarm-mail/src/hive/projections-drizzle.ts`
+- Replay: `packages/swarm-mail/src/hive/store/replay.ts`
+- JSONL and merge: `packages/swarm-mail/src/hive/jsonl.ts`, `packages/swarm-mail/src/hive/merge.ts`, `packages/swarm-mail/src/hive/flush-manager.ts`
 
-```
-┌─────────────────────────────────────────┐
-│        Event-Sourced Beads              │
-├─────────────────────────────────────────┤
-│  Plugin Tools (beads_*)                 │
-│  └── Existing API preserved             │
-├─────────────────────────────────────────┤
-│  Event Store (swarm-mail)               │
-│  ├── 20 BeadEvent types                 │
-│  ├── Append-only log (local audit)      │
-│  └── NOT synced via git                 │
-├─────────────────────────────────────────┤
-│  Projections (swarm-mail pattern)       │
-│  ├── beads table (current state)        │
-│  ├── bead_dependencies table            │
-│  ├── blocked_beads_cache (derived)      │
-│  └── dirty_beads table (tracking)       │
-├─────────────────────────────────────────┤
-│  Git Sync (beads pattern)               │
-│  ├── JSONL export FROM PROJECTIONS      │
-│  ├── Reuse beads merge driver (MIT)     │
-│  └── Hash-based IDs                     │
-├─────────────────────────────────────────┤
-│  Effect-TS Primitives                   │
-│  ├── DurableCursor - Event replay       │
-│  └── DurableLock - Concurrent safety    │
-└─────────────────────────────────────────┘
-```
+## Storage and Event Model
 
-**Key design decisions:**
-1. **Events stay local** - Not synced via git (too complex)
-2. **JSONL exports projections** - Same format as beads for merge driver compatibility
-3. **Hybrid model** - Events for audit/learning, projections for queries
+The global database is `~/.config/swarm-tools/swarm.db`, accessed through `@libsql/client` and Drizzle ORM. Legacy PGLite databases are supported only through the PGLite-to-libSQL migration path.
 
-## Component Reuse Assessment
+Cell events are stored in the shared `events` table (`id`, `type`, `project_key`, `timestamp`, `sequence`, `data`, `operation_id`). The `data` column contains the JSON payload for the event. `readCellEvents` queries event rows with `cell_*` types, and `replayCellEvents` can replay them.
 
-### From swarm-mail (75% reusable)
-
-| Component | Reuse | Notes |
-|-----------|-------|-------|
-| Event Store | 80% | Add bead event types |
-| Projection Pattern | 95% | Add new cases |
-| DatabaseAdapter | 100% | Perfect as-is |
-| DurableCursor | 90% | For replay/sync |
-| DurableLock | 90% | **Critical** for concurrent updates |
-| Migrations | 100% | Add bead tables |
-
-### From steveyegge/beads (vendor/port)
-
-| Component | Action | License |
-|-----------|--------|---------|
-| Merge Driver | Vendor | MIT |
-| Hash ID Generator | Port to TS | MIT |
-| JSONL Schema | Adopt | MIT |
-| FlushManager Pattern | Port to TS | MIT |
-| Blocked Cache Logic | Port to TS | MIT |
-
-## Event Schema
-
-20 event types covering the full bead lifecycle:
+There are 19 cell event types in the `CellEvent` union:
 
 ```typescript
-type BeadEvent =
+type CellEvent =
   // Lifecycle (6)
-  | BeadCreatedEvent
-  | BeadUpdatedEvent
-  | BeadStatusChangedEvent
-  | BeadClosedEvent
-  | BeadReopenedEvent
-  | BeadDeletedEvent
-  
+  | CellCreatedEvent
+  | CellUpdatedEvent
+  | CellStatusChangedEvent
+  | CellClosedEvent
+  | CellReopenedEvent
+  | CellDeletedEvent
   // Dependencies (2)
-  | BeadDependencyAddedEvent
-  | BeadDependencyRemovedEvent
-  
+  | CellDependencyAddedEvent
+  | CellDependencyRemovedEvent
   // Labels (2)
-  | BeadLabelAddedEvent
-  | BeadLabelRemovedEvent
-  
+  | CellLabelAddedEvent
+  | CellLabelRemovedEvent
   // Comments (3)
-  | BeadCommentAddedEvent
-  | BeadCommentUpdatedEvent
-  | BeadCommentDeletedEvent
-  
+  | CellCommentAddedEvent
+  | CellCommentUpdatedEvent
+  | CellCommentDeletedEvent
   // Epic (3)
-  | BeadEpicChildAddedEvent
-  | BeadEpicChildRemovedEvent
-  | BeadEpicClosureEligibleEvent
-  
-  // Swarm Integration (2)
-  | BeadAssignedEvent
-  | BeadWorkStartedEvent
-  
+  | CellEpicChildAddedEvent
+  | CellEpicChildRemovedEvent
+  | CellEpicClosureEligibleEvent
+  // Swarm integration (2)
+  | CellAssignedEvent
+  | CellWorkStartedEvent
   // Maintenance (1)
-  | BeadCompactedEvent
+  | CellCompactedEvent;
 ```
 
-<Callout>
-Event schemas are already implemented in `packages/opencode-swarm-plugin/src/schemas/bead-events.ts`
-</Callout>
+Each event includes base fields (`type`, `project_key`, `cell_id`, `timestamp`, optional sequence/id) plus event-specific payload fields. `cell_created`, `cell_closed`, and related types are validated by the Zod schemas in `packages/opencode-swarm-plugin/src/schemas/cell-events.ts`.
 
-## Git Sync Strategy
+## Projection and Write Behavior
 
-### Export Flow
+The projection tables are the query surface used by Hive tools and ready-work queries:
 
-```
-Event Appended
-    ↓
-updateMaterializedViews() [inline, same tx]
-    ↓
-Mark bead dirty
-    ↓
-FlushManager debounce (30s)
-    ↓
-Export dirty beads to JSONL
-    ↓
-Clear dirty flags
-    ↓
-Git hooks (optional auto-commit)
-```
+- `beads` stores current cell state (`id`, `project_key`, `type`, `status`, `title`, `description`, `priority`, `parent_id`, `assignee`, timestamps, closure fields, `result`, `operation_id`, `completion_operation_id`)
+- A `cells` view aliases the `beads` table for Hive terminology
+- `bead_dependencies`, `bead_labels`, and `bead_comments` store relationships and metadata
+- `blocked_beads_cache` stores derived blocker lists for fast ready-work and blocked queries
+- `dirty_beads` tracks cells that need JSONL export
+- `schema_version` tracks applied Hive migrations
 
-### Import Flow
+Writes take specific atomicity paths:
 
-```
-Git pull / merge
-    ↓
-Parse JSONL
-    ↓
-For each issue:
-  - Hash match? Skip
-  - ID exists? Update projection
-  - New ID? Insert projection
-    ↓
-Emit "bead_imported" events (audit)
-    ↓
-Rebuild blocked_beads_cache
-```
+- **Create** appends `cell_created`, inserts the `beads` row, and marks the cell dirty in one libSQL `db.batch()` call.
+- **Close** uses a guarded batch with a unique internal `event_token`: it inserts the event, updates `beads`, rebuilds `blocked_beads_cache` for affected cells and dependents, and marks the cell dirty. Losing a race makes the batch a no-op, which is classified as not-found, idempotent already-closed, or `OperationIdConflictError`.
+- Other mutations append the corresponding event and update projections through the shared Drizzle projection path.
 
-## Risk Assessment
+Idempotency is enforced with unique partial indexes on `events.operation_id`, `beads.operation_id`, and `beads.completion_operation_id`. Repeated creates with the same `operation_id` return the existing cell; repeated closes with the same `completion_operation_id` are idempotent, while a different completion identity raises a conflict.
 
-| Risk | Likelihood | Impact | Mitigation |
-|------|------------|--------|------------|
-| Event store performance at scale | Low | Medium | Batched replay, indexes |
-| Merge conflicts in JSONL | Low | Low | Proven merge driver |
-| Projection drift from events | Medium | High | Checksums, replay |
-| Breaking existing beads_* tools | Medium | High | Adapter layer |
+## Git Sync
 
-## Implementation Plan
+Cell events are local to libSQL and are not exported as git history. JSONL export writes projection snapshots compatible with the Beads JSONL format:
 
-| Phase | Duration | Deliverables |
-|-------|----------|--------------|
-| **Foundation** | Week 1 | Projections, dirty tracking, basic export |
-| **Git Sync** | Week 2 | Merge driver, import, FlushManager |
-| **Query Layer** | Week 3 | Ready work, blocked cache, cycle detection |
-| **Plugin Migration** | Week 4 | Migrate beads_* tools, compat layer |
-| **Polish** | Week 5-6 | Performance, error handling, migration tooling |
+- **Export** serializes cells from projections; `FlushManager` batches dirty cells on a debounced timer and merges them into the JSONL file (`.hive/issues.jsonl`)
+- **Import** parses JSONL and updates projections
+- **Merge** uses the TypeScript 3-way merge implementation (`merge3Way`, `mergeJsonl`) for JSONL conflicts, including field-level rules and tombstones
+
+## Consequences
+
+### Benefits
+
+- **Audit trail** - Every cell mutation is recorded as a typed event with project and cell identity
+- **Fast queries** - Projections answer tool and ready-work queries without replaying events
+- **Consistency** - Create and close paths commit events and projections together in libSQL batches
+- **Idempotent tools** - Operation IDs protect create and completion paths from retries and races
+- **Git-friendly sharing** - JSONL snapshots from projections merge like source files
+- **Compatibility** - Existing `beads_*` tools remain as deprecated aliases that warn and delegate to `hive_*`
+
+### Costs
+
+- **Dual representation** - Event and projection logic must stay aligned
+- **Projection drift** - Projections can diverge if events are written outside the projection path; replay and rebuild paths mitigate this
+- **Local events only** - Cell event history does not travel through git; JSONL carries snapshots
+- **Schema legacy** - Table and column names retain Beads-era names (`beads`, `bead_dependencies`, etc.) alongside `cells` view aliases
 
 ## Alternatives Considered
 
-| Alternative | Why Rejected |
-|-------------|--------------|
-| **Pure Event Sourcing** | Merge conflicts nightmarish for events |
-| **Keep Separate Systems** | Duplicated infrastructure, no learning |
-| **Fork steveyegge/beads** | Different language, harder integration |
-
-## Conclusion
-
-**Recommendation: BUILD IT**
-
-The hybrid approach is sound:
-- **Low risk** - Proven patterns from both systems
-- **High value** - Unified infrastructure, learning integration
-- **Reasonable effort** - 4-6 weeks with 75% reuse
-- **Clear path** - Phased implementation, backward compatible
-
----
-
-## Git Sync Deep Dive
-
-Detailed analysis of how steveyegge/beads achieves distributed sync via git.
-
-### JSONL Format
-
-One JSON object per line (snapshots, not events):
-
-```jsonl
-{"id":"bd-0134cc5a","title":"Fix auto-import","status":"closed","priority":0,...}
-{"id":"bd-af78.1","title":"Add auth","status":"open","priority":1,...}
-```
-
-**Why JSONL?**
-- Git-friendly (line-based diffs)
-- Merge-friendly (conflicts are rare)
-- Human-readable
-- Streamable
-
-### Incremental Export
-
-```sql
-CREATE TABLE dirty_issues (
-    issue_id TEXT PRIMARY KEY,
-    marked_at TIMESTAMP,
-    content_hash TEXT
-);
-```
-
-**Flow:**
-1. Mutation → `MarkIssueDirty(issueID)`
-2. FlushManager debounces (30s)
-3. Export dirty issues only
-4. Clear dirty flags
-
-### 3-Way Merge Driver
-
-Field-level merge rules:
-- **Timestamps:** Max value wins
-- **Dependencies:** Union of both sides
-- **Text fields:** Side with latest `updated_at` wins
-- **Tombstones:** Always win (unless expired)
-
-### Hash-Based IDs
-
-Content-based hash prevents collisions:
-
-```go
-h := sha256.New()
-h.Write([]byte(title))
-h.Write([]byte(description))
-h.Write([]byte(created.Format(time.RFC3339Nano)))
-h.Write([]byte(workspaceID))
-```
-
-Progressive length scaling: 6 chars → 7 → 8 on collision.
-
-| DB Size | 6-char collision | 7-char | 8-char |
-|---------|------------------|--------|--------|
-| 1,000   | 0.02%            | 0.00%  | 0.00%  |
-| 10,000  | 2.27%            | 0.06%  | 0.00%  |
-| 100,000 | 99.99%           | 6.24%  | 0.18%  |
-
----
-
-## Research Methodology
-
-This research was conducted by a swarm of 5 parallel agents:
-
-1. **Architecture Analysis** - Deep dive into steveyegge/beads Go implementation
-2. **Infrastructure Mapping** - Assess swarm-mail reuse potential
-3. **Event Schema Design** - Draft Zod schemas for bead events
-4. **Git Sync Analysis** - Understand distributed coordination
-5. **Synthesis** - Consolidate findings into this EDR
-
-Tools used:
-- `repo-crawl_*` - GitHub API exploration
-- `repo-autopsy_*` - Deep code analysis
-- `semantic-memory_*` - Past learnings
-- `cass_search` - Cross-agent session history
-
----
+| Alternative | Why not chosen |
+|-------------|----------------|
+| Pure event sourcing over git | Merging event logs across branches is difficult; projections give stable snapshots |
+| Keep separate systems | Duplicated infrastructure and no shared coordination or memory |
+| Fork steveyegge/beads | Different language and runtime; Hive shares the TypeScript libSQL substrate |
 
 ## References
 
-- [steveyegge/beads](https://github.com/steveyegge/beads) - Original Go implementation
-- [Effect-TS](https://effect.website/) - TypeScript effect system
-- [PGLite](https://pglite.dev/) - Embedded PostgreSQL
+- [steveyegge/beads](https://github.com/steveyegge/beads) - Original Go implementation and JSONL format inspiration
+- [Effect-TS](https://effect.website/) - TypeScript effect system used by swarm-mail primitives
+- [libSQL](https://github.com/tursodatabase/libsql) - Embedded SQLite-compatible database via `@libsql/client`
+- [Drizzle ORM](https://orm.drizzle.team/) - Query builder and schema definitions for libSQL
 - [JSONL](https://jsonlines.org/) - JSON Lines format

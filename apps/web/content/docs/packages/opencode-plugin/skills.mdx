@@ -7,85 +7,89 @@ description: Knowledge injection system with bundled and custom skills
 
 Knowledge injection system with bundled and custom skills. Skills are reusable knowledge packages that can be loaded on-demand for specialized tasks.
 
+> **Note:** OpenCode now provides native skills support. Several `skills_*` discovery tools (`skills_list`, `skills_use`, `skills_execute`, `skills_read`) are marked deprecated in the plugin and log a warning, but remain available for scripted workflows.
+
 ## skills_list
 
-List available skills from global, project, and bundled sources.
+List available skills from project, global, and bundled sources.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `source` | `"all" \| "global" \| "project" \| "bundled"` | ❌ | Filter by source |
+| `tag` | string | ❌ | Optional tag to filter skills by |
 
 **Example:**
 
 ```typescript
 skills_list()
-// Returns: [{ name: "testing-patterns", description: "...", hasScripts: false }, ...]
+// Returns formatted list: [{ name: "testing-patterns", description: "...", hasScripts: false }, ...]
 
-// Filter by source
-skills_list({ source: "bundled" })
-skills_list({ source: "project" })
+skills_list({ tag: "testing" })
 ```
 
 ---
 
 ## skills_use
 
-Load skill content into agent context with optional task context.
+Load skill content into agent context.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `name` | string | ✅ | Skill name |
-| `context` | string | ❌ | Task context |
+| `include_scripts` | boolean | ❌ | Also list available scripts (default: `true`) |
 
 **Example:**
 
 ```typescript
-skills_use({
-  name: "testing-patterns",
-  context: "Need to break dependencies in legacy auth module"
-})
+skills_use({ name: "testing-patterns" })
 // Returns formatted skill content with SKILL.md + references
 ```
 
-**Returns:** Formatted skill content including SKILL.md and all reference files.
+**Returns:** Formatted skill content including SKILL.md and reference files.
 
 ---
 
 ## skills_read
 
-Read full skill content including SKILL.md and references.
+Read a resource file from a skill's directory.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `name` | string | ✅ | Skill name |
+| `skill` | string | ✅ | Skill name |
+| `file` | string | ✅ | Relative path to a file within the skill directory |
 
 **Example:**
 
 ```typescript
-skills_read({ name: "swarm-coordination" })
-// Returns: { metadata: {...}, body: "...", references: [...] }
+skills_read({
+  skill: "testing-patterns",
+  file: "references/dependency-breaking-catalog.md"
+})
 ```
+
+**Note:** Only relative paths inside the skill directory are allowed; path traversal is rejected.
 
 ---
 
 ## skills_create
 
-Create a new skill with SKILL.md template.
+Create a new skill in the project.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `name` | string | ✅ | Skill name (lowercase, hyphens) |
-| `description` | string | ✅ | What the skill does |
-| `scope` | `"global" \| "project"` | ❌ | Skill scope (default: `"project"`) |
+| `name` | string | ✅ | Skill name (lowercase, hyphens only, max 64 chars) |
+| `description` | string | ✅ | What the skill does and when to use it (max 1024 chars) |
+| `body` | string | ✅ | Markdown content with instructions, examples, guidelines |
 | `tags` | string[] | ❌ | Tags for categorization |
+| `tools` | string[] | ❌ | Tools this skill commonly uses |
+| `directory` | string | ❌ | Target directory (e.g. `.opencode/skill`, `.claude/skills`, `skill`, `global`) |
 
 **Example:**
 
@@ -93,8 +97,9 @@ Create a new skill with SKILL.md template.
 skills_create({
   name: "api-design",
   description: "REST API design patterns and best practices",
-  scope: "global",
-  tags: ["architecture", "api", "rest"]
+  body: "# API Design\n\nGuidelines...",
+  tags: ["architecture", "api", "rest"],
+  directory: ".opencode/skill"
 })
 ```
 
@@ -104,21 +109,28 @@ skills_create({
 
 ## skills_update
 
-Update an existing skill's SKILL.md content.
+Update an existing skill's content or metadata.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `name` | string | ✅ | Skill name |
-| `content` | string | ✅ | New SKILL.md content |
+| `description` | string | ❌ | New description (replaces existing) |
+| `content` | string | ❌ | New content/body (replaces existing SKILL.md body) |
+| `body` | string | ❌ | Alias for `content` |
+| `append_body` | string | ❌ | Content to append to existing body |
+| `tags` | string[] | ❌ | New tags (replaces existing) |
+| `add_tags` | string[] | ❌ | Tags to add to existing |
+| `tools` | string[] | ❌ | New tools list (replaces existing) |
 
 **Example:**
 
 ```typescript
 skills_update({
   name: "api-design",
-  content: "# API Design\n\nUpdated content..."
+  body: "# API Design\n\nUpdated content...",
+  add_tags: ["rest"]
 })
 ```
 
@@ -126,53 +138,61 @@ skills_update({
 
 ## skills_delete
 
-Delete a skill (project skills only).
+Delete a project skill.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `name` | string | ✅ | Skill name |
+| `confirm` | boolean | ✅ | Must be `true` to confirm deletion |
 
 **Example:**
 
 ```typescript
-skills_delete({ name: "old-pattern" })
+skills_delete({ name: "old-pattern", confirm: true })
 ```
 
-**Note:** Only project-scoped skills can be deleted. Global and bundled skills are protected.
+**Note:** Deletes the skill directory.
 
 ---
 
 ## skills_init
 
-Initialize skills directory in current project.
+Initialize a new skill with full directory structure and templates (`SKILL.md`, `scripts/`, `references/`).
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `path` | string | ❌ | Project path (defaults to cwd) |
+| `name` | string | ✅ | Skill name (lowercase, hyphens only, max 64 chars) |
+| `description` | string | ❌ | Initial description (can be a TODO placeholder) |
+| `directory` | string | ❌ | Where to create: `.opencode/skills`, `.claude/skills`, `skills`, or `global` (default: `.opencode/skills`) |
+| `include_example_script` | boolean | ❌ | Include example script placeholder (default: `true`) |
+| `include_reference` | boolean | ❌ | Include reference doc placeholder (default: `true`) |
 
 **Example:**
 
 ```typescript
-skills_init({ path: "/Users/joel/projects/my-app" })
-// Creates .skills/ directory with README
+skills_init({
+  name: "auth-patterns",
+  description: "OAuth and JWT patterns for this project"
+})
+// Creates .opencode/skills/auth-patterns/ with SKILL.md, scripts/, references/
 ```
 
 ---
 
 ## skills_add_script
 
-Add an executable script to a skill.
+Add an executable script to an existing skill.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `skill_name` | string | ✅ | Skill name |
-| `script_name` | string | ✅ | Script filename |
+| `skill` | string | ✅ | Skill name |
+| `script_name` | string | ✅ | Script filename (simple filename, no paths) |
 | `content` | string | ✅ | Script content |
 | `executable` | boolean | ❌ | Make executable (default: `true`) |
 
@@ -180,7 +200,7 @@ Add an executable script to a skill.
 
 ```typescript
 skills_add_script({
-  skill_name: "testing-patterns",
+  skill: "testing-patterns",
   script_name: "generate-test.sh",
   content: "#!/bin/bash\necho 'Generating test...'",
   executable: true
@@ -191,40 +211,62 @@ skills_add_script({
 
 ## skills_execute
 
-Execute a skill's script.
+Execute a skill's script from its `scripts/` directory.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `skill_name` | string | ✅ | Skill name |
-| `script_name` | string | ✅ | Script filename |
-| `args` | string[] | ❌ | Script arguments |
+| `skill` | string | ✅ | Skill name |
+| `script` | string | ✅ | Script filename |
+| `args` | string[] | ❌ | Additional script arguments |
+| `timeout_ms` | number | ❌ | Timeout in milliseconds (default: 60000) |
 
 **Example:**
 
 ```typescript
 skills_execute({
-  skill_name: "testing-patterns",
-  script_name: "generate-test.sh",
+  skill: "testing-patterns",
+  script: "generate-test.sh",
   args: ["src/auth.ts"]
 })
 ```
 
 ---
 
+## skills_reload
+
+Hot-reload skills by clearing the cache and re-scanning skill directories.
+
+**Parameters:** None
+
+**Example:**
+
+```typescript
+skills_reload()
+// Returns: { success: true, reloaded: 10, skills: [...] }
+```
+
+---
+
 ## Bundled Skills
 
-Located in `global-skills/`, shipped with the plugin:
+Bundled with the plugin and always available:
 
-| Skill | Purpose |
-|-------|---------|
-| **testing-patterns** | 25 dependency-breaking techniques, characterization tests (Feathers patterns) |
-| **swarm-coordination** | Multi-agent decomposition, file reservations, coordination patterns |
-| **cli-builder** | Argument parsing, help text, subcommands, clack/commander patterns |
-| **system-design** | Architecture decisions, module boundaries, API design |
-| **learning-systems** | Confidence decay, pattern maturity, feedback loops |
-| **skill-creator** | Meta-skill for creating new skills |
+| Skill | Source | Purpose |
+|-------|--------|---------|
+| **always-on-guidance** | `claude-plugin/skills/` | Always-on rule guidance for agents; tool usage and model defaults |
+| **cli-builder** | `global-skills/` | Argument parsing, help text, subcommands, clack/commander patterns |
+| **learning-systems** | `global-skills/` | Confidence decay, pattern maturity, implicit feedback loops |
+| **queue** | `global-skills/` | Durable task queue patterns and processing workflows |
+| **skill-creator** | `global-skills/` | Meta-skill for creating new skills |
+| **skill-generator** | `global-skills/` | Generate and structure new skills with templates and scripts |
+| **swarm-cli** | `claude-plugin/skills/` | Swarm CLI usage and command patterns |
+| **swarm-coordination** | `global-skills/` | Multi-agent decomposition, file reservations, coordination patterns |
+| **system-design** | `global-skills/` | Architecture decisions, module boundaries, API design |
+| **testing-patterns** | `global-skills/` | 25 dependency-breaking techniques, characterization tests (Feathers patterns) |
+
+The eight skills under `global-skills/` are scanned by the `skills_*` tools as the bundled tier (lowest priority, after project and global skills). `always-on-guidance` and `swarm-cli` ship with the Claude Code plugin under `claude-plugin/skills/`.
 
 **Pro tip:** The `testing-patterns` skill has a full dependency-breaking catalog with 25 techniques in `references/dependency-breaking-catalog.md`.
 
@@ -237,27 +279,30 @@ Located in `global-skills/`, shipped with the plugin:
 skills_list()
 
 // Load skill for current task
-skills_use({
-  name: "testing-patterns",
-  context: "Breaking dependencies in AuthService"
-})
+skills_use({ name: "testing-patterns" })
 
-// Read full skill content (including references)
-skills_read({ name: "testing-patterns" })
+// Read a reference file from the skill
+skills_read({
+  skill: "testing-patterns",
+  file: "references/dependency-breaking-catalog.md"
+})
 
 // Create a project-specific skill
 skills_create({
   name: "auth-patterns",
   description: "OAuth and JWT patterns for this project",
-  scope: "project"
+  body: "# Auth Patterns\n\n..."
 })
 
 // Add a script to automate common tasks
 skills_add_script({
-  skill_name: "auth-patterns",
+  skill: "auth-patterns",
   script_name: "generate-token.ts",
   content: "// Script to generate JWT tokens for testing"
 })
+
+// Reload after external changes
+skills_reload()
 ```
 
 ---
@@ -272,14 +317,15 @@ skills_add_script({
 ### Skill Triggers (Auto-load these)
 
 ```
-Writing tests?           → skills_use(name="testing-patterns")
-Breaking dependencies?   → skills_use(name="testing-patterns")
-Multi-agent work?        → skills_use(name="swarm-coordination")
-Building a CLI?          → skills_use(name="cli-builder")
-Making architecture decisions? → skills_use(name="system-design")
+Writing tests?           → skills_use({ name: "testing-patterns" })
+Breaking dependencies?   → skills_use({ name: "testing-patterns" })
+Multi-agent work?        → skills_use({ name: "swarm-coordination" })
+Building a CLI?          → skills_use({ name: "cli-builder" })
+Making architecture decisions? → skills_use({ name: "system-design" })
 ```
 
 ## Next Steps
 
-- [Beads Tools](/docs/packages/opencode-plugin/beads) - Git-backed issue tracking
+- [Hive Tools](/docs/packages/opencode-plugin/hive) - Cell-based work tracking
 - [Swarm Tools](/docs/packages/opencode-plugin/swarm) - Task orchestration
+- [Quickstart](/docs/getting-started/quickstart) - Install and run your first swarm

@@ -1,13 +1,23 @@
 ---
 title: Hive Tools
-description: Git-backed issue tracking with atomic epic creation
+description: Cell-based work tracking with atomic epic creation
 ---
 
 # Hive Tools
 
-Git-backed issue tracking with atomic epic creation. Cells are stored as JSONL files in `.hive/issues.jsonl` and synced via git.
+Cell-based work tracking with atomic epic creation. Work items are called **cells** and live in the global libSQL database at `~/.config/swarm-tools/swarm.db`. The `.hive/` directory holds the git-synced JSONL export (`.hive/issues.jsonl` and `.hive/memories.jsonl`) written by `hive_sync`.
 
-> **Migration Note:** The old `beads_*` tool names still work but show deprecation warnings. Update to `hive_*` tools for the latest features.
+Cell IDs are prefixed with the project slug from `package.json`:
+
+```
+{project-name}-{project-hash}-{timestamp}{random}
+```
+
+Examples: `swarm-mail-lf2p4u-mjbneh7mqah`, `opencode-swarm-monorepo-lf2p4u-mjcadqq3fb9`. If no `package.json` name is available, the prefix falls back to `cell`.
+
+All hive tools accept full IDs or unambiguous partial hashes for `id` where noted.
+
+> **Migration Note:** The old `beads_*` tool names (`beads_create`, `beads_create_epic`, `beads_query`, `beads_update`, `beads_close`, `beads_start`, `beads_ready`, `beads_sync`, `beads_link_thread`) still work as deprecated aliases and log a warning once per session. Use `hive_*` tools instead.
 
 ## hive_create
 
@@ -22,6 +32,7 @@ Create a new cell with type-safe validation.
 | `description` | string | ❌ | Detailed description |
 | `priority` | 0-3 | ❌ | Priority (0=urgent, 3=low, default: 2) |
 | `parent_id` | string | ❌ | Parent cell ID for subtasks |
+| `operation_id` | string | ❌ | Optional idempotency key |
 
 **Example:**
 
@@ -34,13 +45,13 @@ hive_create({
 })
 ```
 
-**Returns:** `{ id: "bd-123", title: "...", status: "open", ... }`
+**Returns:** JSON cell object with the generated project-slug ID, e.g. `{ id: "swarm-mail-lf2p4u-abc123", title: "...", status: "open", ... }`.
 
 ---
 
 ## hive_create_epic
 
-Create an epic with subtasks atomically. Either all cells are created or none (with rollback hints).
+Create an epic with subtasks atomically. On failure, partially created cells are rolled back.
 
 **Parameters:**
 
@@ -48,7 +59,12 @@ Create an epic with subtasks atomically. Either all cells are created or none (w
 |-----------|------|----------|-------------|
 | `epic_title` | string | ✅ | Epic title |
 | `epic_description` | string | ❌ | Epic description |
+| `epic_id` | string | ❌ | Custom epic ID |
 | `subtasks` | array | ✅ | Array of subtask definitions |
+| `strategy` | `"file-based" \| "feature-based" \| "risk-based"` | ❌ | Decomposition strategy (default: `"feature-based"`) |
+| `task` | string | ❌ | Original task description |
+| `project_key` | string | ❌ | Project path for event emission |
+| `recovery_context` | object | ❌ | Recovery context from checkpoint compaction |
 
 **Subtask Schema:**
 
@@ -57,6 +73,7 @@ Create an epic with subtasks atomically. Either all cells are created or none (w
   title: string;           // Required
   priority?: 0-3;          // Optional, default: 2
   files?: string[];        // Optional, files this subtask touches
+  id_suffix?: string;      // Optional, custom ID suffix
 }
 ```
 
@@ -67,12 +84,12 @@ hive_create_epic({
   epic_title: "User Authentication",
   epic_description: "OAuth 2.0 implementation with refresh tokens",
   subtasks: [
-    { 
-      title: "Create auth schema", 
+    {
+      title: "Create auth schema",
       priority: 2,
       files: ["src/auth/schema.ts"]
     },
-    { 
+    {
       title: "Implement OAuth flow",
       priority: 2,
       files: ["src/auth/oauth.ts", "src/auth/tokens.ts"]
@@ -86,7 +103,7 @@ hive_create_epic({
 })
 ```
 
-**Returns:** `{ epic_id: "bd-123", subtask_ids: ["bd-123.1", "bd-123.2", ...] }`
+**Returns:** `{ success: true, epic: { id: "...", ... }, subtasks: [{ id: "...", ... }] }`. Also emits decomposition/swarm lifecycle events and flushes cells to `.hive/issues.jsonl` for spawned workers.
 
 ---
 
@@ -100,8 +117,9 @@ Query cells with filters. Replaces legacy `bd list`, `bd ready`, `bd wip` comman
 |-----------|------|----------|-------------|
 | `status` | `"open" \| "in_progress" \| "blocked" \| "closed"` | ❌ | Filter by status |
 | `type` | `"bug" \| "feature" \| "task" \| "epic" \| "chore"` | ❌ | Filter by type |
-| `ready` | boolean | ❌ | Only unblocked cells |
-| `limit` | number | ❌ | Max results |
+| `ready` | boolean | ❌ | Only return the next unblocked cell |
+| `parent_id` | string | ❌ | Filter by parent epic ID (returns children of an epic) |
+| `limit` | number | ❌ | Max results (default: 20) |
 
 **Example:**
 
@@ -112,11 +130,41 @@ hive_query({ status: "in_progress" })
 // Get next ready cell
 hive_query({ ready: true, limit: 1 })
 
+// Get children of an epic
+hive_query({ parent_id: "swarm-mail-lf2p4u-abc123" })
+
 // Get all open bugs
 hive_query({ type: "bug", status: "open" })
 ```
 
-**Returns:** Array of cells matching filters.
+**Returns:** JSON array of cells matching filters.
+
+---
+
+## hive_cells
+
+Flexible cell query across projects. Prefer this over `hive_query` for day-to-day lookup (list open cells, find a cell by partial ID, query another project).
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `id` | string | ❌ | Partial or full cell ID to look up |
+| `status` | `"open" \| "in_progress" \| "blocked" \| "closed"` | ❌ | Filter by status |
+| `type` | `"task" \| "bug" \| "feature" \| "epic" \| "chore"` | ❌ | Filter by type |
+| `parent_id` | string | ❌ | Filter by parent epic ID |
+| `ready` | boolean | ❌ | Return only the next unblocked cell |
+| `limit` | number | ❌ | Max cells to return (default: 20) |
+| `project_key` | string | ❌ | Override project scope (list projects with `hive_projects`) |
+
+**Example:**
+
+```typescript
+hive_cells()                             // List open cells
+hive_cells({ id: "lf2p4u" })             // Partial ID lookup
+hive_cells({ ready: true })              // Next ready cell
+hive_cells({ project_key: "/other/repo" })
+```
 
 ---
 
@@ -128,7 +176,7 @@ Update cell status, description, or priority.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `id` | string | ✅ | Cell ID (e.g., `"bd-123"`) |
+| `id` | string | ✅ | Cell ID or partial hash |
 | `status` | `"open" \| "in_progress" \| "blocked" \| "closed"` | ❌ | New status |
 | `description` | string | ❌ | New description |
 | `priority` | 0-3 | ❌ | New priority |
@@ -137,9 +185,9 @@ Update cell status, description, or priority.
 
 ```typescript
 hive_update({
-  id: "bd-123",
+  id: "swarm-mail-lf2p4u-abc123",
   status: "blocked",
-  description: "Blocked: waiting for API schema from bd-122"
+  description: "Blocked: waiting for API schema from swarm-mail-lf2p4u-aaa111"
 })
 ```
 
@@ -153,17 +201,21 @@ Close a cell with a reason. Prefer this over `hive_update` for closure tracking.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `id` | string | ✅ | Cell ID |
+| `id` | string | ✅ | Cell ID or partial hash |
 | `reason` | string | ✅ | Closure reason |
+| `result` | string | ❌ | Implementation summary (what was actually done) |
 
 **Example:**
 
 ```typescript
 hive_close({
-  id: "bd-123",
-  reason: "Done: OAuth flow implemented and tested"
+  id: "swarm-mail-lf2p4u-abc123",
+  reason: "Done: OAuth flow implemented and tested",
+  result: "Added /auth/oauth endpoint with refresh token rotation and tests"
 })
 ```
+
+Closing an epic also emits completion/validation events. Workers should use `swarm_complete` instead of `hive_close` directly.
 
 ---
 
@@ -175,12 +227,12 @@ Mark a cell as in-progress. Sets `status: "in_progress"`.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `id` | string | ✅ | Cell ID |
+| `id` | string | ✅ | Cell ID or partial hash |
 
 **Example:**
 
 ```typescript
-hive_start({ id: "bd-123" })
+hive_start({ id: "swarm-mail-lf2p4u-abc123" })
 ```
 
 ---
@@ -195,49 +247,106 @@ Get the next ready cell (unblocked, highest priority).
 
 ```typescript
 hive_ready()
-// Returns: { id: "bd-125", title: "...", priority: 0, ... }
+// Returns: { id: "swarm-mail-lf2p4u-abc123", title: "...", priority: 0, ... }
+// Or the string "No ready cells" when nothing is ready
+```
+
+---
+
+## hive_projects
+
+List all projects with hive cells. Shows `project_key`, cell count, and whether each project is the current one.
+
+**Parameters:** None
+
+**Example:**
+
+```typescript
+hive_projects()
+// Returns: [{ project_key: "/path/to/repo", cell_count: 12, is_current: true }]
 ```
 
 ---
 
 ## hive_sync
 
-Sync cells to git. **MANDATORY** before ending a session.
+Flush cells and memories to `.hive/*.jsonl`, commit them, and optionally pull/push via git. **MANDATORY** before ending a session.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `auto_pull` | boolean | ❌ | Pull before push (default: `true`) |
+| `auto_pull` | boolean | ❌ | Pull before sync (default: `true`) |
+| `push` | boolean | ❌ | Push after sync (default: `true`) |
 
 **Example:**
 
 ```typescript
 hive_sync()
-// Runs: git add .hive && git commit && git pull && git push
+// Flushes .hive/issues.jsonl + .hive/memories.jsonl, stages/commits .hive/,
+// then runs git pull --rebase (if auto_pull) and git push (if push)
 ```
 
-**Critical:** Always call this at session end. Changes not synced are lost.
+**Critical:** Always call this at session end so cells and memories are committed and shared. Pull/push are skipped gracefully when no git remote is configured.
 
 ---
 
 ## hive_link_thread
 
-Add metadata linking cell to Agent Mail thread.
+Add metadata linking a cell to an Agent Mail thread by appending `[thread:<id>]` to the cell description.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `cell_id` | string | ✅ | Cell ID |
+| `bead_id` | string | ✅ | Cell ID |
 | `thread_id` | string | ✅ | Thread ID from Agent Mail |
 
 **Example:**
 
 ```typescript
 hive_link_thread({
-  cell_id: "bd-123",
+  bead_id: "swarm-mail-lf2p4u-abc123",
   thread_id: "msg-thread-42"
+})
+```
+
+---
+
+## hive_session_start
+
+Start a work session. Returns the session ID and any handoff notes from the previous session.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `active_cell_id` | string | ❌ | ID of the cell being worked on |
+
+**Example:**
+
+```typescript
+hive_session_start({ active_cell_id: "swarm-mail-lf2p4u-abc123" })
+// Returns: { session_id, started_at, active_cell_id, previous_handoff_notes }
+```
+
+---
+
+## hive_session_end
+
+End the current session with optional handoff notes for the next one.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `handoff_notes` | string | ❌ | Notes for next session (e.g. "Completed X. Next: do Y") |
+
+**Example:**
+
+```typescript
+hive_session_end({
+  handoff_notes: "Completed OAuth flow. Next: add refresh token tests."
 })
 ```
 
@@ -247,25 +356,27 @@ hive_link_thread({
 
 ```typescript
 // Session start
+hive_session_start()
 hive_ready()                              // What's next?
 hive_query({ status: "in_progress" })     // What's mid-flight?
 
 // Start work
-hive_start({ id: "bd-123" })
+hive_start({ id: "swarm-mail-lf2p4u-abc123" })
 
 // Update if needed
 hive_update({
-  id: "bd-123",
+  id: "swarm-mail-lf2p4u-abc123",
   description: "Updated scope to include refresh tokens"
 })
 
 // Complete
 hive_close({
-  id: "bd-123",
+  id: "swarm-mail-lf2p4u-abc123",
   reason: "Done: OAuth implemented with refresh"
 })
 
 // Session end (MANDATORY)
+hive_session_end({ handoff_notes: "OAuth done. Next: docs." })
 hive_sync()
 ```
 
@@ -273,3 +384,4 @@ hive_sync()
 
 - [Swarm Tools](/docs/packages/opencode-plugin/swarm) - Task decomposition and parallel coordination
 - [Skills Tools](/docs/packages/opencode-plugin/skills) - Knowledge injection system
+- [Quickstart](/docs/getting-started/quickstart) - Install, setup, and run your first swarm

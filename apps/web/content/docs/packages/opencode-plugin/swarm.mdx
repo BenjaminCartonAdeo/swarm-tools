@@ -1,15 +1,46 @@
 ---
 title: Swarm Tools
-description: Task decomposition, parallel orchestration, and learning systems
+description: Task decomposition, parallel orchestration, swarm mail, and learning systems
 ---
 
 # Swarm Tools
 
-Task decomposition, parallel orchestration, and learning systems. Swarm tools handle multi-agent coordination with file reservations and outcome tracking.
+Task decomposition, parallel orchestration, and learning systems. Swarm tools handle multi-agent coordination with file reservations, worktree isolation, review gates, and outcome tracking.
+
+Swarm state lives in the global libSQL database (`~/.config/swarm-tools/swarm.db`), shared with Hive cells and Hivemind memory.
+
+## Setup and Slash Commands
+
+The OpenCode plugin itself only registers tools and hooks. The `/swarm` slash command and the coordinator/worker/researcher agents are installed by the CLI:
+
+```bash
+swarm setup
+```
+
+This writes:
+
+- `~/.config/opencode/plugin/swarm.ts` - plugin loader
+- `~/.config/opencode/command/swarm.md` - `/swarm` command prompt
+- `~/.config/opencode/agent/swarm-planner.md` - `@swarm-planner` (coordinator)
+- `~/.config/opencode/agent/swarm-worker.md` - `@swarm-worker` (task executor)
+- `~/.config/opencode/agent/swarm-researcher.md` - `@swarm-researcher` (read-only research)
+
+In OpenCode:
+
+```text
+/swarm "Add user authentication with OAuth"
+@swarm-planner "Decompose this into parallel tasks"
+@swarm-worker "Execute this specific subtask"
+@swarm-researcher "Research Next.js caching APIs"
+```
+
+For OpenCode V2, the orchestration layer is `swarmx` (`@benjamin/swarmx` in `packages/swarmx`), which adds dispatch gating, idempotent ledger settlement, compaction contributions, and a token-pressure watchdog. See the [walkthrough](/docs/getting-started/walkthrough) for an end-to-end run.
+
+Cell IDs use the project-slug format `{project-name}-{project-hash}-{timestamp}{random}` (e.g. `swarm-mail-lf2p4u-abc123`).
 
 ## Swarm Mail Tools
 
-Inter-agent messaging with file reservations. Backed by event sourcing via swarm-mail package.
+Inter-agent messaging with file reservations. Backed by event sourcing via the `swarm-mail` package.
 
 ### swarmmail_init
 
@@ -19,7 +50,7 @@ Initialize Swarm Mail session. **MANDATORY** before using other swarmmail tools.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `project_path` | string | ✅ | Absolute path to project |
+| `project_path` | string | ❌ | Project path (defaults to current working directory) |
 | `agent_name` | string | ❌ | Custom agent name (auto-generated if omitted) |
 | `task_description` | string | ❌ | Current task description |
 
@@ -28,7 +59,7 @@ Initialize Swarm Mail session. **MANDATORY** before using other swarmmail tools.
 ```typescript
 swarmmail_init({
   project_path: "/Users/joel/projects/my-app",
-  task_description: "bd-123.2: Implementing OAuth service"
+  task_description: "swarm-mail-lf2p4u-def456: Implementing OAuth service"
 })
 // Returns: { agent_name: "BlueLake", project_key: "/Users/joel/projects/my-app" }
 ```
@@ -48,7 +79,7 @@ Send a message to other agents.
 | `to` | string[] | ✅ | Recipient agent names |
 | `subject` | string | ✅ | Message subject |
 | `body` | string | ✅ | Message body |
-| `thread_id` | string | ❌ | Thread ID (use cell ID for swarm work) |
+| `thread_id` | string | ❌ | Thread ID (use epic/cell ID for swarm work) |
 | `importance` | `"low" \| "normal" \| "high" \| "urgent"` | ❌ | Message priority (default: `"normal"`) |
 | `ack_required` | boolean | ❌ | Require acknowledgment (default: `false`) |
 
@@ -58,34 +89,32 @@ Send a message to other agents.
 // Progress update to coordinator
 swarmmail_send({
   to: ["coordinator"],
-  subject: "Progress: bd-123.2",
+  subject: "Progress: swarm-mail-lf2p4u-def456",
   body: "Schema defined, starting service layer. ETA 20min.",
-  thread_id: "bd-123"
+  thread_id: "swarm-mail-lf2p4u-abc123"
 })
 
 // Blocker notification
 swarmmail_send({
   to: ["coordinator"],
-  subject: "BLOCKED: bd-123.2 needs database schema",
-  body: "Can't proceed without db migration from bd-123.1",
+  subject: "BLOCKED: swarm-mail-lf2p4u-def456 needs database schema",
+  body: "Can't proceed without db migration from swarm-mail-lf2p4u-aaa111",
   importance: "high",
-  thread_id: "bd-123"
+  thread_id: "swarm-mail-lf2p4u-abc123"
 })
 ```
-
-**Returns:** `{ message_id: 42, thread_id: "bd-123", recipient_count: 1 }`
 
 ---
 
 ### swarmmail_inbox
 
-Fetch inbox messages. **Context-safe:** enforces `limit: 5` max, excludes bodies by default.
+Fetch inbox messages. **Context-safe:** excludes message bodies by default and hard-caps results at 5.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `limit` | number | ❌ | Max messages (capped at 5) |
+| `limit` | number | ❌ | Max messages (hard cap: 5) |
 | `urgent_only` | boolean | ❌ | Only urgent messages |
 
 **Example:**
@@ -95,7 +124,7 @@ swarmmail_inbox({ limit: 5 })
 // Returns headers only (no bodies)
 ```
 
-**Critical:** Bodies excluded by default to preserve context. Use `swarmmail_read_message` for individual bodies.
+**Critical:** Bodies excluded by default to preserve context. Use `swarmmail_read_message` for individual bodies. `swarmmail_ack` acknowledges messages, and `swarmmail_health` checks the Swarm Mail database.
 
 ---
 
@@ -126,7 +155,7 @@ Reserve file paths for exclusive editing. Prevents conflicts with other agents.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `paths` | string[] | ✅ | File paths or patterns |
+| `paths` | string[] | ✅ | File paths or glob patterns (do not escape `[ ] ( )`) |
 | `reason` | string | ❌ | Reservation reason (include cell ID) |
 | `exclusive` | boolean | ❌ | Exclusive lock (default: `true`) |
 | `ttl_seconds` | number | ❌ | Lock TTL (default: 3600) |
@@ -136,10 +165,9 @@ Reserve file paths for exclusive editing. Prevents conflicts with other agents.
 ```typescript
 swarmmail_reserve({
   paths: ["src/auth/**", "src/lib/jwt.ts"],
-  reason: "bd-123.2: Auth service implementation",
+  reason: "swarm-mail-lf2p4u-def456: Auth service implementation",
   ttl_seconds: 3600
 })
-// Returns: { granted: [{ id: 1, path_pattern: "src/auth/**", ... }] }
 ```
 
 **Critical:** Reserve BEFORE editing files. Use cell ID in reason for traceability.
@@ -154,7 +182,7 @@ Release file reservations.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `paths` | string[] | ❌ | Specific paths to release |
+| `paths` | string[] | ❌ | Specific paths to release (all if omitted) |
 | `reservation_ids` | number[] | ❌ | Specific reservation IDs |
 
 **Example:**
@@ -167,7 +195,7 @@ swarmmail_release()
 swarmmail_release({ paths: ["src/auth/**"] })
 ```
 
-**Critical:** Auto-released by `swarm_complete`. Manual release only needed if aborting early.
+**Critical:** Auto-released by `swarm_complete`. Manual release only needed if aborting early. `swarmmail_release_all` is a coordinator override for stale/orphaned reservations; `swarmmail_release_agent` releases all reservations for a specific agent.
 
 ---
 
@@ -175,26 +203,26 @@ swarmmail_release({ paths: ["src/auth/**"] })
 
 ### swarm_init
 
-Initialize swarm session and check tool availability.
+Initialize swarm session: discovers available skills and checks tool availability. **Call at swarm start.**
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `project_path` | string | ❌ | Project path (defaults to cwd) |
+| `project_path` | string | ❌ | Project path (for Agent Mail init) |
+| `isolation` | `"worktree" \| "reservation"` | ❌ | Isolation mode (default: `"reservation"`). `"worktree"` requires a clean git state |
 
 **Example:**
 
 ```typescript
 swarm_init({ project_path: "/Users/joel/projects/my-app" })
-// Returns: { hive_available: true, swarmmail_available: true, ... }
 ```
 
 ---
 
 ### swarm_select_strategy
 
-Analyze task and recommend decomposition strategy (file-based, feature-based, risk-based).
+Analyze task and recommend decomposition strategy (file-based, feature-based, or risk-based) with optional precedent data.
 
 **Parameters:**
 
@@ -202,6 +230,7 @@ Analyze task and recommend decomposition strategy (file-based, feature-based, ri
 |-----------|------|----------|-------------|
 | `task` | string | ✅ | Task description |
 | `codebase_context` | string | ❌ | Optional codebase context |
+| `projectKey` | string | ❌ | Optional project path for precedent-aware selection |
 
 **Example:**
 
@@ -209,47 +238,65 @@ Analyze task and recommend decomposition strategy (file-based, feature-based, ri
 swarm_select_strategy({
   task: "Add OAuth authentication with refresh tokens"
 })
-// Returns: { strategy: "feature-based", rationale: "...", confidence: 0.85 }
+// Returns: { strategy: "feature-based", confidence: 0.85, reasoning: "...", ... }
 ```
+
+---
+
+### swarm_plan_interactive
+
+Interactive planning phase with Socratic questioning before decomposition.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `task` | string | ✅ | Task to plan |
+| `mode` | `"socratic" \| "fast" \| "auto" \| "confirm-only"` | ❌ | Planning mode (default: `"socratic"`) |
+| `context` | string | ❌ | Additional task context |
+| `user_response` | string | ❌ | User response for multi-turn mode |
+| `phase` | `"questioning" \| "alternatives" \| "recommendation" \| "ready"` | ❌ | Current phase (for resuming) |
 
 ---
 
 ### swarm_decompose
 
-Generate decomposition prompt with CASS history queries.
+Generate a decomposition prompt for breaking a task into parallelizable subtasks. Returns a prompt; validate the parsed result with `swarm_validate_decomposition`, then create cells with `hive_create_epic`.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `task` | string | ✅ | Task description |
-| `max_subtasks` | number | ❌ | Max subtasks (default: 5) |
-| `query_cass` | boolean | ❌ | Query CASS history (default: `true`) |
 | `context` | string | ❌ | Additional context |
-| `cass_limit` | number | ❌ | CASS result limit (default: 3) |
+| `query_cass` | boolean | ❌ | Query CASS/history for similar tasks (default: `true`) |
+| `cass_limit` | number | ❌ | Max historical results (default: 3) |
 
 **Example:**
 
 ```typescript
 swarm_decompose({
   task: "Add OAuth authentication",
-  max_subtasks: 5,
   query_cass: true
 })
-// Returns prompt string with CASS context
 ```
 
 ---
 
 ### swarm_validate_decomposition
 
-Validate decomposition response against CellTreeSchema. Detects file conflicts and instruction conflicts.
+Validate decomposition JSON (`{ epic: { title, description }, subtasks: [{ title, files, dependencies }] }`) before creating the epic. Checks for file conflicts and valid dependencies.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `response` | string | ✅ | Agent's decomposition response |
+| `response` | string | ✅ | JSON string with epic and subtasks |
+| `project_path` | string | ❌ | Project path for eval capture |
+| `task` | string | ❌ | Original task description |
+| `context` | string | ❌ | Context provided for decomposition |
+| `strategy` | `"file-based" \| "feature-based" \| "risk-based" \| "auto"` | ❌ | Strategy used |
+| `epic_id` | string | ❌ | Epic ID for eval capture |
 
 **Example:**
 
@@ -257,33 +304,32 @@ Validate decomposition response against CellTreeSchema. Detects file conflicts a
 swarm_validate_decomposition({
   response: `{ "epic": {...}, "subtasks": [...] }`
 })
-// Returns: { valid: true, data: {...} } or { valid: false, errors: [...] }
+// Returns: { valid: true, ... } or { valid: false, errors: [...] }
 ```
 
 ---
 
 ### swarm_plan_prompt
 
-Generate strategy-specific decomposition prompt.
+Generate a strategy-specific planning prompt. Auto-selects strategy when omitted and queries Hivemind sessions for similar tasks.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `task` | string | ✅ | Task description |
+| `task` | string | ✅ | Task description to decompose |
 | `strategy` | `"file-based" \| "feature-based" \| "risk-based" \| "auto"` | ❌ | Strategy (default: `"auto"`) |
-| `max_subtasks` | number | ❌ | Max subtasks (default: 5) |
 | `context` | string | ❌ | Additional context |
-| `query_cass` | boolean | ❌ | Query CASS (default: `true`) |
-| `cass_limit` | number | ❌ | CASS limit (default: 3) |
+| `query_cass` | boolean | ❌ | Query Hivemind sessions (default: `true`) |
+| `cass_limit` | number | ❌ | Max Hivemind results (default: 3) |
+| `include_skills` | boolean | ❌ | Include available skills in context (default: `true`) |
 
 **Example:**
 
 ```typescript
 swarm_plan_prompt({
   task: "Add OAuth authentication",
-  strategy: "feature-based",
-  max_subtasks: 5
+  strategy: "feature-based"
 })
 ```
 
@@ -291,62 +337,90 @@ swarm_plan_prompt({
 
 ### swarm_subtask_prompt
 
-Generate worker agent prompt with cell context and Agent Mail instructions.
+Generate the prompt for a spawned subtask agent (legacy V1 prompt format).
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `agent_name` | string | ✅ | Worker agent name |
-| `cell_id` | string | ✅ | Subtask cell ID |
+| `agent_name` | string | ✅ | Agent Mail name for the agent |
+| `bead_id` | string | ✅ | Subtask cell ID |
 | `epic_id` | string | ✅ | Epic cell ID |
 | `subtask_title` | string | ✅ | Subtask title |
-| `subtask_description` | string | ❌ | Subtask description |
-| `files` | string[] | ✅ | Files to modify |
+| `subtask_description` | string | ❌ | Detailed subtask instructions |
+| `files` | string[] | ✅ | Files assigned to this subtask |
 | `shared_context` | string | ❌ | Shared context from epic |
-
-**Example:**
-
-```typescript
-swarm_subtask_prompt({
-  agent_name: "BlueLake",
-  cell_id: "bd-123.2",
-  epic_id: "bd-123",
-  subtask_title: "Implement OAuth flow",
-  files: ["src/auth/oauth.ts", "src/auth/tokens.ts"],
-  shared_context: "Use JWT with 5min refresh buffer"
-})
-// Returns full worker agent prompt
-```
+| `project_path` | string | ❌ | Project path for `swarmmail_init` |
 
 ---
 
 ### swarm_spawn_subtask
 
-Prepare subtask for spawning with Task tool.
+Prepare a subtask for spawning with the Task tool (V2 prompt). Returns JSON containing the prompt, agent-mail/hive instructions, and selected model.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `cell_id` | string | ✅ | Subtask cell ID |
-| `epic_id` | string | ✅ | Epic cell ID |
+| `bead_id` | string | ✅ | Subtask cell ID |
+| `epic_id` | string | ✅ | Parent epic cell ID |
 | `subtask_title` | string | ✅ | Subtask title |
-| `subtask_description` | string | ❌ | Subtask description |
-| `files` | string[] | ✅ | Files to modify |
+| `subtask_description` | string | ❌ | Detailed subtask instructions |
+| `files` | string[] | ✅ | Files assigned to this subtask |
 | `shared_context` | string | ❌ | Shared context |
+| `project_path` | string | ❌ | Absolute project path (required for tracking) |
+| `recovery_context` | object | ❌ | Recovery context from checkpoint compaction |
+| `model` | string | ❌ | Explicit model override (auto-selected if omitted) |
 
 **Example:**
 
 ```typescript
 swarm_spawn_subtask({
-  cell_id: "bd-123.2",
-  epic_id: "bd-123",
+  bead_id: "swarm-mail-lf2p4u-def456",
+  epic_id: "swarm-mail-lf2p4u-abc123",
   subtask_title: "Implement OAuth flow",
-  files: ["src/auth/oauth.ts"]
+  files: ["src/auth/oauth.ts"],
+  project_path: "/Users/joel/projects/my-app"
 })
-// Returns: { prompt: "...", files: [...] }
+// Returns JSON with prompt + model info
 ```
+
+---
+
+### swarm_spawn_researcher
+
+Prepare a research or audit task for spawning. Researcher fetches docs or audits code and stores findings in Hivemind.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `research_id` | string | ✅ | Unique ID for this research task |
+| `epic_id` | string | ✅ | Parent epic ID |
+| `cell_kind` | `"research" \| "audit"` | ❌ | Read-only work kind (default: `"research"`) |
+| `tech_stack` | string[] | ✅ | Technologies to research (or audit targets) |
+| `project_path` | string | ✅ | Absolute project path for `swarmmail_init` |
+| `check_upgrades` | boolean | ❌ | Compare installed vs latest versions (default: `false`) |
+
+---
+
+### swarm_spawn_retry
+
+Generate a retry prompt for a worker that failed review. Includes issues from the previous attempt, optional diff, and the standard worker contract.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `bead_id` | string | ✅ | Original subtask cell ID |
+| `epic_id` | string | ✅ | Parent epic cell ID |
+| `original_prompt` | string | ✅ | Prompt given to the failed worker |
+| `attempt` | number (1-3) | ✅ | Current attempt number |
+| `max_attempts` | number | ❌ | Iteration budget (default: 3) |
+| `issues` | string | ✅ | JSON array of `ReviewIssue` objects |
+| `diff` | string | ❌ | Git diff of previous changes |
+| `files` | string[] | ✅ | Files to modify |
+| `project_path` | string | ❌ | Absolute project path for `swarmmail_init` |
 
 ---
 
@@ -365,29 +439,28 @@ Get swarm progress by epic ID.
 
 ```typescript
 swarm_status({
-  epic_id: "bd-123",
+  epic_id: "swarm-mail-lf2p4u-abc123",
   project_key: "/Users/joel/projects/my-app"
 })
-// Returns: { total: 5, completed: 3, in_progress: 1, blocked: 1 }
 ```
 
 ---
 
 ### swarm_progress
 
-Report progress on a subtask to coordinator.
+Report progress on a subtask to the coordinator. Call periodically or when blocked.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `project_key` | string | ✅ | Project path |
-| `agent_name` | string | ✅ | Worker agent name |
-| `cell_id` | string | ✅ | Subtask cell ID |
-| `status` | `"in_progress" \| "blocked" \| "completed" \| "failed"` | ✅ | Status |
-| `message` | string | ❌ | Status message |
-| `progress_percent` | number | ❌ | Progress 0-100 |
-| `files_touched` | string[] | ❌ | Files modified |
+| `agent_name` | string | ✅ | Your agent name from `swarmmail_init` |
+| `bead_id` | string | ✅ | Task/cell ID from your spawn prompt |
+| `status` | `"in_progress" \| "blocked" \| "completed" \| "failed"` | ✅ | Current status |
+| `message` | string | ❌ | Progress message or blocker explanation |
+| `progress_percent` | number (0-100) | ❌ | Completion percentage |
+| `files_touched` | string[] | ❌ | Files modified so far |
 
 **Example:**
 
@@ -395,7 +468,7 @@ Report progress on a subtask to coordinator.
 swarm_progress({
   project_key: "/Users/joel/projects/my-app",
   agent_name: "BlueLake",
-  cell_id: "bd-123.2",
+  bead_id: "swarm-mail-lf2p4u-def456",
   status: "in_progress",
   message: "Schema defined, starting service layer",
   progress_percent: 40,
@@ -407,18 +480,28 @@ swarm_progress({
 
 ### swarm_complete
 
-Complete subtask with automatic release and learning signals.
+Mark a subtask complete with the verification gate. Releases reservations, runs typecheck/tests on `files_touched`, checks the review gate, closes the cell, and records learning signals.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `project_key` | string | ✅ | Project path (finds cells via minimatch) |
-| `agent_name` | string | ✅ | Worker agent name |
-| `cell_id` | string | ✅ | Subtask cell ID |
-| `summary` | string | ✅ | Completion summary |
-| `files_touched` | string[] | ❌ | Files modified |
-| `evaluation` | string | ❌ | Self-evaluation |
+| `project_key` | string | ✅ | Project path |
+| `agent_name` | string | ✅ | Your agent name from `swarmmail_init` |
+| `bead_id` | string | ✅ | Task/cell ID from your spawn prompt |
+| `summary` | string | ✅ | What you accomplished (1-3 sentences) |
+| `start_time` | number | ✅ | Task start timestamp (Unix ms) for duration analytics |
+| `evaluation` | string | ❌ | Self-evaluation JSON (Evaluation schema) |
+| `files_touched` | string[] | ❌ | Files modified (verified via typecheck/tests) |
+| `skip_verification` | boolean | ❌ | Skip all verification (use sparingly) |
+| `planned_files` | string[] | ❌ | Files originally planned to be modified |
+| `error_count` | number | ❌ | Errors encountered during task |
+| `retry_count` | number | ❌ | Retry attempts during task |
+| `skip_review` | boolean | ❌ | Skip review gate check (default: `false`) |
+| `commit_sha` | string | ❌ | Git commit SHA (auto-detected if omitted) |
+| `commit_message` | string | ❌ | Commit message (auto-detected if omitted) |
+| `commit_branch` | string | ❌ | Git branch (auto-detected if omitted) |
+| `operation_id` | string | ❌ | Idempotency key for completion replay |
 
 **Example:**
 
@@ -426,72 +509,80 @@ Complete subtask with automatic release and learning signals.
 swarm_complete({
   project_key: "/Users/joel/projects/my-app",
   agent_name: "BlueLake",
-  cell_id: "bd-123.2",
+  bead_id: "swarm-mail-lf2p4u-def456",
   summary: "OAuth flow implemented with JWT strategy",
+  start_time: 1730000000000,
   files_touched: ["src/auth/oauth.ts", "src/auth/tokens.ts"],
-  evaluation: "Completed successfully, added unit tests"
+  evaluation: "{\"passed\": true, ...}"
 })
-// Auto-releases reservations, records learning signals
 ```
 
-**Critical:** Workers MUST use this (not `hive_close` directly). Handles cleanup and learning.
+**Critical:** Workers MUST use this (not `hive_close` directly). Direct `hive_close` skips reservation cleanup, review/verification gates, and learning signals. Call `hivemind_store` with learnings before completing.
 
-#### Worker Handoff Protocol (v0.31+)
+#### Worker Handoff Protocol
 
-Workers complete tasks using `swarm_complete`, which orchestrates the full completion sequence:
+1. **Finds the cell** - Uses path-based `project_key` and `bead_id`
+2. **Runs verification** - Typecheck/tests for `files_touched` (unless `skip_verification`)
+3. **Checks the review gate** - Requires coordinator approval unless `skip_review` or no review is configured
+4. **Releases reservations** - Auto-releases file locks held by the worker
+5. **Closes the cell** - Updates cell status to closed with completion reason
+6. **Records learning signals** - Tracks duration, errors, retries, and outcomes
 
-**What It Does:**
+#### TDD Mandate
 
-1. **Finds cells** - Uses path-based `project_key` with minimatch pattern matching
-2. **Releases reservations** - Auto-releases all file locks held by the worker
-3. **Records learning signals** - Tracks duration, errors, retries for pattern learning
-4. **Closes the cell** - Updates cell status to closed with completion reason
-
-**Why Not `hive_close` Directly?**
-
-Direct `hive_close` skips critical cleanup:
-- Reservations stay locked (blocks other agents)
-- No learning signals (decomposition patterns don't improve)
-
-**TDD Mandate (v0.31+)**
-
-All worker prompts now include TDD instructions:
+Worker prompts include TDD instructions:
 
 1. **RED** - Write a failing test first (if it passes, the test is wrong)
-2. **GREEN** - Minimum code to make it pass (hardcode if needed)
+2. **GREEN** - Minimum code to make it pass
 3. **REFACTOR** - Clean up while tests stay green
 
-This applies to:
-- Feature implementation
-- Bug fixes (write test that reproduces bug FIRST)
-- Refactoring (characterization tests before changes)
-
-Workers are expected to follow this discipline. No exceptions for swarm work.
+This applies to feature implementation, bug fixes (reproduce the bug first), and refactoring (characterization tests before changes).
 
 ---
 
-### swarm_record_outcome
+### swarm_broadcast
 
-Record subtask outcome for learning (duration, errors, retries).
+Broadcast a context update to all agents working on the same epic.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `cell_id` | string | ✅ | Subtask cell ID |
+| `project_path` | string | ✅ | Absolute path to project root |
+| `agent_name` | string | ✅ | Name of the agent broadcasting |
+| `epic_id` | string | ✅ | Epic ID |
+| `message` | string | ✅ | Context update (what changed, what was learned) |
+| `importance` | `"info" \| "warning" \| "blocker"` | ❌ | Priority level (default: `"info"`) |
+| `files_affected` | string[] | ❌ | Files this context relates to |
+
+---
+
+### swarm_record_outcome
+
+Record subtask outcome for implicit feedback scoring (duration, errors, retries).
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `bead_id` | string | ✅ | Subtask cell ID |
 | `duration_ms` | number | ✅ | Duration in milliseconds |
 | `success` | boolean | ✅ | Whether subtask succeeded |
-| `error_count` | number | ❌ | Number of errors |
-| `retry_count` | number | ❌ | Number of retries |
+| `error_count` | number | ❌ | Number of errors (default: 0) |
+| `retry_count` | number | ❌ | Number of retries (default: 0) |
 | `files_touched` | string[] | ❌ | Files modified |
-| `strategy` | `"file-based" \| "feature-based" \| "risk-based"` | ❌ | Strategy used |
+| `strategy` | `"file-based" \| "feature-based" \| "risk-based" \| "research-based"` | ❌ | Strategy used |
 | `criteria` | string[] | ❌ | Evaluation criteria |
+| `failure_mode` | string | ❌ | Failure classification when `success=false` |
+| `failure_details` | string | ❌ | Detailed failure context |
+| `project_path` | string | ❌ | Project path (for finalizing eval records) |
+| `epic_id` | string | ❌ | Epic cell ID |
 
 **Example:**
 
 ```typescript
 swarm_record_outcome({
-  cell_id: "bd-123.2",
+  bead_id: "swarm-mail-lf2p4u-def456",
   duration_ms: 1200000, // 20 minutes
   success: true,
   error_count: 0,
@@ -505,13 +596,13 @@ swarm_record_outcome({
 
 ### swarm_evaluation_prompt
 
-Generate self-evaluation prompt for a completed subtask.
+Generate a self-evaluation prompt for a completed subtask.
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `cell_id` | string | ✅ | Subtask cell ID |
+| `bead_id` | string | ✅ | Subtask cell ID |
 | `subtask_title` | string | ✅ | Subtask title |
 | `files_touched` | string[] | ✅ | Files modified |
 
@@ -519,12 +610,157 @@ Generate self-evaluation prompt for a completed subtask.
 
 ```typescript
 swarm_evaluation_prompt({
-  cell_id: "bd-123.2",
+  bead_id: "swarm-mail-lf2p4u-def456",
   subtask_title: "Implement OAuth flow",
   files_touched: ["src/auth/oauth.ts"]
 })
-// Returns prompt asking agent to self-evaluate
 ```
+
+---
+
+### swarm_checkpoint
+
+Checkpoint swarm context for crash recovery. Non-fatal errors.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `project_key` | string | ✅ | Project path |
+| `agent_name` | string | ✅ | Agent name |
+| `bead_id` | string | ✅ | Subtask cell ID |
+| `epic_id` | string | ✅ | Epic cell ID |
+| `files_modified` | string[] | ✅ | Files modified so far |
+| `progress_percent` | number (0-100) | ✅ | Current progress |
+| `directives` | object | ❌ | Coordinator directives (`shared_context`, `skills_to_load`, `coordinator_notes`) |
+| `error_context` | string | ❌ | Error context if checkpoint is during error handling |
+
+---
+
+### swarm_learn
+
+Analyze completed work and optionally create a skill from learned patterns.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `summary` | string | ✅ | Brief summary of what was learned |
+| `pattern_type` | `"code-pattern" \| "best-practice" \| "gotcha" \| "tool-usage" \| "domain-knowledge" \| "workflow"` | ✅ | Category of the learning |
+| `details` | string | ✅ | Detailed explanation |
+| `when_to_use` | string | ✅ | When an agent should apply this knowledge |
+| `example` | string | ❌ | Code example or illustration |
+| `files_context` | string[] | ❌ | Files that exemplify this pattern |
+| `create_skill` | boolean | ❌ | Create a skill from this learning (default: `false`) |
+| `skill_name` | string | ❌ | Skill name when `create_skill=true` (lowercase, hyphens) |
+
+---
+
+## Worktree Tools
+
+Git worktree isolation for parallel workers. Use with `swarm_init({ isolation: "worktree" })` or directly.
+
+### swarm_worktree_create
+
+Create a git worktree for isolated task execution.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `project_path` | string | ✅ | Absolute path to project root |
+| `task_id` | string | ✅ | Task/cell ID (e.g. `swarm-mail-lf2p4u-def456`) |
+| `start_commit` | string | ✅ | Commit SHA to create the worktree at (swarm start point) |
+
+### swarm_worktree_merge
+
+Cherry-pick commits from a worktree back to the main branch. Call after the worker completes.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `project_path` | string | ✅ | Absolute path to project root |
+| `task_id` | string | ✅ | Task/cell ID |
+| `start_commit` | string | ❌ | Original start commit (to find new commits) |
+
+### swarm_worktree_cleanup
+
+Remove a worktree after completion or abort. Idempotent.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `project_path` | string | ✅ | Absolute path to project root |
+| `task_id` | string | ❌ | Task/cell ID to clean up |
+| `cleanup_all` | boolean | ❌ | Remove all worktrees for this project |
+
+### swarm_worktree_list
+
+List all active worktrees for a project.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `project_path` | string | ✅ | Absolute path to project root |
+
+---
+
+## Review Tools
+
+Coordinator review with attempt tracking (max 3 attempts, then the task fails).
+
+### swarm_review
+
+Generate a review prompt for a completed subtask with epic context, dependencies, and a scoped diff.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `project_key` | string | ✅ | Project path |
+| `epic_id` | string | ✅ | Epic cell ID |
+| `task_id` | string | ✅ | Subtask cell ID to review |
+| `files_touched` | string[] | ❌ | Files modified (diff is scoped to these) |
+
+### swarm_review_feedback
+
+Send review feedback to a worker. Tracks attempts; fails the task after 3 rejections.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `project_key` | string | ✅ | Project path |
+| `task_id` | string | ✅ | Subtask cell ID |
+| `worker_id` | string | ✅ | Worker agent name |
+| `status` | `"approved" \| "needs_changes"` | ✅ | Review status |
+| `summary` | string | ❌ | Review summary |
+| `issues` | string | ❌ | JSON array of `ReviewIssue` objects (required for `needs_changes`) |
+| `operation_id` | string | ❌ | Optional idempotency key |
+
+---
+
+## Structured Output Tools
+
+Parse agent responses into validated structured data with retry-friendly error feedback.
+
+| Tool | Parameters | Purpose |
+|------|------------|---------|
+| `structured_extract_json` | `text` | Extract JSON from markdown/text (direct parse, code blocks, brace matching, repair) |
+| `structured_validate` | `response`, `schema_name` (`"evaluation" \| "task_decomposition" \| "cell_tree"`), `max_retries?` | Validate a response against a named Zod schema |
+| `structured_parse_evaluation` | `response` | Parse an agent self-evaluation (`EvaluationSchema`) |
+| `structured_parse_decomposition` | `response` | Parse a task decomposition (`TaskDecompositionSchema`) with file lists |
+| `structured_parse_cell_tree` | `response` | Parse a cell tree (`CellTreeSchema`) with epic + subtasks |
+
+---
+
+## Hivemind Memory Tools
+
+Unified memory for learnings and indexed AI session history, stored in the same global libSQL database.
+
+| Tool | Purpose |
+|------|---------|
+| `hivemind_store` | Store a memory (learning, decision, pattern) with tags |
+| `hivemind_find` | Search all memories (semantic + FTS fallback) |
+| `hivemind_get` | Get a specific memory by ID |
+| `hivemind_remove` | Delete an outdated/incorrect memory |
+| `hivemind_validate` | Confirm a memory is still accurate (resets decay timer) |
+| `hivemind_stats` | Memory statistics and health check |
+| `hivemind_index` | Index AI session directories |
+| `hivemind_sync` | Sync learnings to `.hive/memories.jsonl` |
+
+See [Memory](/docs/packages/swarm-mail/memory) for details.
 
 ---
 
@@ -537,11 +773,10 @@ swarm_init({ project_path: "/my/project" })
 // 2. Decompose task
 const prompt = swarm_decompose({
   task: "Add OAuth authentication",
-  max_subtasks: 5,
   query_cass: true
 })
 
-// Agent responds with CellTree JSON
+// Agent responds with cell tree JSON
 
 // 3. Validate decomposition
 const validation = swarm_validate_decomposition({
@@ -558,20 +793,24 @@ hive_create_epic({
 swarmmail_init({ project_path: "/my/project" })
 swarmmail_reserve({
   paths: ["src/auth/**"],
-  reason: "bd-123.2: Auth service"
+  reason: "swarm-mail-lf2p4u-def456: Auth service"
 })
 // ... do work following TDD (Red → Green → Refactor) ...
+hivemind_store({ information: "...", tags: "auth,oauth" })
 swarm_complete({
   project_key: "/my/project",
   agent_name: "BlueLake",
-  cell_id: "bd-123.2",
+  bead_id: "swarm-mail-lf2p4u-def456",
   summary: "OAuth flow implemented",
+  start_time: 1730000000000,
   files_touched: ["src/auth/oauth.ts"]
 })
 ```
 
 ## Next Steps
 
-- [Hive Tools](/docs/packages/opencode-plugin/hive) - Git-backed issue tracking
+- [Hive Tools](/docs/packages/opencode-plugin/hive) - Cell-based work tracking
 - [Skills Tools](/docs/packages/opencode-plugin/skills) - Knowledge injection
-- [Swarm Mail Architecture](/docs/packages/swarm-mail) - Event sourcing internals
+- [Swarm Mail Architecture](/docs/packages/swarm-mail/architecture) - Event sourcing internals
+- [Quickstart](/docs/getting-started/quickstart) - Install, setup, and run your first swarm
+- [Walkthrough](/docs/getting-started/walkthrough) - End-to-end swarm walkthrough

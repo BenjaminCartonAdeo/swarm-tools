@@ -12,9 +12,23 @@ The Swarm Dashboard provides live monitoring of distributed agent workflows. It 
 
 Built for debugging parallel agent execution, tracking file reservations, and understanding swarm coordination patterns.
 
+## Prerequisites
+
+The dashboard connects to the durable server started by the `swarm` CLI, which comes from `opencode-swarm-plugin`:
+
+```bash
+npm install -g opencode-swarm-plugin
+swarm serve   # default port 4483 (HIVE on phone keypad)
+```
+
+`swarm serve` starts the API/SSE server only; it does not launch this Vite dashboard. Run `swarm serve --port <n>` if you need a non-default port.
+
 ## Quick Start
 
 ```bash
+# Start the server (separate terminal)
+swarm serve
+
 # Development
 bun run dev
 
@@ -25,11 +39,7 @@ bun run build
 bun run preview
 ```
 
-The dashboard expects the Swarm Mail SSE server running on `http://localhost:3333/sse`. Start it with:
-
-```bash
-swarm serve --port 3333
-```
+The server exposes SSE at `/events` (an alias for `/streams/:projectKey?live=true`) and cells at `/cells`, on port 4483 by default. The `useSwarmEvents` hook defaults to `http://localhost:4483/events`; the endpoint URL is configurable when mounting the dashboard.
 
 ## Architecture
 
@@ -69,6 +79,6 @@ bun run lint
 
 ## Related Packages
 
-- `swarm-mail` - Event protocol and SSE server
-- `opencode-swarm-plugin` - Claude Code plugin with hive/hivemind tools
-- `claude-code-swarm-plugin` - Agent coordination primitives
+- `swarm-mail` - Event protocol and durable SSE server
+- `opencode-swarm-plugin` - `swarm` CLI and OpenCode plugin (hive/hivemind tools)
+- `claude-code-swarm-plugin` - Claude Code plugin for swarm coordination

@@ -22,12 +22,11 @@ swarm --version
 
 ### 2. Install the plugin from marketplace
 
-```bash
-# Add the swarm-tools marketplace
-claude /plugin add-marketplace https://github.com/joelhooks/opencode-swarm-plugin
+In Claude Code:
 
-# Install the swarm plugin
-claude /plugin install swarm@swarm-tools
+```text
+/plugin marketplace add joelhooks/swarm-tools
+/plugin install swarm@swarm-tools
 ```
 
 ### 3. Restart Claude Code
@@ -61,7 +60,7 @@ This will:
 
 ## Tools
 
-The plugin exposes 25 tools via MCP:
+The plugin exposes swarm tools via MCP:
 
 ### Hive (Task Management)
 - `hive_cells` - Query cells with filters
@@ -96,15 +95,15 @@ The plugin exposes 25 tools via MCP:
 - `swarm_progress` - Report progress
 - `swarm_complete` - Mark subtask complete
 
-## Claude Code 2.1.32 Integration
+## Claude Code Integration
 
-Claude Code has native multi-agent capabilities as of version 2.1.32. This plugin complements those capabilities rather than replacing them.
+Recent Claude Code releases include native multi-agent capabilities. This plugin complements those capabilities rather than replacing them.
 
 ### Architecture: Two Coordination Paths
 
 ```
                      ┌──────────────────────────────────┐
-                     │        Claude Code 2.1.32        │
+                     │          Claude Code             │
                      └──────────────────────────────────┘
                                    │
                      ┌─────────────┴─────────────┐
@@ -130,7 +129,7 @@ Claude Code has native multi-agent capabilities as of version 2.1.32. This plugi
 
 ### What Native Provides vs Plugin Additions
 
-| Capability | Native (2.1.32+) | Swarm Plugin |
+| Capability | Native Claude Code | Swarm Plugin |
 |------------|------------------|--------------|
 | **Agent Teams** | ✅ Teammate tool | ⚠️ Swarmmail (event-based, persistent history) |
 | **Task UI** | ✅ TaskCreate/TaskList | ⚠️ Hive cells (git-backed, survives compaction) |

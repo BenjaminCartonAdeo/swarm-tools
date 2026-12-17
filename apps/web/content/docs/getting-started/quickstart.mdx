@@ -7,7 +7,7 @@ description: Get up and running with Swarm Tools in 2 minutes
 
 Multi-agent coordination for your codebase. Install, setup, `/swarm` your first task.
 
-**What you get:** Parallel worker agents, automatic file locking, persistent learning, git-backed work tracking.
+**What you get:** Parallel worker agents, automatic file locking, persistent learning, and hive cell tracking backed by the global libSQL database.
 
 ## Install
 
@@ -28,15 +28,18 @@ bun add -g opencode-swarm-plugin@latest
 swarm setup
 ```
 
-Expected output:
+Expected output (illustrative):
 ```
-✓ Migrating from PGLite to libSQL...
-✓ OpenCode plugin configured
-✓ Hive initialized at .hive/
+✓ Slash command /swarm installed at ~/.config/opencode/command/swarm.md
+✓ Agents installed (swarm-planner, swarm-worker, swarm-researcher)
+✓ Hive initialized
+✓ Plugin dependencies ready
 ✓ All systems ready
 ```
 
-This handles migrations automatically, configures the OpenCode plugin, and initializes the hive (git-backed work tracker).
+`swarm setup` installs the classic `/swarm` slash command plus its three agents and initializes hive storage. The slash command does **not** exist until you run `swarm setup` (or `swarmx install` for the separate `/swarmx` command); configuring the plugin alone registers tools only. `swarm setup` does not write `opencode.json`.
+
+Hive data lives in the global libSQL database at `~/.config/swarm-tools/swarm.db`. When you want a git-backed snapshot, `hive_sync()` exports cells and memories to `.hive/*.jsonl`, commits them, and pushes.
 
 **Check health:**
 ```bash
@@ -44,21 +47,21 @@ swarm doctor
 ```
 
 ```
-✓ OpenCode plugin configured
+✓ OpenCode plugin detected
 ✓ Hive storage: libSQL (embedded SQLite)
-✓ Semantic memory: ready
+✓ Hive memory: ready
 ✓ Dependencies: all installed
 ```
 
 ## Your First Swarm
 
-In OpenCode:
+In OpenCode (after `swarm setup` installed `/swarm`):
 
 ```
 /swarm "Add a health check endpoint at /api/health"
 ```
 
-**What happens:**
+**What happens** (illustrative):
 
 ```
 Analyzing task...
@@ -66,9 +69,9 @@ Decomposing into 2 subtasks:
   1. Create /api/health endpoint
   2. Add health check test
 
-Creating epic: bd-abc123
-  ├─ bd-abc123.1 (worker-1)
-  └─ bd-abc123.2 (worker-2)
+Creating epic: cell-abc123
+  ├─ cell-abc123.1 (worker-1)
+  └─ cell-abc123.2 (worker-2)
 
 Spawning 2 worker agents...
 
@@ -79,13 +82,13 @@ Spawning 2 worker agents...
 
 ✓ All subtasks complete
 ✓ UBS scan: 0 issues
-✓ Synced to git
 ```
 
 **Files created:**
 - `src/api/health.ts` - endpoint implementation
 - `src/api/health.test.ts` - test coverage
-- `.hive/issues.jsonl` - work tracking (git-committed)
+
+Work state lives in the global libSQL database (`~/.config/swarm-tools/swarm.db`), not in a committed `.hive/issues.jsonl`.
 
 ## How Swarm Works
 
@@ -93,7 +96,7 @@ Spawning 2 worker agents...
 2. **Reserve** - Each worker locks their files (no conflicts)
 3. **Execute** - Workers run in parallel, report progress
 4. **Verify** - UBS bug scan, type check, test run
-5. **Complete** - Release locks, sync to git, store learnings
+5. **Complete** - Release locks, store learnings, update hive cells
 
 ## Optional: Vector Search
 
@@ -113,33 +116,33 @@ Most work happens via `/swarm`, but you can drive manually:
 
 | Tool | Purpose |
 |------|---------|
-| `hive_ready()` | Get next unblocked task |
-| `hive_create()` | Create new work item |
-| `hive_sync()` | Sync to git (MANDATORY at session end) |
+| `hive_ready()` | Get next unblocked cell |
+| `hive_create()` | Create new work cell |
+| `hive_sync()` | Export cells + memories to `.hive/`, commit, and push (git snapshot) |
 | `swarmmail_init()` | Initialize coordination for multi-agent work |
 | `swarmmail_reserve()` | Lock files before editing |
 | `swarm_complete()` | Finish task + cleanup |
 | `skills_use()` | Load domain expertise (testing, CLI building, etc) |
-| `semantic-memory_store()` | Store learnings for future sessions |
-| `semantic-memory_find()` | Search past learnings by meaning |
+| `hivemind_store()` | Store learnings for future sessions |
+| `hivemind_find()` | Search past learnings by meaning |
 
-## Using Semantic Memory
+## Using Hivemind Memory
 
 ```typescript
 // After solving a tricky bug
-semantic-memory_store({
+hivemind_store({
   information: "OAuth refresh tokens need 5min buffer before expiry to avoid race conditions. Implemented with: if (expiresAt - Date.now() < 300000) refresh()",
   tags: "auth,tokens,race-conditions"
 })
 
 // Before starting similar work
-semantic-memory_find({
+hivemind_find({
   query: "token refresh race conditions",
   limit: 5
 })
 ```
 
-Memories persist across sessions. 90-day decay keeps knowledge fresh.
+The earlier `semantic-memory_*` tool names remain available as deprecated aliases. Memories persist across sessions. 90-day decay keeps knowledge fresh.
 
 ## Using Skills
 
@@ -151,24 +154,25 @@ skills_use({ name: "testing-patterns" }) // Load Feathers' dependency-breaking t
 skills_use({ name: "swarm-coordination" }) // Multi-agent orchestration patterns
 ```
 
-Bundled skills: **testing-patterns**, **swarm-coordination**, **cli-builder**, **system-design**
+Bundled skills: **always-on-guidance**, **cli-builder**, **learning-systems**, **queue**, **skill-creator**, **skill-generator**, **swarm-cli**, **swarm-coordination**, **system-design**, **testing-patterns**
 
 ## CLI Commands
 
 | Command | Purpose |
 |---------|---------|
-| `swarm setup` | Initial configuration (run once) |
+| `swarm setup` | Initial configuration and `/swarm` command install (run once) |
 | `swarm doctor` | Check dependencies and health |
 | `swarm init` | Initialize hive in new project |
 | `swarm config` | Show config paths |
 
 ## What's Next
 
-- [OpenCode Plugin Reference](/docs/reference/opencode-plugin) - All 40+ tools documented
+- [Walkthrough](/docs/getting-started/walkthrough) - Follow a full OpenCode-only mission with swarmx, step by step
+- [OpenCode Plugin Reference](/docs/packages/opencode-plugin) - All 40+ tools documented
 - [Philosophy](/docs/getting-started/philosophy) - Design principles and mental models
-- [Patterns](/docs/patterns) - Coordination patterns and best practices
-- [Swarm Mail Architecture](/docs/packages/swarm-mail) - Event sourcing deep dive
-- [Semantic Memory](/docs/packages/swarm-mail/memory) - Persistent agent learning
+- [Patterns](/docs/concepts/patterns) - Coordination patterns and best practices
+- [Swarm Mail Architecture](/docs/packages/swarm-mail/architecture) - Event sourcing deep dive
+- [Hivemind Memory](/docs/packages/swarm-mail/memory) - Persistent agent learning
 
 ## Troubleshooting
 
@@ -178,13 +182,13 @@ Bundled skills: **testing-patterns**, **swarm-coordination**, **cli-builder**, *
 
 **"Plugin not loading"**
 ```bash
-swarm setup  # Re-run setup
+swarm setup  # Re-run setup (also installs /swarm + agents)
 swarm doctor # Check what's missing
 ```
 
-**Migrations stuck**
-- `swarm setup` auto-migrates PGLite → libSQL
-- Check `.hive/` directory permissions
+**Storage issues**
+- Hive data lives in the global libSQL database at `~/.config/swarm-tools/swarm.db`
+- Check that the directory is writable
 - Run `swarm doctor` to verify storage
 
 ## Session Checklist

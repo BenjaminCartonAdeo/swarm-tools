@@ -5,7 +5,7 @@
 **🌐 Website:** [swarmtools.ai](https://swarmtools.ai)  
 **📚 Full Documentation:** [swarmtools.ai/docs](https://swarmtools.ai/docs)
 
-[![Eval Gate](https://github.com/joelhooks/opencode-swarm-plugin/actions/workflows/eval-gate.yml/badge.svg)](https://github.com/joelhooks/opencode-swarm-plugin/actions/workflows/eval-gate.yml)
+[![Eval Gate](https://github.com/joelhooks/swarm-tools/actions/workflows/eval-gate.yml/badge.svg)](https://github.com/joelhooks/swarm-tools/actions/workflows/eval-gate.yml)
 
 ```
  ███████╗██╗    ██╗ █████╗ ██████╗ ███╗   ███╗
@@ -38,13 +38,9 @@ swarm setup
 
 > **Note:** You can also use `npm install -g`, but Bun must be installed to run the CLI.
 
+`swarm setup` installs the OpenCode integration into `~/.config/opencode`: the `swarm.ts` plugin wrapper, the `/swarm` command, the `swarm-planner`/`swarm-worker`/`swarm-researcher` agents, and syncs bundled skills into `~/.config/opencode/skill`. Registering the plugin file alone only registers its tools/hooks; use `swarm setup` for the full command/agents/skills setup.
+
 ### Claude Code Plugin (Marketplace)
-
-```text
-/plugin
-```
-
-Choose **Marketplace → opencode-swarm-plugin → Install**.
 
 **GitHub marketplace (this repo):**
 
@@ -342,57 +338,57 @@ Auto-saves progress at milestones. Survives context death or crashes. Data store
 | `swarm_review`                 | Generate review prompt for coordinator          |
 | `swarm_review_feedback`        | Send approval/rejection to worker (3-strike)    |
 
-### Semantic Memory (Persistent Learning)
+### Hivemind (Persistent Learning)
 
-Vector embeddings for persistent agent learnings. Uses **libSQL native vector support via sqlite-vec extension** + **Ollama** for embeddings.
+Vector embeddings for persistent agent learnings. Uses **libSQL native vector support via sqlite-vec extension** + **Ollama** for embeddings. Legacy `semantic-memory_*` names remain as deprecated aliases.
 
 | Tool | Purpose |
 |------|---------|
-| `semantic-memory_store` | Store learnings (with auto-tag/auto-link/entity extraction) |
-| `semantic-memory_find` | Search by semantic similarity |
-| `semantic-memory_get` | Get specific memory by ID |
-| `semantic-memory_validate` | Validate memory accuracy (resets 90-day decay) |
-| `semantic-memory_list` | List stored memories |
-| `semantic-memory_remove` | Delete outdated/incorrect memories |
+| `hivemind_store` | Store learnings (with auto-tag/auto-link/entity extraction) |
+| `hivemind_find` | Search by semantic similarity |
+| `hivemind_get` | Get specific memory by ID |
+| `hivemind_validate` | Validate memory accuracy (resets 90-day decay) |
+| `hivemind_stats` | Memory system statistics |
+| `hivemind_remove` | Delete outdated/incorrect memories |
 
 **Wave 1-3 Smart Operations:**
 
 ```typescript
 // Simple store (always adds new)
-semantic-memory_store(information="OAuth tokens need 5min buffer before expiry")
+hivemind_store(information="OAuth tokens need 5min buffer before expiry")
 
 // Store with auto-tagging (LLM extracts tags)
-semantic-memory_store(
+hivemind_store(
   information="OAuth tokens need 5min buffer",
   metadata='{"autoTag": true}'
 )
 // Returns: { id: "mem-abc123", autoTags: { tags: ["auth", "oauth", "tokens"], confidence: 0.85 } }
 
 // Store with auto-linking (links to related memories)
-semantic-memory_store(
+hivemind_store(
   information="Token refresh race condition fixed",
   metadata='{"autoLink": true}'
 )
 // Returns: { id: "mem-def456", links: [{ memory_id: "mem-abc123", link_type: "related", score: 0.82 }] }
 
 // Store with entity extraction (builds knowledge graph)
-semantic-memory_store(
+hivemind_store(
   information="Joel prefers TypeScript for Next.js projects",
   metadata='{"extractEntities": true}'
 )
 // Returns: { id: "mem-ghi789", entities: [{ name: "Joel", type: "person" }, { name: "TypeScript", type: "technology" }] }
 
 // Combine all smart features
-semantic-memory_store(
+hivemind_store(
   information="OAuth tokens need 5min buffer to avoid race conditions",
   metadata='{"autoTag": true, "autoLink": true, "extractEntities": true}'
 )
 
 // Search memories
-semantic-memory_find(query="token refresh issues", limit=5)
+hivemind_find(query="token refresh issues", limit=5)
 
 // Validate memory (resets 90-day decay timer)
-semantic-memory_validate(id="mem-abc123")
+hivemind_validate(id="mem-abc123")
 ```
 
 **Graceful Degradation:** All smart operations fall back to heuristics if LLM/Ollama unavailable:
@@ -580,11 +576,14 @@ swarm doctor       # Check dependency health (CASS, UBS, Ollama)
 swarm init         # Initialize hive in current project
 swarm config       # Show config file paths
 swarm update       # Update swarm plugin and bundled skills
-swarm migrate      # Migrate from legacy PGLite to libSQL
+swarm migrate      # Legacy migration: migrate from PGLite to libSQL
+swarm serve        # Start durable SSE server (default port 4483)
+swarm dashboard    # Live terminal UI (separate from swarm serve)
+swarm viz          # Deprecated alias for swarm serve
 swarm version      # Show version info
 ```
 
-**Database Consolidation**: `swarm setup` automatically detects and migrates stray databases (`.opencode/swarm.db`, `.hive/swarm-mail.db`, nested package databases) to the global database at `~/.config/swarm-tools/swarm.db`. Use `-y` flag to migrate without prompting.
+**Legacy database consolidation**: `swarm setup` detects stray legacy databases (`.opencode/swarm.db`, `.hive/swarm-mail.db`, nested package databases) and migrates them to the single global database at `~/.config/swarm-tools/swarm.db`. Use `-y` flag to migrate without prompting. PGLite support is migration-only; all current state lives in the global libSQL database.
 
 ### Observability Commands
 

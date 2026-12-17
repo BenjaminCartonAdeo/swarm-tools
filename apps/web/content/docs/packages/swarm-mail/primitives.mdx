@@ -1,124 +1,133 @@
 ---
 title: Durable Streams Primitives
-description: Deep dive into DurableCursor, DurableDeferred, DurableLock, DurableMailbox, and the ask pattern
+description: Deep dive into the libSQL event store, projections, durable streams, DurableDeferred, reservations, and messaging primitives
 ---
 
 # Durable Streams Primitives
 
 The foundational building blocks of Swarm Mail. Inspired by Kyle Matthews' [Durable Streams protocol](https://x.com/kylemathews/status/1999896667030700098).
 
+All primitives are stored in **libSQL** (SQLite-compatible, via `@libsql/client`). In this repository the global database lives at `~/.config/swarm-tools/swarm.db`. Schema helpers and convenience APIs are exported from the package root (`swarm-mail`); there are no subpath exports.
+
 ---
 
-## DurableCursor - Positioned Event Stream Consumption
+## Event Store - Append-Only Log
 
-**Purpose:** Read events from a stream with resumable position tracking.
+**Purpose:** Persist every state change as an immutable event before materializing views.
 
-**Key Concept:** Event streams are append-only logs. Cursors track the "last read position" (sequence number) and checkpoint it to the database. If an agent crashes, it resumes from the last committed position.
-
-### API
-
-```typescript
-const cursor =
-  yield *
-  cursorService.create({
-    stream: "projects/foo/events", // Stream identifier
-    checkpoint: "agents/bar/position", // Unique checkpoint name
-    batchSize: 100, // Read 100 events at a time
-  });
-
-// Consume events as async iterable
-for await (const msg of cursor.consume()) {
-  yield * handleMessage(msg.value);
-  yield * msg.commit(); // Checkpoint this position
-}
-```
+**Exports:** `createEvent`, `appendEvent`, `readEvents`, plus typed event payloads.
 
 ### Implementation Details
 
-- **Schema:** `cursors` table with `(stream, checkpoint)` UNIQUE constraint
-- **Batching:** Reads events in batches (default 100) for efficiency
-- **Commit:** Updates `position` in database + in-memory `Ref`
-- **Resumability:** On restart, loads last committed position from DB
+- **Schema:** `events` table with auto-increment `id`; `sequence` is a generated column equal to `id`
+- **Payload:** `data` stores the event payload as JSON text
+- **Idempotency:** optional `operation_id` column
+- **Indexes:** project key, type, timestamp, project+type, project+timestamp
+- **Sequence:** monotonically increasing, never gaps
 
 ### Database Schema
 
 ```sql
-CREATE TABLE cursors (
-  id SERIAL PRIMARY KEY,
-  stream TEXT NOT NULL,         -- Stream name (e.g., "projects/foo/events")
-  checkpoint TEXT NOT NULL,     -- Checkpoint name (e.g., "agents/bar/position")
-  position BIGINT NOT NULL,     -- Last committed sequence number
-  updated_at BIGINT NOT NULL,
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  type TEXT NOT NULL,
+  project_key TEXT NOT NULL,
+  timestamp INTEGER NOT NULL,
+  sequence INTEGER GENERATED ALWAYS AS (id) STORED,
+  data TEXT NOT NULL,
+  operation_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_events_project_key ON events(project_key);
+CREATE INDEX IF NOT EXISTS idx_events_type ON events(type);
+CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp);
+CREATE INDEX IF NOT EXISTS idx_events_project_type ON events(project_key, type);
+CREATE INDEX IF NOT EXISTS idx_events_project_timestamp ON events(project_key, timestamp);
+```
+
+### Event Types
+
+| Event Type | Projections Updated |
+|------------|---------------------|
+| `agent_registered` | `agents` |
+| `message_sent` | `messages`, `message_recipients` |
+| `message_read` | `message_recipients.read_at` |
+| `message_acked` | `message_recipients.acked_at` |
+| `file_reserved` | `reservations` |
+| `file_released` | `reservations` |
+
+### Example
+
+```typescript
+import { appendEvent, createEvent, readEvents } from "swarm-mail";
+
+const event = createEvent("message_sent", {
+  from_agent: "BlueLake",
+  to: ["coordinator"],
+  subject: "Progress",
+});
+await appendEvent(event, "/abs/path/to/project");
+
+const events = await readEvents({ projectKey: "/abs/path/to/project", limit: 50 });
+```
+
+---
+
+## Durable Streams - Offset-Based Streaming
+
+**Purpose:** Expose the append-only event log over the Durable Streams protocol with offset-based resumability, long-poll/SSE-style streaming, and catch-up reads.
+
+**Exports:** `createDurableStreamAdapter`, `createDurableStreamServer` (types `StreamEvent`, `DurableStreamAdapter`, `DurableStreamServer`, `DurableStreamServerConfig`).
+
+### Adapter API
+
+```typescript
+import {
+  createDurableStreamAdapter,
+  getSwarmMailLibSQL,
+} from "swarm-mail";
+
+const swarmMail = await getSwarmMailLibSQL("/abs/path/to/project");
+const adapter = createDurableStreamAdapter(swarmMail, "/abs/path/to/project");
+
+const events = await adapter.read(0, 100); // read events AFTER offset 0
+const head = await adapter.head();          // latest sequence number
+const unsubscribe = adapter.subscribe((event) => {
+  console.log(event.offset, event.data, event.timestamp);
+});
+```
+
+**Implementation Details:**
+
+- **Offsets:** `StreamEvent.offset` is the event sequence number; `read(offset, limit)` returns events after that offset
+- **`head()`:** returns the latest sequence number (0 when empty)
+- **`subscribe()`:** polls every 100ms for new events; without `startOffset`, it begins at the current head so historical events are not replayed
+- **SSE server:** `createDurableStreamServer({ adapter, hiveAdapter?, port?, projectKey? })` exposes event streams as SSE (default port `4483`), plus a cells API when `hiveAdapter` is supplied
+
+### Cursors Table
+
+The `cursors` table stores positioned checkpoints `(stream, checkpoint)` with the last committed position. It is created by the libSQL streams schema (`createLibSQLStreamsSchema`).
+
+```sql
+CREATE TABLE IF NOT EXISTS cursors (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  stream TEXT NOT NULL,
+  checkpoint TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
   UNIQUE(stream, checkpoint)
 );
-CREATE INDEX idx_cursors_checkpoint ON cursors(checkpoint);
+
+CREATE INDEX IF NOT EXISTS idx_cursors_stream ON cursors(stream);
+CREATE INDEX IF NOT EXISTS idx_cursors_checkpoint ON cursors(checkpoint);
+CREATE INDEX IF NOT EXISTS idx_cursors_updated ON cursors(updated_at);
 ```
 
 ### Use Cases
 
-- Inbox consumption - agent reads messages from stream
-- Event processing - workers consume tasks from event log
-- Exactly-once semantics - commit after processing, skip on replay
-
-### Example: Resumable Event Processing
-
-```typescript
-import { DurableCursor } from "swarm-mail/streams/effect/cursor";
-import { DurableCursorLive } from "swarm-mail/streams/effect/layers";
-
-const program = Effect.gen(function* () {
-  const cursorService = yield* DurableCursor;
-
-  const cursor = yield* cursorService.create({
-    stream: "projects/foo/events",
-    checkpoint: "workers/event-processor",
-    batchSize: 50,
-  });
-
-  console.log("Starting from position:", yield* cursor.getPosition());
-
-  for await (const msg of cursor.consume()) {
-    console.log("Processing event:", msg.value);
-
-    // Simulate processing
-    yield* Effect.sleep("100 millis");
-
-    // Checkpoint position
-    yield* msg.commit();
-  }
-});
-
-Effect.runPromise(program.pipe(Effect.provide(DurableCursorLive)));
-
-// If this crashes, next run starts from last committed position
-```
-
-### Event Stream Structure
-
-```
-events table (append-only log):
-
-┌────┬──────────┬──────────────┬───────────────┬─────────────────────────────┐
-│ id │ sequence │     type     │   timestamp   │           payload           │
-├────┼──────────┼──────────────┼───────────────┼─────────────────────────────┤
-│  1 │    1     │ agent_reg... │ 1704000000000 │ { agent: "AgentA", ... }    │
-│  2 │    2     │ message_sent │ 1704000001000 │ { from: "A", to: ["B"] }    │
-│  3 │    3     │ file_reserv. │ 1704000002000 │ { agent: "A", paths: [...]} │
-│  4 │    4     │ message_read │ 1704000003000 │ { message_id: 2, agent: "B"}│
-│  5 │    5     │ file_releas. │ 1704000004000 │ { agent: "A", paths: [...]} │
-└────┴──────────┴──────────────┴───────────────┴─────────────────────────────┘
-                                     ▲
-                                     │
-                                     │  DurableCursor reads from here
-                                     │  Checkpoints last sequence number
-                                     │
-                             ┌───────────────────┐
-                             │  cursors table    │
-                             ├───────────────────┤
-                             │ checkpoint: "..."  │
-                             │ position: 4       │ ← Resume from seq=5
-                             └───────────────────┘
-```
+- Inbox consumption - track which events an agent has processed
+- Event processing - workers consume tasks from the event log
+- Exactly-once semantics - commit/checkpoint after processing, skip on replay
 
 ---
 
@@ -126,482 +135,248 @@ events table (append-only log):
 
 **Purpose:** Create a "distributed promise" that can be resolved from anywhere (think of it as a URL-addressable future value).
 
-**Key Concept:** You create a deferred with a unique URL, pass that URL to another agent, and block waiting for the response. The other agent resolves the deferred by URL, unblocking you.
+**Key Concept:** You create a deferred with a unique URL, pass that URL to another agent, and wait for the response. The other agent resolves the deferred by URL, unblocking you.
+
+**Exports:** `DurableDeferred`, `DurableDeferredLive`, `createDeferred`, `resolveDeferred`, `rejectDeferred`, `cleanupDeferreds`, `TimeoutError`, `NotFoundError`.
 
 ### API
 
 ```typescript
-// Agent A: Create deferred and send request
-const deferred =
-  yield *
-  deferredService.create<Response>({
-    ttlSeconds: 60,
+import {
+  DurableDeferred,
+  DurableDeferredLive,
+  type DatabaseAdapter,
+} from "swarm-mail";
+import { Effect } from "effect";
+
+const program = (db: DatabaseAdapter) =>
+  Effect.gen(function* () {
+    const deferredService = yield* DurableDeferred;
+
+    // Agent A: create deferred
+    const handle = yield* deferredService.create<{ data: string }>({
+      ttlSeconds: 60,
+      db,
+      // key: "optional-stable-key" // produces "deferred:<key>"
+    });
+
+    // Agent B (elsewhere): resolve by URL
+    yield* deferredService.resolve(handle.url, { data: "result" }, db);
+
+    // Agent A: blocks until resolved, rejected, or timeout
+    const response = yield* handle.value;
+    return response;
   });
 
-yield *
-  mailbox.send("agent-b", {
-    payload: { task: "getData" },
-    replyTo: deferred.url, // URL like "deferred:abc123"
-  });
-
-const response = yield * deferred.value; // Blocks until resolved or timeout
-
-// Agent B: Resolve deferred
-yield * deferredService.resolve(envelope.replyTo, { data: "result" });
+Effect.runPromise(program(db).pipe(Effect.provide(DurableDeferredLive)));
 ```
 
 ### Implementation Details
 
-- **Schema:** `deferred` table with `url UNIQUE`, `resolved BOOLEAN`, `value JSONB`
-- **In-memory registry:** `Map<url, Effect.Deferred>` for instant resolution (no polling)
-- **Fallback polling:** If in-memory deferred missing (agent restart), polls database every 100ms
-- **TTL expiry:** Auto-cleanup of expired deferreds
+- **Schema:** `deferred` table with `url UNIQUE`, `resolved INTEGER` (0/1), `value TEXT` (JSON), `error TEXT`
+- **In-memory registry:** pending waits use Effect `Deferred` for instant resolution where possible
+- **Fallback polling:** if the in-memory wait is missing (e.g., restart), resolution is read from the database
+- **TTL expiry:** entries have `expires_at`; `cleanupDeferreds(db)` removes expired rows
 - **Errors:** `TimeoutError` if TTL expires, `NotFoundError` if URL doesn't exist
 
 ### Database Schema
 
 ```sql
-CREATE TABLE deferred (
-  id SERIAL PRIMARY KEY,
-  url TEXT NOT NULL UNIQUE,     -- Unique identifier (e.g., "deferred:abc123")
-  resolved BOOLEAN NOT NULL DEFAULT FALSE,
-  value JSONB,                  -- Resolution value
-  error TEXT,                   -- Rejection error message
-  expires_at BIGINT NOT NULL,   -- TTL expiry timestamp
-  created_at BIGINT NOT NULL
+CREATE TABLE IF NOT EXISTS deferred (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  url TEXT NOT NULL UNIQUE,
+  resolved INTEGER NOT NULL DEFAULT 0,
+  value TEXT,
+  error TEXT,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
 );
-CREATE INDEX idx_deferred_url ON deferred(url);
-CREATE INDEX idx_deferred_expires ON deferred(expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_deferred_url ON deferred(url);
+CREATE INDEX IF NOT EXISTS idx_deferred_expires ON deferred(expires_at);
 ```
 
 ### Use Cases
 
-- Request/response - ask pattern (see below)
+- Request/response - ask pattern over messages
 - RPC over streams - synchronous-style calls between agents
 - Coordination - agent waits for signal from another agent
 
 ---
 
-## DurableLock - Distributed Mutual Exclusion
+## Reservations and Locks - Mutual Exclusion
 
-**Purpose:** Acquire exclusive locks on resources using Compare-And-Swap (CAS) pattern.
+**Purpose:** Prevent edit conflicts in parallel work using file reservations backed by a CAS-style locks table.
 
-**Key Concept:** CAS (seq=0) pattern - try to INSERT (no lock exists) or UPDATE (lock expired or we already hold it). Uses exponential backoff for retries on contention.
+**Exports:** `reserveSwarmFiles`, `releaseSwarmFiles`, `releaseAllSwarmFiles`, `releaseSwarmFilesForAgent`, `getActiveReservations`.
 
 ### API
 
 ```typescript
-// Acquire lock with retry
-const lock =
-  yield *
-  lockService.acquire("my-resource", {
-    ttlSeconds: 30,
-    maxRetries: 10,
-  });
+import { reserveSwarmFiles, releaseSwarmFiles } from "swarm-mail";
 
-try {
-  // Critical section - only one agent here at a time
-  yield * doWork();
-} finally {
-  yield * lock.release();
-}
+const { granted, conflicts } = await reserveSwarmFiles({
+  projectPath: "/abs/path/to/project",
+  agentName: "BlueLake",
+  paths: ["src/auth/**"],
+  reason: "swarm-mail-lf2p4u-abc123.2: Auth service",
+  exclusive: true,
+  ttlSeconds: 3600,
+});
 
-// Or use helper
-yield * lockService.withLock("my-resource", Effect.succeed(42));
+await releaseSwarmFiles({
+  projectPath: "/abs/path/to/project",
+  agentName: "BlueLake",
+  paths: ["src/auth/**"],
+});
 ```
 
 ### Implementation Details
 
-- **Schema:** `locks` table with `resource UNIQUE`, `holder TEXT`, `seq INTEGER`
-- **CAS logic:**
-  1. Try `INSERT` (no lock exists) → success
-  2. If INSERT fails, try `UPDATE WHERE expires_at < now OR holder = me` → success if stale/reentrant
-  3. If UPDATE returns 0 rows → contention, retry with backoff
-- **Exponential backoff:** 50ms base delay, doubles each retry (50ms, 100ms, 200ms...)
-- **Auto-expiry:** TTL stored in `expires_at`, stale locks can be claimed
-- **Errors:** `LockTimeout` if max retries exceeded, `LockNotHeld` if release by wrong holder
+- **Conflicts are warnings:** `conflicts` is returned alongside `granted`; agents may proceed with awareness
+- **TTL expiry:** expired reservations are cleaned up so crashed agents don't deadlock the project
+- **Materialized view:** `reservations` table enables fast conflict queries
+- **Locks table:** CAS-style mutex rows keyed by `resource` (`holder`, `seq`, timestamps)
 
 ### Database Schema
 
+#### `reservations`
+
 ```sql
-CREATE TABLE locks (
-  id SERIAL PRIMARY KEY,
-  resource TEXT NOT NULL UNIQUE, -- Resource being locked
-  holder TEXT NOT NULL,           -- Agent holding lock
-  seq INTEGER NOT NULL,           -- CAS sequence number
-  acquired_at BIGINT NOT NULL,
-  expires_at BIGINT NOT NULL,
-  UNIQUE(resource)
+CREATE TABLE IF NOT EXISTS reservations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_key TEXT NOT NULL,
+  agent_name TEXT NOT NULL,
+  path_pattern TEXT NOT NULL,
+  exclusive INTEGER DEFAULT 1,
+  reason TEXT,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  released_at INTEGER,
+  lock_holder_id TEXT
 );
+
+CREATE INDEX IF NOT EXISTS idx_reservations_project ON reservations(project_key);
+CREATE INDEX IF NOT EXISTS idx_reservations_agent ON reservations(agent_name);
+CREATE INDEX IF NOT EXISTS idx_reservations_expires ON reservations(expires_at);
+CREATE INDEX IF NOT EXISTS idx_reservations_active
+  ON reservations(project_key, released_at) WHERE released_at IS NULL;
 ```
 
-### Use Cases
+#### `locks`
 
-- File reservations - prevent edit conflicts (Swarm Mail uses this)
-- Critical sections - only one agent modifying shared state
-- Leader election - first to acquire lock becomes leader
+```sql
+CREATE TABLE IF NOT EXISTS locks (
+  resource TEXT PRIMARY KEY,
+  holder TEXT NOT NULL,
+  seq INTEGER NOT NULL DEFAULT 0,
+  acquired_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
 
-### File Reservation Protocol
-
-```
-┌──────────┐                                          ┌──────────┐
-│ Agent A  │                                          │ Agent B  │
-└────┬─────┘                                          └────┬─────┘
-     │                                                     │
-     │ 1. Reserve src/auth.ts (exclusive)                 │
-     ├────────────────────────────────────────────┐       │
-     │                                            │       │
-     │ 2. DurableLock.acquire("src/auth.ts")     │       │
-     │    → Granted (no conflicts)                │       │
-     │                                            │       │
-     │ 3. Edit src/auth.ts                        │       │
-     │                                            │       │ 4. Reserve src/auth.ts
-     │                                            │       ├──────────────────────┐
-     │                                            │       │                      │
-     │                                            │       │ 5. Lock contention   │
-     │                                            │       │    → Warned (Agent A │
-     │                                            │       │       holds lock)    │
-     │                                            │       │                      │
-     │ 6. Release src/auth.ts                     │       │                      │
-     ├────────────────────────────────────────────┤       │                      │
-     │                                            │       │                      │
-     │ 7. DurableLock.release()                   │       │ 8. Retry acquire     │
-     │                                            │       │    → Granted         │
-     │                                            │       │                      │
-```
-
-### File Reservation Protocol (CAS Lock)
-
-```
-┌──────────┐                                          ┌──────────┐
-│ Agent A  │                                          │ Agent B  │
-└────┬─────┘                                          └────┬─────┘
-     │                                                     │
-     │ 1. Reserve src/auth.ts                             │
-     ├─────────────────────────────┐                      │
-     │                             │                      │
-     │ 2. DurableLock.acquire()    │                      │
-     │    INSERT INTO locks        │                      │
-     │    VALUES ('src/auth.ts',   │                      │
-     │            'AgentA',         │                      │
-     │            seq=0)            │                      │
-     │    → SUCCESS                 │                      │
-     │                             │                      │
-     │ 3. Edit src/auth.ts         │                      │
-     │                             │                      │
-     │                             │    4. Reserve src/auth.ts
-     │                             │    ├──────────────────────┐
-     │                             │    │                      │
-     │                             │    │ 5. TRY INSERT        │
-     │                             │    │    → CONFLICT        │
-     │                             │    │                      │
-     │                             │    │ 6. TRY UPDATE        │
-     │                             │    │    WHERE expires_at  │
-     │                             │    │    < now OR          │
-     │                             │    │    holder='AgentB'   │
-     │                             │    │    → 0 rows          │
-     │                             │    │                      │
-     │                             │    │ 7. Retry with        │
-     │                             │    │    exponential       │
-     │                             │    │    backoff...        │
-     │                             │    │                      │
-     │ 8. Release lock             │    │                      │
-     ├─────────────────────────────┤    │                      │
-     │                             │    │                      │
-     │ 9. DELETE FROM locks        │    │ 10. Retry succeeds   │
-     │    WHERE resource=...       │    │     UPDATE (0 rows   │
-     │    AND holder='AgentA'      │    │     before, now      │
-     │                             │    │     lock is free)    │
-     │                             │    │     → SUCCESS        │
-     │                             │    │                      │
+CREATE INDEX IF NOT EXISTS idx_locks_expires ON locks(expires_at);
+CREATE INDEX IF NOT EXISTS idx_locks_holder ON locks(holder);
 ```
 
 ---
 
-## DurableMailbox - Actor-Style Messaging
+## Messaging - Materialized Message Views
 
-**Purpose:** Send/receive envelopes between agents using cursor-based positioned consumption.
+**Purpose:** Send/receive messages between agents with inbox filtering and acknowledgements.
 
-**Key Concept:** Combines DurableCursor (positioned reading) + Envelope pattern (payload + metadata). Each agent has a named mailbox, messages are filtered by recipient during consumption.
-
-### API
-
-```typescript
-const mailbox =
-  yield *
-  mailboxService.create({
-    agent: "worker-1",
-    projectKey: "proj-123",
-  });
-
-// Send message with optional reply channel
-yield *
-  mailbox.send("worker-2", {
-    payload: { task: "process-data" },
-    replyTo: "deferred:xyz", // For request/response
-    threadId: "bd-123", // Conversation tracking
-  });
-
-// Receive messages (filters to only messages for this agent)
-for await (const envelope of mailbox.receive()) {
-  console.log(envelope.payload);
-  if (envelope.replyTo) {
-    yield * DurableDeferred.resolve(envelope.replyTo, result);
-  }
-  yield * envelope.commit(); // Checkpoint position
-}
-```
+**Exports:** `initSwarmAgent`, `sendSwarmMessage`, `getSwarmInbox`, `readSwarmMessage`, `acknowledgeSwarmMessage`.
 
 ### Implementation Details
 
-- **Cursor creation:** Creates `DurableCursor` with filter `types: ["message_sent"]`
-- **Filtering:** `eventToEnvelope()` skips messages not addressed to this agent
-- **Envelope structure:**
-  ```typescript
-  {
-    payload: T,           // Your message data
-    replyTo?: string,     // Deferred URL for response
-    sender: string,       // From agent
-    messageId: number,    // Message ID
-    threadId?: string,    // Conversation grouping
-    commit: () => Effect  // Checkpoint this message
-  }
-  ```
-- **Storage:** Messages stored as `message_sent` events in event stream
+- **Messages:** stored as `message_sent` events, then materialized into `messages` + `message_recipients`
+- **Read/ack state:** tracked per recipient in `message_recipients.read_at` and `acked_at` (no JSON arrays on `messages`)
+- **Inbox cap:** `getSwarmInbox` enforces a hard cap of 5 messages to protect agent context
+- **Idempotency:** `sendSwarmMessage` accepts an optional `operationId`
 
 ### Database Schema
 
-#### `messages` - Materialized Message View
+#### `messages`
 
 ```sql
-CREATE TABLE messages (
-  id SERIAL PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_key TEXT NOT NULL,
   from_agent TEXT NOT NULL,
   subject TEXT NOT NULL,
   body TEXT NOT NULL,
   thread_id TEXT,
   importance TEXT DEFAULT 'normal',
-  created_at BIGINT NOT NULL,
-  read_by JSONB DEFAULT '[]',   -- Array of agent names who read it
-  acked_by JSONB DEFAULT '[]'   -- Array of agent names who acked it
+  ack_required INTEGER DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  operation_id TEXT
 );
+
+CREATE INDEX IF NOT EXISTS idx_messages_project ON messages(project_key);
+CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id);
+CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at DESC);
 ```
 
-#### `message_recipients` - Message Routing
+#### `message_recipients`
 
 ```sql
-CREATE TABLE message_recipients (
-  id SERIAL PRIMARY KEY,
-  message_id INTEGER NOT NULL REFERENCES messages(id),
+CREATE TABLE IF NOT EXISTS message_recipients (
+  message_id INTEGER NOT NULL,
   agent_name TEXT NOT NULL,
-  UNIQUE(message_id, agent_name)
+  read_at INTEGER,
+  acked_at INTEGER,
+  PRIMARY KEY(message_id, agent_name),
+  FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE
 );
-CREATE INDEX idx_message_recipients_agent ON message_recipients(agent_name);
+
+CREATE INDEX IF NOT EXISTS idx_recipients_agent ON message_recipients(agent_name);
 ```
 
-#### `reservations` - Active File Locks
+#### `agents`
 
 ```sql
-CREATE TABLE reservations (
-  id SERIAL PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS agents (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_key TEXT NOT NULL,
-  agent_name TEXT NOT NULL,
-  path_pattern TEXT NOT NULL,   -- File path or glob pattern
-  exclusive BOOLEAN NOT NULL,
-  reason TEXT,
-  expires_at BIGINT NOT NULL
+  name TEXT NOT NULL,
+  program TEXT DEFAULT 'opencode',
+  model TEXT DEFAULT 'unknown',
+  task_description TEXT,
+  registered_at INTEGER NOT NULL,
+  last_active_at INTEGER NOT NULL,
+  UNIQUE(project_key, name)
 );
-CREATE INDEX idx_reservations_agent ON reservations(agent_name);
-CREATE INDEX idx_reservations_path ON reservations(path_pattern);
 ```
 
 ### Use Cases
 
 - Agent inbox - receive tasks, status updates, blockers
-- Broadcast - send message to multiple agents
-- Request/response - combine with DurableDeferred (see ask pattern)
-
-### Message Flow Between Agents
-
-```
-┌───────────┐                    ┌──────────────┐                    ┌───────────┐
-│  Agent A  │                    │ Event Stream │                    │  Agent B  │
-└─────┬─────┘                    └──────┬───────┘                    └─────┬─────┘
-      │                                 │                                  │
-      │ 1. Send message                 │                                  │
-      ├────────────────────────────────>│                                  │
-      │    { to: "agent-b",             │ 2. Append message_sent event     │
-      │      payload: {...} }           │    (id=42, seq=100)              │
-      │                                 │                                  │
-      │                                 │ 3. Update message view           │
-      │                                 │    INSERT INTO messages (...)    │
-      │                                 │                                  │
-      │                                 │                                  │
-      │                                 │         4. Agent B consumes      │
-      │                                 │<─────────────────────────────────┤
-      │                                 │    DurableCursor.consume()       │
-      │                                 │    afterSequence=99              │
-      │                                 │                                  │
-      │                                 │ 5. Return events                 │
-      │                                 ├─────────────────────────────────>│
-      │                                 │    [{ seq=100, type=msg_sent }]  │
-      │                                 │                                  │
-      │                                 │    6. Process message            │
-      │                                 │<─────────────────────────────────┤
-      │                                 │       msg.commit()               │
-      │                                 │                                  │
-      │                                 │ 7. Checkpoint position=100       │
-      │                                 │<─────────────────────────────────┤
-      │                                 │                                  │
-```
+- Broadcast - send a message to multiple agents
+- Request/response - combine with `DurableDeferred`
 
 ---
 
-## The Ask Pattern - Request/Response over Streams
+## Semantic Memory
 
-**Purpose:** Synchronous-style RPC between agents using async streams.
-
-### How It Works
-
-```
-┌─────────┐                                                  ┌─────────┐
-│ Agent A │                                                  │ Agent B │
-└────┬────┘                                                  └────┬────┘
-     │                                                            │
-     │ 1. Create deferred                                        │
-     │    url = "deferred:abc123"                                │
-     │                                                            │
-     │ 2. Send message with replyTo=url                          │
-     ├──────────────────────────────────────────────────────────>│
-     │                                                            │
-     │ 3. Block on deferred.value                                │ 4. Process request
-     │    (waits...)                                             │
-     │                                                            │
-     │                                   5. Resolve deferred(url) │
-     │<───────────────────────────────────────────────────────────┤
-     │                                                            │
-     │ 6. Unblocked, return response                             │
-     │                                                            │
-```
-
-### Code Example
-
-```typescript
-// Agent A (caller)
-const response =
-  yield *
-  ask<Request, Response>({
-    mailbox: myMailbox,
-    to: "worker-2",
-    payload: { query: "getUserData", userId: 123 },
-    ttlSeconds: 30,
-  });
-
-// Agent B (responder)
-for await (const envelope of mailbox.receive()) {
-  const result = processRequest(envelope.payload);
-  if (envelope.replyTo) {
-    yield * DurableDeferred.resolve(envelope.replyTo, result);
-  }
-  yield * envelope.commit();
-}
-```
-
-### Why This Matters
-
-- **Synchronous feel, async reality** - code looks like RPC, but it's event-driven
-- **Resilient** - if responder crashes, caller gets timeout (not hung forever)
-- **Auditable** - all request/response pairs in event log
-- **Type-safe** - full TypeScript inference for request/response types
-
-### Example: Request/Response with Ask Pattern
-
-```typescript
-import { ask, respond } from "swarm-mail/streams/effect/ask";
-import { DurableAskLive } from "swarm-mail/streams/effect/layers";
-
-// Agent A (requester)
-const agentA = Effect.gen(function* () {
-  const mailboxService = yield* DurableMailbox;
-  const mailbox = yield* mailboxService.create({
-    agent: "agent-a",
-    projectKey: "proj",
-  });
-
-  console.log("Requesting user data...");
-
-  const response = yield* ask<Request, Response>({
-    mailbox,
-    to: "agent-b",
-    payload: { userId: 123 },
-    ttlSeconds: 30,
-  });
-
-  console.log("Got response:", response);
-});
-
-// Agent B (responder)
-const agentB = Effect.gen(function* () {
-  const mailboxService = yield* DurableMailbox;
-  const mailbox = yield* mailboxService.create({
-    agent: "agent-b",
-    projectKey: "proj",
-  });
-
-  console.log("Listening for requests...");
-
-  for await (const envelope of mailbox.receive<Request>()) {
-    console.log("Processing request:", envelope.payload);
-
-    const result = { name: "John", id: envelope.payload.userId };
-
-    yield* respond(envelope, result);
-    yield* envelope.commit();
-  }
-});
-
-// Run both agents in parallel
-const program = Effect.all([agentA, agentB], { concurrency: "unbounded" });
-Effect.runPromise(program.pipe(Effect.provide(DurableAskLive)));
-```
-
-### Ask Pattern Sequence Diagram
-
-```mermaid
-sequenceDiagram
-    participant A as Agent A
-    participant D as DurableDeferred
-    participant M as Mailbox
-    participant B as Agent B
-
-    A->>D: create({ ttl: 60s })
-    D-->>A: url: "deferred:abc123"
-    A->>M: send(to: B, { payload, replyTo: url })
-    M->>B: Envelope delivered
-    B->>B: Process request
-    B->>D: resolve(url, response)
-    D-->>A: Response (unblocks)
-```
+Memory records live in the same libSQL database. The `memories` table stores an inline `embedding F32_BLOB(1024)` column, with an FTS5 virtual table and a libSQL vector index for similarity search. See [Semantic Memory](/docs/packages/swarm-mail/memory) for the full schema and the `hivemind_*` tool reference.
 
 ---
 
 ## Summary
 
-Swarm Mail provides four foundational primitives:
+Swarm Mail provides these foundational primitives:
 
-1. **DurableCursor** - Resumable event stream consumption with checkpointing
-2. **DurableDeferred** - Distributed promises for request/response
-3. **DurableLock** - CAS-based mutual exclusion for file reservations
-4. **DurableMailbox** - Actor-style messaging with positioned consumption
-
-These compose into higher-level patterns like the **ask pattern** for RPC-style communication between agents.
+1. **Event store** - append-only `events` log with typed payloads
+2. **Durable Streams** - offset-based event streaming via adapter + SSE server
+3. **DurableDeferred** - distributed promises for request/response
+4. **Reservations & locks** - conflict detection and CAS-style mutual exclusion
+5. **Messaging projections** - materialized messages and recipient read/ack state
+6. **Semantic memory** - libSQL vector embeddings + FTS5 search
 
 All primitives are:
 
 - ✅ **Event-sourced** - full audit trail
-- ✅ **Resumable** - checkpoint positions survive crashes
-- ✅ **Type-safe** - full TypeScript + Effect-TS inference
-- ✅ **Local-first** - embedded PGLite, no network dependencies
+- ✅ **Resumable** - offsets and checkpoint positions survive crashes
+- ✅ **Type-safe** - TypeScript types and Zod validation
+- ✅ **Local-first** - embedded libSQL, no network dependencies
 
-See the [main documentation](/docs/packages/swarm-mail) for architecture overview and integration guides.
+See the [main documentation](/docs/packages/swarm-mail) for an overview and the [architecture deep dive](/docs/packages/swarm-mail/architecture) for storage and migration internals.
