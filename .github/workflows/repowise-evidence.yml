@@ -22,7 +22,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Build packages
-        run: bun turbo build --filter=@benjamin/swarmx...
+        run: bun turbo build --filter=opencode-swarm-plugin --filter=@benjamin/swarmx
 
       - name: Run swarmx unit tests
         run: |
