@@ -263,6 +263,7 @@ const LOCAL_TOOL_NAMES = [
   "swarm_start_mission",
   "swarm_status",
   "swarm_waive_dependency",
+  "swarm_worker_result",
 ] as const;
 
 const CLI_NAME_SET = new Set<string>(CLI_TOOL_NAMES);

@@ -104,17 +104,33 @@ export const swarm_review = tool({
         downstreamTasks.length > 0 ? downstreamTasks : undefined,
     });
 
-    // Emit ReviewStartedEvent for lifecycle tracking
+    // Emit ReviewStartedEvent at most once per (epic_id, bead_id, attempt).
+    // Internal review re-checks reuse the same scope/attempt and must not
+    // duplicate the event; a real retry gets a new attempt and emits again.
     try {
-      const { createEvent, appendEvent } = await import("swarm-mail");
-      const attempt = getReviewStatus(args.task_id).attempt_count || 1;
-      const reviewStartedEvent = createEvent("review_started", {
-        project_key: args.project_key,
-        epic_id: args.epic_id,
-        bead_id: args.task_id,
-        attempt,
-      });
-      await appendEvent(reviewStartedEvent, args.project_key);
+      const { createEvent, appendEvent, getSwarmMailDatabaseAdapter } = await import("swarm-mail");
+      const attempt = getReviewStatus(args.task_id).attempt_count + 1;
+      const db = await getSwarmMailDatabaseAdapter();
+      const existing = await db.query<{ id: number }>(
+        `SELECT id FROM events
+         WHERE type = 'review_started'
+           AND project_key = $1
+           AND json_extract(data, '$.epic_id') = $2
+           AND json_extract(data, '$.bead_id') = $3
+           AND json_extract(data, '$.attempt') = $4
+         LIMIT 1`,
+        [args.project_key, args.epic_id, args.task_id, attempt]
+      );
+      if (existing.rows.length === 0) {
+        const reviewStartedEvent = createEvent("review_started", {
+          project_key: args.project_key,
+          epic_id: args.epic_id,
+          bead_id: args.task_id,
+          attempt,
+          operation_id: `review_started:${args.epic_id}:${args.task_id}:${attempt}`,
+        });
+        await appendEvent(reviewStartedEvent, args.project_key);
+      }
     } catch (error) {
       // Non-fatal - log and continue
       console.warn("[swarm_review] Failed to emit ReviewStartedEvent:", error);

@@ -768,8 +768,8 @@ describe("anti-pattern auto-deprecation integration", () => {
 
 describe("eval_records duration tracking", () => {
   test("duration should be calculated correctly from start_time", () => {
-    // This is a unit test for the duration calculation logic
-    // After fix: start_time is REQUIRED, so we always calculate duration
+    // This is a unit test for the duration calculation logic.
+    // start_time is optional; when absent, duration derives from the cell assignment time.
     
     const startTime = Date.now() - 5000; // 5 seconds ago
     const completionDurationMs = Date.now() - startTime;
@@ -779,22 +779,13 @@ describe("eval_records duration tracking", () => {
     expect(completionDurationMs).toBeLessThan(5500);
   });
   
-  test("swarm_complete requires start_time parameter", () => {
-    // After fix: start_time is no longer optional
+  test("swarm_complete accepts a missing start_time parameter", () => {
     const { args } = swarm_complete;
     
-    // Verify start_time is in the schema
+    // Verify start_time is in the schema and optional
     expect(args).toHaveProperty("start_time");
-    
-    // Try to parse undefined - should fail since it's required now
-    try {
-      args.start_time.parse(undefined);
-      // If we get here, start_time is optional (which would be wrong)
-      expect(true).toBe(false); // Force fail
-    } catch (error) {
-      // Good - start_time is required
-      expect(error).toBeDefined();
-    }
+    expect(args.start_time.parse(undefined)).toBeUndefined();
+    expect(args.start_time.parse(123)).toBe(123);
   });
   
   test("swarm_record_outcome schema requires duration_ms", () => {

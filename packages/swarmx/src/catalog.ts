@@ -40,13 +40,8 @@ export { ALL_SPECS, LOCAL_SPECS, PROXIED_SPECS, SWARMX_TOOL_SPECS };
 import { runResolveAgent, runRoster, runSetAgent } from "./tools/roster";
 import { runSubtaskPrompt } from "./tools/prompt";
 import { runFinish, runSetBudget } from "./tools/budget";
-import {
-  runAmendCompletion,
-  runCancelCompletion,
-  runMissionStatus,
-  runReconcile,
-  runReset,
-} from "./tools/mission";
+import { runAmendCompletion, runCancelCompletion, runMissionStatus, runReconcile, runReset } from "./tools/mission";
+import { runWorkerResult } from "./tools/worker-result";
 import { runAgentAudit, runPreflight, runProbe, runRepoInventory } from "./tools/inspect";
 
 
@@ -158,6 +153,8 @@ async function executeLocal(
     }
     case "swarm_probe":
       return runProbe(runtime, args);
+    case "swarm_worker_result":
+      return runWorkerResult(runtime, context, args);
     case "swarm_agent_audit":
       return runAgentAudit(runtime, context);
     default:

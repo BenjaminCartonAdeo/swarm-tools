@@ -1,5 +1,4 @@
 import {
-  agentMissingWorkerTools,
   listRoster,
   resolveAgent,
   SWARM_WORKER_AGENT_ID,
@@ -184,14 +183,8 @@ export async function runSetAgent(
       `agent "${entry.id}" is ${entry.hidden ? "hidden" : "primary"} and cannot receive subtasks`,
     );
   }
-  const missingTools = agentMissingWorkerTools(entry);
-  if (missingTools.length > 0) {
-    throw new LocalToolError(
-      "swarm_set_agent",
-      "agent_not_dispatchable",
-      `agent "${entry.id}" cannot call required swarm worker tools: ${missingTools.join(", ")}`,
-    );
-  }
+  // Broker mode accepts agents that lack swarm tools: the coordinator records
+  // their returned result through swarm_worker_result and reviews the diff.
   await assignWorkUnitCell("swarm_set_agent", runtime, context, beadID, entry.id);
   return {
     output: { bead_id: beadID, agent: entry.id, rationale, persisted: true },

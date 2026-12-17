@@ -82,7 +82,7 @@ export const SWARM_COORDINATION_TOOLS: SwarmToolDefinition[] = [
         agent_name: { type: "string", description: "Agent name (required)" },
         bead_id: { type: "string", description: "Bead/cell ID (required)" },
         summary: { type: "string", description: "Work summary (required)" },
-        start_time: { type: "number", description: "Start timestamp (optional; defaults to submission time)" },
+        start_time: { type: "number", description: "Start timestamp (optional; defaults to the work-unit assignment time, unit.created_at)" },
         files_touched: { type: "string", description: "Files touched (JSON array)" },
         skip_verification: { type: "boolean", description: "Skip verification gate" },
         operation_id: { type: "string", description: "Idempotent completion identity persisted on the closed cell" },

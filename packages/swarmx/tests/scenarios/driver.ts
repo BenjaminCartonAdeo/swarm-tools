@@ -27,7 +27,11 @@ export interface Scenario {
   dispatch(args: { agent: string; description: string; prompt: string }): Promise<unknown>;
   workerSubmit(
     cellKey: string,
-    evidence: { files_touched: string[]; summary: string },
+    evidence: {
+      files_touched: string[];
+      summary: string;
+      verification?: Array<{ name: string; command: string; exit_code: number; output: string }>;
+    },
   ): Promise<unknown>;
   toolCallsBeforeFirstDispatch(): number;
   cliCalls(): { tool: string; args: unknown }[];
@@ -230,6 +234,7 @@ export async function createScenario(options: ScenarioOptions = {}): Promise<Sce
           project_key: PROJECT_PATH,
           files_touched: evidence.files_touched,
           summary: evidence.summary,
+          ...(evidence.verification === undefined ? {} : { verification: evidence.verification }),
         },
         { sessionID: workerSession, agent, id: `submit-${cellId}` },
       );

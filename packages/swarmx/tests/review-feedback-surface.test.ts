@@ -142,6 +142,7 @@ async function seedMission(rig: Rig, epicID: string): Promise<string> {
     project: PROJECT,
     sessionId: SESSION,
     missionId: "m1",
+    allowNonCanonicalId: true,
     epicId: epicID,
     mode: "dev",
     budgetPolicy: { total: 10, perCellIterations: 2, workerShare: null, version: 1 },

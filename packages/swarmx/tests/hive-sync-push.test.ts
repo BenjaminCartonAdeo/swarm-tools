@@ -33,6 +33,7 @@ async function createRig(options: { readonly openMission: boolean }) {
       project: PROJECT,
       sessionId: SESSION,
       missionId: "work-push",
+      allowNonCanonicalId: true,
       mode: "dev",
       budgetPolicy: { total: 2, perCellIterations: 2, workerShare: null, version: 1 },
     });

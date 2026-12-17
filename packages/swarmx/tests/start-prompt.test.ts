@@ -9,7 +9,7 @@ import {
   renderCellPrompt,
 } from "../src/start/prompt.js";
 import type { CellSpec } from "../src/start/types.js";
-import { countOccurrences } from "../src/roster.js";
+import { BROKER_COMPLETION_CONTRACT, countOccurrences } from "../src/roster.js";
 
 const SPIKE_PATH = join(import.meta.dir, "..", "docs", "spikes", "hook-order.md");
 
@@ -191,6 +191,21 @@ describe("renderCellPrompt", () => {
     const prompt = renderCellPrompt({ ...PROMPT_INPUT, spec: { ...SPEC, acceptance: undefined } });
     expect(prompt).not.toContain("[acceptance]");
     expect(prompt).toContain("RETRY 2/2");
+  });
+
+  test("broker mode renders the broker completion contract instead of the worker protocol", () => {
+    const prompt = renderCellPrompt({ ...PROMPT_INPUT, protocolMode: "broker" });
+    expect(countOccurrences(prompt, BROKER_COMPLETION_CONTRACT)).toBe(1);
+    expect(countOccurrences(prompt, cellMarker("cell-1", "epic-1"))).toBe(1);
+    expect(prompt).toContain("swarm_worker_result");
+    expect(prompt).not.toContain("Complete the cell with swarm_complete.");
+    expect(prompt).toContain("RETRY 2/2");
+  });
+
+  test("native mode remains the default and keeps the worker protocol", () => {
+    const prompt = renderCellPrompt(PROMPT_INPUT);
+    expect(prompt).toContain("Complete the cell with swarm_complete.");
+    expect(prompt).not.toContain(BROKER_COMPLETION_CONTRACT);
   });
 });
 

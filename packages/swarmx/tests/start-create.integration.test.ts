@@ -19,7 +19,12 @@ import { confirmDraft } from "../src/start/mission-confirm";
 import type { MissionToolDeps } from "../src/start/mission-create";
 import { LocalToolError, type SwarmxRuntime } from "../src/types";
 import { saveDraft } from "../src/workunit/drafts";
-import { getMissionByPk } from "../src/workunit/mission";
+import {
+  createMission,
+  getMissionByPk,
+  isCanonicalMissionId,
+  MissionIdValidationError,
+} from "../src/workunit/mission";
 import { setupWorkUnitRuntime } from "../src/workunit/ports";
 import { listCellSpecs } from "../src/workunit/specs";
 
@@ -156,6 +161,8 @@ describe("createMissionFromDraft", () => {
 
     const mission = await getMissionByPk(db, missionPkOf(created.missionId));
     expect(mission).not.toBeNull();
+    expect(created.missionId).toMatch(/^swarmx-[0-9a-f]{64}$/);
+    expect(isCanonicalMissionId(created.missionId)).toBe(true);
     expect(mission!.epic_id).toBe(created.epicId);
     expect(mission!.mode).toBe("dev");
     const budget = JSON.parse(String((mission as unknown as { budget_policy_json: string }).budget_policy_json));
@@ -176,6 +183,30 @@ describe("createMissionFromDraft", () => {
       [mission!.id],
     );
     expect(assignments.rows).toHaveLength(3);
+  });
+
+  test("mission creation rejects a raw non-canonical id while the start path is canonical", async () => {
+    const { db, runtime } = await seedRuntime();
+    const rawUuid = "123e4567-e89b-42d3-a456-426614174000";
+    await expect(
+      createMission(db, {
+        project: PROJECT,
+        sessionId: SESSION,
+        missionId: rawUuid,
+        mode: "dev",
+        budgetPolicy: { total: 6, perCellIterations: 2, workerShare: null, version: 1 },
+      }),
+    ).rejects.toBeInstanceOf(MissionIdValidationError);
+
+    const created = await createMissionFromDraft(runtime, {
+      project: PROJECT,
+      sessionId: SESSION,
+      projectPath: PROJECT_PATH,
+      draft: draft(),
+      agents: AGENTS,
+    });
+    expect(isCanonicalMissionId(created.missionId)).toBe(true);
+    expect(created.missionId.startsWith("swarmx-")).toBe(true);
   });
 
   test("a second call returns the same ids and leaves N+1 cells", async () => {

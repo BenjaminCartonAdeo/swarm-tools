@@ -82,6 +82,21 @@ describe("swarm_complete integration", () => {
 		expect(result).toBeDefined();
 		expect(result).toContain("Task completed");
 	});
+
+	test("swarm_complete accepts a missing start_time", async () => {
+		const result = await swarm_complete.execute({
+			project_key: testProjectPath,
+			agent_name: "TestWorker",
+			bead_id: "missing-start-time-bead",
+			summary: "Task completed",
+			files_touched: ["test.ts"],
+			skip_verification: true,
+		});
+
+		expect(result).toBeDefined();
+		expect(result).toContain("Task completed");
+		expect(result).not.toContain("Missing required parameters");
+	});
 });
 
 describe("swarm_recover integration", () => {

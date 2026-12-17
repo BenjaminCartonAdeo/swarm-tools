@@ -198,6 +198,31 @@ export function createMissionCommands(db: DatabaseAdapter, opts: MissionCommands
         evidenceHash: sha256(evidenceJson), diffHash: sha256(input.diff ?? ""),
       });
     },
+    async brokerSubmit(actor, input) {
+      // Coordinator owns the mission through ownedUnit; the broker worker never
+      // ran swarm_complete, so the coordinator submits the captured result.
+      const { unit } = await ownedUnit(actor, input.unitId);
+      if (unit.worker_agent === null) {
+        throw new FenceConflictError(unit.id, "BOUND", unit.fence);
+      }
+      const evidenceJson = canonicalJson(input.evidence);
+      const evidenceHash = sha256(evidenceJson);
+      const diffHash = sha256("");
+      if (unit.state !== "BOUND") {
+        // Identical replay of an already submitted broker result is idempotent.
+        if (unit.state === "SUBMITTED" && unit.evidence_hash === evidenceHash && unit.evidence_json === evidenceJson) {
+          return submitWorkUnit(db, {
+            unitId: unit.id, workerSessionId: unit.worker_session ?? actor.sessionId,
+            evidenceJson, evidenceHash, diffHash,
+          });
+        }
+        throw new FenceConflictError(unit.id, "BOUND", unit.fence);
+      }
+      return submitWorkUnit(db, {
+        unitId: unit.id, workerSessionId: unit.worker_session ?? actor.sessionId,
+        evidenceJson, evidenceHash, diffHash,
+      });
+    },
     beginReview,
     review,
     reconcile,

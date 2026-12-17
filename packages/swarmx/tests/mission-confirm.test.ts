@@ -21,6 +21,7 @@ import {
 } from "../src/start/mission-create";
 import { handleStartMission, type StartMissionInput } from "../src/start/mission-tool";
 import type { CellSpec } from "../src/start/types";
+import type { SessionEvent } from "../src/session-events";
 import type { DispatchAgentInfo, SwarmxRuntime } from "../src/types";
 import { loadDraft } from "../src/workunit/drafts";
 import { getMission } from "../src/workunit/mission";
@@ -181,6 +182,41 @@ describe("confirmDraft", () => {
     expect(mission?.state).toBe("OPEN");
     expect(mission?.epic_id).toBe(result?.mission?.epic_id ?? "");
     expect(result?.next_actions.filter((action) => action.tool === "subagent")).toHaveLength(1);
+  });
+
+  test("emits mission lifecycle decisions for draft, creation and confirmation", async () => {
+    const session = nextSession();
+    const events: SessionEvent[] = [];
+    const rt: SwarmxRuntime = { ...runtime(), sessionEvents: (event) => events.push(event) };
+    const stored = await handleStartMission(
+      rt,
+      { sessionID: session, agent: "build", messageID: "msg", id: "call" },
+      input(),
+      { preflightPorts: PORTS },
+    );
+    expect(stored.status).toBe("needs_confirmation");
+    expect(events.map((event) => event.decision_type)).toContain("mission_drafted");
+
+    const confirmed = await confirmDraft({ ...deps(session), runtime: rt }, { confirm: stored.hash });
+    expect(confirmed?.status).toBe("created");
+
+    const types = events.map((event) => event.decision_type);
+    expect(types).toContain("mission_created");
+    expect(types).toContain("mission_confirmed");
+    const created = events.find((event) => event.decision_type === "mission_created");
+    expect(created?.payload).toMatchObject({
+      project: PROJECT,
+      mission_id: `swarmx-${stored.hash}`,
+      mode: "dev",
+      cells: 1,
+    });
+    const confirmedEvent = events.find((event) => event.decision_type === "mission_confirmed");
+    expect(confirmedEvent?.payload).toMatchObject({
+      mission_id: `swarmx-${stored.hash}`,
+      hash: stored.hash,
+      cells: 1,
+      mode: "dev",
+    });
   });
 
   test("an already-created mission is returned without a second epic", async () => {

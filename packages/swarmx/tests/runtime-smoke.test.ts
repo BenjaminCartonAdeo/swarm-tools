@@ -16,7 +16,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -273,6 +273,7 @@ async function createNativeMission(options: {
     project: PROJECT,
     sessionId: sessionID,
     missionId: `work-${sessionID}`,
+    allowNonCanonicalId: true,
     mode: "dev",
     budgetPolicy: {
       total: options.total ?? 3,
@@ -1683,6 +1684,7 @@ describe("mission gate → settle sequence", () => {
 
   test("generated subtask prompts include the worker protocol from the V2 skill catalog", async () => {
     const rig = await createRig({
+      agents: GATE_AGENTS,
       skills: [
         {
           id: "swarm-worker-protocol",
@@ -1715,7 +1717,7 @@ describe("mission gate → settle sequence", () => {
   });
 
   test("generated subtask prompts fail closed when the worker protocol skill is missing", async () => {
-    const rig = await createRig({ skills: [], workerProtocol: "" });
+    const rig = await createRig({ agents: GATE_AGENTS, skills: [], workerProtocol: "" });
     const tool = rig.tools.get("swarm_subtask_prompt");
     expect(tool).toBeDefined();
 
@@ -1738,6 +1740,7 @@ describe("mission gate → settle sequence", () => {
   test("generated subtask prompts fail closed when the worker protocol content is blank", async () => {
     for (const content of ["", " \n\t "]) {
       const rig = await createRig({
+        agents: GATE_AGENTS,
         skills: [
           {
             id: "swarm-worker-protocol",
@@ -2407,7 +2410,7 @@ describe("WorkUnit completion lifecycle", () => {
     expect((await nativeUnit(n, "cell-a")).state).toBe("SUBMITTED");
   });
 
-  test("WorkUnit completion records missing_start_time violation and uses fallback", async () => {
+  test("WorkUnit completion accepts missing start_time without a violation", async () => {
     const n = await nativeRig();
     const previous = process.env.SWARM_SESSIONS_DIR;
     const sessionsDir = join(n.project.path, ".sessions");
@@ -2416,18 +2419,18 @@ describe("WorkUnit completion lifecycle", () => {
       await nativeDispatch(n, "cell-a", "call-a");
       const output = await nativeSubmit(n, "cell-a", ["src/a.ts"], { start_time: undefined });
       expect(output).toMatchObject({ status: "pending_review" });
-      expect((await nativeUnit(n, "cell-a")).state).toBe("SUBMITTED");
-      const events = readdirSync(sessionsDir)
-        .flatMap((file) => readFileSync(join(sessionsDir, file), "utf-8").split("\n"))
-        .filter((line) => line.trim().length > 0)
-        .map((line) => JSON.parse(line) as Record<string, unknown>)
-        .filter((event) => event.event_type === "VIOLATION");
-      expect(events).toEqual([
-        expect.objectContaining({
-          violation_type: "missing_start_time",
-          payload: expect.objectContaining({ tool: "swarm_complete", bead_id: "cell-a" }),
-        }),
-      ]);
+      const unit = await nativeUnit(n, "cell-a");
+      expect(unit.state).toBe("SUBMITTED");
+      const evidence = JSON.parse(unit.evidence_json ?? "{}") as { startTime?: number };
+      expect(evidence.startTime).toBe(unit.created_at);
+      const events = existsSync(sessionsDir)
+        ? readdirSync(sessionsDir)
+            .flatMap((file) => readFileSync(join(sessionsDir, file), "utf-8").split("\n"))
+            .filter((line) => line.trim().length > 0)
+            .map((line) => JSON.parse(line) as Record<string, unknown>)
+            .filter((event) => event.event_type === "VIOLATION")
+        : [];
+      expect(events).toEqual([]);
     } finally {
       if (previous === undefined) delete process.env.SWARM_SESSIONS_DIR;
       else process.env.SWARM_SESSIONS_DIR = previous;

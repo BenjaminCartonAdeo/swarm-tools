@@ -842,7 +842,7 @@ export const swarm_broadcast = tool({
  */
 export const swarm_complete = tool({
   description:
-    "Mark subtask complete with Verification Gate. REQUIRED: project_key, agent_name, bead_id (from your task assignment), summary, start_time (Date.now() from when you started). Before calling: 1) hivemind_store your learnings, 2) list files_touched for verification. Runs typecheck/tests before finalizing.",
+    "Mark subtask complete with Verification Gate. REQUIRED: project_key, agent_name, bead_id (from your task assignment), summary. Optional start_time (Date.now() from when you started) defaults to the cell assignment time (created_at). Before calling: 1) hivemind_store your learnings, 2) list files_touched for verification. Runs typecheck/tests before finalizing.",
   args: {
     project_key: tool.schema.string().describe("Project path (e.g., '/Users/name/project')"),
     agent_name: tool.schema.string().describe("Your agent name from swarmmail_init"),
@@ -868,7 +868,10 @@ export const swarm_complete = tool({
       .describe("Files that were originally planned to be modified"),
     start_time: tool.schema
       .number()
-      .describe("Task start timestamp (Unix ms) for duration calculation - REQUIRED for accurate analytics"),
+      .optional()
+      .describe(
+        "Optional task start timestamp (Unix ms) for duration calculation; defaults to the cell assignment time (created_at)",
+      ),
     error_count: tool.schema
       .number()
       .optional()
@@ -909,13 +912,12 @@ export const swarm_complete = tool({
     if (!args.project_key) missing.push("project_key");
     if (!args.agent_name) missing.push("agent_name");
     if (!args.summary) missing.push("summary");
-    if (args.start_time === undefined) missing.push("start_time");
 
     if (missing.length > 0) {
       return JSON.stringify({
         success: false,
         error: `Missing required parameters: ${missing.join(", ")}`,
-        hint: "swarm_complete marks a subtask as done. All parameters are required.",
+        hint: "swarm_complete marks a subtask as done. Required parameters must be provided.",
         example: {
           project_key: "/path/to/project",
           agent_name: "your-agent-name",
@@ -1007,6 +1009,7 @@ export const swarm_complete = tool({
       ? `${args.summary}\n\nCommit: ${commitSha.slice(0, 8)} (${commitBranch || "unknown"}) - ${commitMessage || "no message"}`
       : args.summary;
 
+    let completionStartTime = args.start_time;
     try {
       // Validate bead_id exists and is not already closed (EARLY validation)
       // NOTE: Use args.project_key directly - cells are stored with the original path
@@ -1053,6 +1056,19 @@ export const swarm_complete = tool({
           hint: "This bead was already completed. No action needed.",
         });
       }
+
+      // start_time is optional: fall back to the cell's assignment clock
+      // (created_at) so duration is measured from assignment, not submission.
+      if (completionStartTime === undefined) {
+        const assignedAt =
+          typeof cell.created_at === "string"
+            ? Date.parse(cell.created_at)
+            : Number.NaN;
+        completionStartTime = Number.isFinite(assignedAt)
+          ? assignedAt
+          : Date.now();
+      }
+      const effectiveStartTime = completionStartTime;
 
       // Verify agent is registered in swarm-mail
       // This catches agents who skipped swarmmail_init
@@ -1189,8 +1205,8 @@ Continuing with completion, but this should be fixed for future subtasks.`;
       }
 
       // Emit SubtaskOutcomeEvent for learning system
-      // start_time is now required, so we can calculate duration directly
-      const completionDurationMs = Date.now() - args.start_time;
+      // Duration derives from explicit start_time or the assignment clock.
+      const completionDurationMs = Date.now() - effectiveStartTime;
       
       // Determine epic ID: use parent_id if available, otherwise fall back to extracting from bead_id
       // (New hive cell IDs don't follow epicId.subtaskNum pattern - they're independent IDs)
@@ -1332,7 +1348,7 @@ Continuing with completion, but this should be fixed for future subtasks.`;
         reasoning: outcomeReasoning,
       } = await scoreCompletionOutcome({
         beadId: args.bead_id,
-        startTime: args.start_time,
+        startTime: effectiveStartTime,
         errorCount: args.error_count,
         retryCount: args.retry_count,
         filesTouched: args.files_touched,
@@ -1427,7 +1443,7 @@ Continuing with completion, but this should be fixed for future subtasks.`;
       // Capture subtask completion outcome for eval data
       try {
         const { captureSubtaskOutcome } = await import("./eval-capture.js");
-        const durationMs = args.start_time ? Date.now() - args.start_time : 0;
+        const durationMs = Date.now() - effectiveStartTime;
         
         // Determine epic ID: use parent_id if available, otherwise fall back to extracting from bead_id
         const evalEpicId = cell.parent_id || epicId;
@@ -1451,7 +1467,7 @@ Continuing with completion, but this should be fixed for future subtasks.`;
 
       // Capture subtask completion outcome
       try {
-        const durationMs = args.start_time ? Date.now() - args.start_time : 0;
+        const durationMs = Date.now() - effectiveStartTime;
         captureCoordinatorEvent({
           session_id: _ctx.sessionID || "unknown",
           epic_id: epicId,
@@ -1483,7 +1499,7 @@ Continuing with completion, but this should be fixed for future subtasks.`;
           filesTouched: args.files_touched,
           skipVerification: args.skip_verification,
           epicId,
-          startTime: args.start_time,
+          startTime: completionStartTime,
           sessionId: _ctx?.sessionID,
         }),
         null,

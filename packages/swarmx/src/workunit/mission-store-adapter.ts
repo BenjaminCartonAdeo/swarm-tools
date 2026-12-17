@@ -171,6 +171,7 @@ export function createWorkUnitMissionStore(
         project: state.projectID,
         sessionId: state.sessionID,
         missionId: state.missionID,
+        allowNonCanonicalId: true,
         mode: state.mode,
         budgetPolicy: policyFrom(state, DEFAULT_SHARE_AGENT),
         consolidation: state.consolidation ?? null,

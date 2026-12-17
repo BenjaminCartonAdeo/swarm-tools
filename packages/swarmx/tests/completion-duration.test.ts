@@ -77,6 +77,7 @@ async function createNativeMission(hive: FakeHive): Promise<{
     project: PROJECT,
     sessionId: SESSION,
     missionId: `work-${SESSION}`,
+    allowNonCanonicalId: true,
     mode: "dev",
     budgetPolicy: { total: 3, perCellIterations: 3, workerShare: null, version: 1 },
   });
@@ -354,11 +355,11 @@ describe("completion duration derives from the work unit", () => {
     });
   });
 
-  test("the missing_start_time violation names the fallback", async () => {
+  test("a completion without start_time records no violation", async () => {
     await withSessionsDir(async (sessionsDir) => {
-      const { native, rig, project, assignmentTime } = await completionRig();
+      const { native, rig, project } = await completionRig();
       try {
-        await rig.tools.get("swarm_complete")?.execute(
+        const result = await rig.tools.get("swarm_complete")?.execute(
           {
             project_key: project.path,
             agent_name: "swarm-worker",
@@ -366,20 +367,11 @@ describe("completion duration derives from the work unit", () => {
             summary: "Completed docs/guide.md.",
             files_touched: ["docs/guide.md"],
           },
-          toolContext(WORKER_AGENT, "call-complete-violation", WORKER_SESSION),
+          toolContext(WORKER_AGENT, "call-complete-no-violation", WORKER_SESSION),
         );
+        expect(result?.output).toMatchObject({ status: "pending_review" });
         const violations = await readViolations(sessionsDir);
-        expect(violations).toEqual([
-          expect.objectContaining({
-            violation_type: "missing_start_time",
-            payload: expect.objectContaining({
-              tool: "swarm_complete",
-              bead_id: "cell-a",
-              fallback: "unit.created_at",
-              fallback_start_time: assignmentTime,
-            }),
-          }),
-        ]);
+        expect(violations).toEqual([]);
       } finally {
         await project.cleanup();
         await native.runtime.db.close?.();

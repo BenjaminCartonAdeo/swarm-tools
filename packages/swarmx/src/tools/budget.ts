@@ -14,6 +14,7 @@ import {
   MissionPolicyValidationError,
   listUnits,
 } from "../workunit/mission";
+import { emitDecision } from "../session-events";
 import { projectMission } from "../workunit/projection";
 import type { Mission, WorkUnit } from "../workunit/schema";
 import { MissionNotDrainedError } from "../workunit/store";
@@ -312,6 +313,20 @@ async function runNativeFinish(
       }
       throw nativeConflict(tool, error);
     }
+    emitDecision(runtime.sessionEvents, {
+      sessionID: scope.sessionID,
+      epicID: scope.mission.epic_id ?? "",
+      decisionType: abandon ? "mission_cancelled" : "mission_finished",
+      payload: {
+        project: scope.projectID,
+        mission_id: mission.mission_id,
+        mission_pk: mission.id,
+        state: mission.state,
+        mode: mission.mode,
+        reason,
+        abandon,
+      },
+    });
     const cellIDs = new Set(units.flatMap((unit) => (unit.cell_id === null ? [] : [unit.cell_id])));
     const warnings = await cleanupMissionWorktrees(
       runtime,

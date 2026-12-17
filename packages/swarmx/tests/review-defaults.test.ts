@@ -89,7 +89,10 @@ async function createProject(): Promise<string> {
   return path;
 }
 
-async function createRig(evidenceFiles: readonly string[], options: { noDiff?: boolean } = {}): Promise<Rig> {
+async function createRig(
+  evidenceFiles: readonly string[],
+  options: { noDiff?: boolean; verification?: unknown } = {},
+): Promise<Rig> {
   const db = await createLibSQLAdapter({ url: ":memory:" });
   databases.push(db);
   const projectPath = await createProject();
@@ -139,6 +142,7 @@ async function createRig(evidenceFiles: readonly string[], options: { noDiff?: b
     project: PROJECT,
     sessionId: SESSION,
     missionId: "m1",
+    allowNonCanonicalId: true,
     epicId: "epic-1",
     mode: "dev",
     budgetPolicy: { total: 10, perCellIterations: 2, workerShare: null, version: 1 },
@@ -150,6 +154,7 @@ async function createRig(evidenceFiles: readonly string[], options: { noDiff?: b
     projectPath,
     epicID: "epic-1",
     workerAgentName: WORKER_AGENT,
+    ...(options.verification === undefined ? {} : { verification: options.verification }),
   };
   await db.query(
     `INSERT INTO swarmx_work_units
@@ -220,7 +225,7 @@ describe("swarm_review defaults", () => {
     expect(await unitState(rig.db)).toBe("SUBMITTED");
   });
 
-  test("a new file with no git diff is reviewed instead of refused", async () => {
+  test("a new file with no git diff is reviewed but cannot be approved without a receipt", async () => {
     const rig = await createRig(["new-file.mjs"], { noDiff: true });
     // New files have no diff to show; the checker accepts them when they exist.
     await writeFile(join(rig.projectPath, "new-file.mjs"), "export {};\n");
@@ -232,6 +237,39 @@ describe("swarm_review defaults", () => {
 
     expect(review.output).toBeDefined();
     expect(await unitState(rig.db)).toBe("IN_REVIEW");
+
+    // Empty diff cannot be approved without an explicit verification receipt,
+    // even when the declared files are doc-only or the verdict is explicit.
+    await expect(
+      rig.feedback.execute(
+        { project_key: rig.projectPath, task_id: "cell-a", status: "unverifiable", verdict: "approved", summary: "reviewed" },
+        context(),
+      ),
+    ).rejects.toThrow(/completion verification receipt is required before review approval/);
+    expect(await unitState(rig.db)).toBe("IN_REVIEW");
+  });
+
+  test("an empty diff with an explicit verification receipt is approvable", async () => {
+    const verification = {
+      passed: true,
+      summary: "Worker verification passed",
+      recordedAt: Date.now(),
+      steps: [{ name: "test", passed: true, command: "bun test", exitCode: 0, output: "ok" }],
+    };
+    const rig = await createRig(["new-file.mjs"], { noDiff: true, verification });
+    await writeFile(join(rig.projectPath, "new-file.mjs"), "export {};\n");
+
+    await rig.review.execute(
+      { project_key: rig.projectPath, epic_id: "epic-1", task_id: "cell-a" },
+      context(),
+    );
+    expect(await unitState(rig.db)).toBe("IN_REVIEW");
+
+    const feedback = await rig.feedback.execute(
+      { project_key: rig.projectPath, task_id: "cell-a", status: "approved", summary: "reviewed" },
+      context(),
+    );
+    expect(feedback.output).toMatchObject({ unit_state: "DONE", verdict: "approved" });
   });
 
   test("a mismatching explicit worker_id is refused", async () => {

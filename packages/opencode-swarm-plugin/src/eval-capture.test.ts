@@ -1008,6 +1008,32 @@ describe("captureCompactionEvent", () => {
   });
 });
 
+describe("SwarmX lifecycle decision types", () => {
+  test("accepts lifecycle decision types added for mission telemetry", () => {
+    const types = [
+      "mission_drafted",
+      "mission_confirmed",
+      "mission_created",
+      "mission_finished",
+      "mission_cancelled",
+      "mission_stale_open",
+      "worker_result_captured",
+      "dispatch_refused",
+    ] as const;
+    for (const decision_type of types) {
+      const event: CoordinatorEvent = {
+        session_id: "ses-swarmx",
+        epic_id: "epic-swarmx",
+        timestamp: new Date().toISOString(),
+        event_type: "DECISION",
+        decision_type,
+        payload: { mission_id: `swarmx-${"a".repeat(64)}` },
+      };
+      expect(() => CoordinatorEventSchema.parse(event)).not.toThrow();
+    }
+  });
+});
+
 describe("hive_create_epic integration - decomposition_complete event", () => {
   let sessionDir: string;
   let sessionId: string;

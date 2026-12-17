@@ -2,7 +2,7 @@
  * Mission document persistence: validation, creation, budget rules and the
  * project/mission key listing over plugin storage.
  */
-import { randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type {
   ConsolidationState,
   ConsolidationStatus,
@@ -164,7 +164,7 @@ export function createMissionState(input: {
 }): MissionState {
   const ts = input.now ?? new Date().toISOString();
   return {
-    missionID: randomUUID(),
+    missionID: `swarmx-${randomBytes(32).toString("hex")}`,
     projectID: input.projectID,
     sessionID: input.sessionID,
     active: true,

@@ -20,7 +20,11 @@ test("a valid submission stays in review, is approved, and needs no cancellation
   const cell = created.cells[0]!;
 
   await scenario.dispatch({ agent: cell.agent, description: "Research API", prompt: await cellPrompt(scenario, cell.cell_id) });
-  await scenario.workerSubmit("research-api", { files_touched: [], summary: "Mapped." });
+  await scenario.workerSubmit("research-api", {
+    files_touched: [],
+    summary: "Mapped.",
+    verification: [{ name: "research", command: "research review", exit_code: 0, output: "API mapped" }],
+  });
 
   const status = scenarioOutput<{ missions: Array<{ cells: Array<{ cell_id: string; derived_status: string; unit_state?: string }> }> }>(
     await scenario.call("swarm_mission_status", {}),

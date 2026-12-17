@@ -5,6 +5,7 @@
  * lookup, an unknown hash is `stale_draft`, a hash mismatch is `stale_draft`
  * even when an agent is unresolved, and only a current hash reaches creation.
  */
+import { emitDecision } from "../session-events.js";
 import { loadDraft } from "../workunit/drafts.js";
 import { getMission } from "../workunit/mission.js";
 import { missionDraftHash, type MissionDraft } from "./create.js";
@@ -63,7 +64,21 @@ export async function confirmDraft(deps: MissionToolDeps, input: StartMissionInp
   const mission = await getMission(deps.db, deps.project, deps.sessionId);
   if (row === null) {
     if (mission !== null && mission.mission_id === `swarmx-${confirm}`) {
-      return createdFromExisting(deps.db, mission, confirm, deps.referenceMode);
+      const output = await createdFromExisting(deps.db, mission, confirm, deps.referenceMode);
+      emitDecision(deps.runtime.sessionEvents, {
+        sessionID: deps.sessionId,
+        epicID: mission.epic_id ?? "",
+        decisionType: "mission_confirmed",
+        payload: {
+          project: deps.project,
+          mission_id: mission.mission_id,
+          mission_pk: mission.id,
+          epic_id: mission.epic_id ?? "",
+          hash: confirm,
+          existing: true,
+        },
+      });
+      return output;
     }
     return {
       ...emptyOutput("stale_draft", "the draft this hash belongs to no longer exists; start again without confirm"),
@@ -134,7 +149,7 @@ export async function confirmDraft(deps: MissionToolDeps, input: StartMissionInp
     sessionId: deps.sessionId,
     incomingMissionId,
   });
-  return createFromDraft(
+  const created = await createFromDraft(
     deps.runtime,
     deps.projectPath,
     deps.project,
@@ -145,4 +160,20 @@ export async function confirmDraft(deps: MissionToolDeps, input: StartMissionInp
     deps.referenceMode,
     [],
   );
+  if (created.status === "created" && created.mission !== undefined) {
+    emitDecision(deps.runtime.sessionEvents, {
+      sessionID: deps.sessionId,
+      epicID: created.mission.epic_id,
+      decisionType: "mission_confirmed",
+      payload: {
+        project: deps.project,
+        mission_id: created.mission.mission_id,
+        epic_id: created.mission.epic_id,
+        hash: row.hash,
+        cells: draft.cells.length,
+        mode: draft.mode,
+      },
+    });
+  }
+  return created;
 }

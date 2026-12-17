@@ -15,7 +15,7 @@ import type { BudgetPlan } from "./rules.js";
 import type { CellKind, CellSpec, Violation } from "./types.js";
 import { renderCellTable } from "./mission-cells.js";
 import type { ProjectPath } from "../project-path.js";
-import { agentMissingWorkerTools, resolveAgent, type RosterAgent } from "../roster.js";
+import { resolveAgent, type RosterAgent } from "../roster.js";
 import type { DispatchAgentInfo, SwarmxRuntime } from "../types.js";
 import { deleteDraft } from "../workunit/drafts.js";
 import { MissionConflictError } from "../workunit/mission.js";
@@ -214,33 +214,16 @@ export async function loadRoster(runtime: SwarmxRuntime): Promise<readonly Roste
 }
 
 /**
- * Returns one blocking violation per cell whose resolved agent cannot call the
- * swarm worker tools. The agent lookup tolerates canonical ids and names so a
- * decision written with either form is still checked.
+ * Broker mode allows every resolvable roster agent to execute a cell without
+ * swarm worker tools: the coordinator captures the worker's result through
+ * `swarm_worker_result` and reviews the scoped diff. No tool-permission
+ * refusal applies; agent resolution validation stays in {@link resolveAgents}.
  */
 export function workerPermissionViolations(
-  agents: Readonly<Record<string, string>>,
-  roster: readonly RosterAgent[],
+  _agents: Readonly<Record<string, string>>,
+  _roster: readonly RosterAgent[],
 ): Violation[] {
-  const violations: Violation[] = [];
-  for (const [cellKey, agentID] of Object.entries(agents)) {
-    const entry = roster.find(
-      (candidate) =>
-        candidate.id === agentID ||
-        candidate.name === agentID ||
-        candidate.id.endsWith(`/${agentID}`) ||
-        candidate.name === agentID.split("/").pop(),
-    );
-    if (entry === undefined) continue;
-    const missing = agentMissingWorkerTools(entry);
-    if (missing.length === 0) continue;
-    violations.push({
-      code: "agent_swarm_tools_denied",
-      cells: [cellKey],
-      message: `agent "${entry.id}" cannot call the required swarm worker tools (${missing.join(", ")}); allow them in the agent permissions or choose another agent`,
-    });
-  }
-  return violations;
+  return [];
 }
 
 export function resolveAgents(

@@ -60,6 +60,8 @@ export interface MissionCommands {
   settleDispatch(actor: MissionActor, input: { unitId: string; unitFence: number; outcome: DispatchOutcome }): Promise<WorkUnit>;
   bindWorker(actor: MissionActor, input: { unitId: string; unitFence: number; workerSessionId: string; workerAgent: string }): Promise<WorkUnit>;
   submit(actor: MissionActor, input: { unitId: string; evidence: unknown; diff?: string }): Promise<WorkUnit>;
+  /** Coordinator-only: records a broker worker's returned result as completion evidence. */
+  brokerSubmit(actor: MissionActor, input: { unitId: string; evidence: unknown }): Promise<WorkUnit>;
   beginReview(actor: MissionActor, input: { unitId: string; reviewDiffHash?: string }): Promise<WorkUnit>;
   review(actor: MissionActor, input: ReviewInput): Promise<ReviewResult>;
   reconcile(actor: MissionActor, input: { missionPk: string; cellId?: string; maxAttempts?: number }): Promise<ReconcileUnitReport[]>;

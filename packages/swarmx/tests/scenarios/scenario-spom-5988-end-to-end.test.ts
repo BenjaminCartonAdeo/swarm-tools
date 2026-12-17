@@ -54,7 +54,11 @@ test("SPOM-5988 end to end: research approved, dependency unlocks, mission finis
   });
 
   const submitted = scenarioOutput<{ success?: boolean; status?: string }>(
-    await scenario.workerSubmit("research-api", { files_touched: [], summary: "Mapped the API." }),
+    await scenario.workerSubmit("research-api", {
+      files_touched: [],
+      summary: "Mapped the API.",
+      verification: [{ name: "research", command: "research review", exit_code: 0, output: "API mapped" }],
+    }),
   );
   expect(submitted.status).toBe("pending_review");
 

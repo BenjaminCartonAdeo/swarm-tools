@@ -63,6 +63,91 @@ export function agentMissingWorkerTools(
   return tools.filter((tool) => lastPermissionEffect(permissions, tool) === "deny");
 }
 
+/** How a dispatched cell's result is returned to the coordinator. */
+export type AgentProtocolMode = "native" | "broker";
+
+/**
+ * Deterministic broker completion contract for agents that lack swarm tools.
+ *
+ * The worker needs no swarm tooling: it works inside its assigned files and
+ * reports everything in its final response. The coordinator captures that
+ * response through `swarm_worker_result` and reviews the git diff.
+ */
+export const BROKER_COMPLETION_CONTRACT = [
+  "Broker completion contract (no swarm tools required):",
+  "- Work only inside the assigned cell files. You do not need swarm_complete, swarm_progress, swarmmail, or the swarm-worker-protocol skill.",
+  "- Finish with a concise final summary containing: summary, files modified, tests/commands run and their results, and blockers (if any).",
+  "- The coordinator records your returned result via swarm_worker_result and reviews the git diff.",
+].join("\n");
+
+/**
+ * Chooses the worker protocol mode from the agent's permissions.
+ *
+ * An agent denied any required swarm worker tool runs in broker mode; an agent
+ * that keeps the required tools runs in native mode.
+ */
+export function agentProtocolMode(agent: Pick<RosterAgent, "permissions">): AgentProtocolMode {
+  return agentMissingWorkerTools(agent).length > 0 ? "broker" : "native";
+}
+
+/** Finds a roster agent by canonical id, name or final path segment. */
+export function findRosterAgentByIdentity(
+  roster: readonly RosterAgent[],
+  agentID: string,
+): RosterAgent | undefined {
+  const target = agentID.trim().toLowerCase();
+  if (target.length === 0) return undefined;
+  const targetSegment = target.split("/").pop() ?? target;
+  return roster.find((agent) => {
+    const id = agent.id.toLowerCase();
+    const name = agent.name.toLowerCase();
+    return (
+      id === target ||
+      name === target ||
+      (id.split("/").pop() ?? id) === targetSegment ||
+      (name.split("/").pop() ?? name) === targetSegment
+    );
+  });
+}
+
+/**
+ * Resolves an agent's protocol mode from a roster. An agent absent from the
+ * roster is treated as broker: the coordinator can still capture its result.
+ */
+export function protocolModeForAgent(
+  roster: readonly RosterAgent[],
+  agentID: string,
+): AgentProtocolMode {
+  const entry = findRosterAgentByIdentity(roster, agentID);
+  return entry === undefined ? "broker" : agentProtocolMode(entry);
+}
+
+/** Minimal runtime shape needed to read protocol-mode rosters. */
+export interface ProtocolRosterRuntime {
+  listAgents?: () => Promise<
+    readonly RosterAgent[] | { readonly data: readonly RosterAgent[] }
+  >;
+}
+
+/**
+ * Reads the roster for protocol-mode resolution. Returns `undefined` when no
+ * reader is wired or the read fails, so callers keep the native default.
+ */
+export async function loadProtocolRoster(
+  runtime: ProtocolRosterRuntime,
+): Promise<readonly RosterAgent[] | undefined> {
+  const reader = runtime.listAgents;
+  if (reader === undefined) return undefined;
+  try {
+    const listed = await reader();
+    return Array.isArray(listed)
+      ? (listed as readonly RosterAgent[])
+      : (listed as { readonly data: readonly RosterAgent[] }).data;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Minimal cell shape accepted by the resolver. */
 export interface ResolveCell {
   readonly title: string;

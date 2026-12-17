@@ -65,6 +65,7 @@ async function createRig(options: {
     project: PROJECT,
     sessionId: SESSION,
     missionId: "m",
+    allowNonCanonicalId: true,
     mode: "dev",
     budgetPolicy: { total: 10, perCellIterations: 3, workerShare: null, version: 1 },
   });
@@ -266,6 +267,7 @@ describe("prompt integrity gate", () => {
       project: PROJECT,
       sessionId: "ses-superseded",
       missionId: "m-superseded",
+      allowNonCanonicalId: true,
       mode: "dev",
       budgetPolicy: { total: 10, perCellIterations: 3, workerShare: null, version: 1 },
     });

@@ -3,9 +3,17 @@ import { createInMemorySwarmMailLibSQL } from "swarm-mail";
 
 import { hiveFor } from "../src/hive-access";
 import { asProjectPath } from "../src/project-path";
-import { agentMissingWorkerTools, REQUIRED_WORKER_TOOLS } from "../src/roster";
+import {
+  agentMissingWorkerTools,
+  BROKER_COMPLETION_CONTRACT,
+  REQUIRED_WORKER_TOOLS,
+  WORKER_PROTOCOL_FALLBACK,
+} from "../src/roster";
 import { confirmDraft } from "../src/start/mission-confirm";
-import type { MissionToolDeps } from "../src/start/mission-create";
+import {
+  workerPermissionViolations,
+  type MissionToolDeps,
+} from "../src/start/mission-create";
 import { handleStartMission, type StartMissionInput } from "../src/start/mission-tool";
 import { runSetAgent } from "../src/tools/roster";
 import { setupWorkUnitRuntime, type WorkUnitRuntime } from "../src/workunit/ports";
@@ -102,45 +110,56 @@ describe("agentMissingWorkerTools", () => {
   });
 });
 
-describe("swarm_start_mission worker permission preflight", () => {
-  test("refuses a draft whose worker agent cannot call swarm tools", async () => {
-    const agent: DispatchAgentInfo = {
-      id: "sdp-java-developer",
-      name: "sdp-java-developer",
-      description: "Implements Java backend changes",
-      mode: "subagent",
-      hidden: false,
-      permissions: SPOM_PERMISSIONS,
-    };
+describe("swarm_start_mission broker-mode acceptance", () => {
+  const deniedAgent: DispatchAgentInfo = {
+    id: "sdp-java-developer",
+    name: "sdp-java-developer",
+    description: "Implements Java backend changes",
+    mode: "subagent",
+    hidden: false,
+    permissions: SPOM_PERMISSIONS,
+  };
+  const allowedAgent: DispatchAgentInfo = {
+    id: "sdp-java-developer",
+    name: "sdp-java-developer",
+    description: "Implements Java backend changes",
+    mode: "subagent",
+    hidden: false,
+    permissions: ALLOWED_PERMISSIONS,
+  };
+
+  test("accepts a draft whose worker agent cannot call swarm tools (broker mode)", async () => {
     const result = await handleStartMission(
-      runtimeWith([agent]),
+      runtimeWith([deniedAgent]),
       { sessionID: "session-denied", agent: "build", messageID: "msg", id: "call" },
       missionInput("sdp-java-developer"),
       { preflightPorts: PORTS },
     );
 
-    expect(result.status).toBe("invalid");
-    expect(result.violations).toEqual([
-      expect.objectContaining({
-        code: "agent_swarm_tools_denied",
-        cells: ["api"],
-      }),
-    ]);
-    expect(result.violations[0]?.message).toContain("swarm_complete");
-    expect(result.violations[0]?.message).toContain("swarmmail_init");
+    expect(result.status).toBe("needs_confirmation");
+    expect(result.violations).toEqual([]);
+  });
+
+  test("workerPermissionViolations emits no refusal for a tool-denied agent", () => {
+    expect(
+      workerPermissionViolations(
+        { api: "sdp-java-developer" },
+        [
+          {
+            id: "sdp-java-developer",
+            name: "sdp-java-developer",
+            mode: "subagent",
+            hidden: false,
+            permissions: SPOM_PERMISSIONS,
+          },
+        ],
+      ),
+    ).toEqual([]);
   });
 
   test("allows a draft whose worker agent has the required swarm tools", async () => {
-    const agent: DispatchAgentInfo = {
-      id: "sdp-java-developer",
-      name: "sdp-java-developer",
-      description: "Implements Java backend changes",
-      mode: "subagent",
-      hidden: false,
-      permissions: ALLOWED_PERMISSIONS,
-    };
     const result = await handleStartMission(
-      runtimeWith([agent]),
+      runtimeWith([allowedAgent]),
       { sessionID: "session-allowed", agent: "build", messageID: "msg", id: "call" },
       missionInput("sdp-java-developer"),
       { preflightPorts: PORTS },
@@ -150,56 +169,53 @@ describe("swarm_start_mission worker permission preflight", () => {
     expect(result.violations).toEqual([]);
   });
 
-  test("refuses confirmation when the stored draft resolves to a denied worker agent", async () => {
-    const allowed: DispatchAgentInfo = {
-      id: "sdp-java-developer",
-      name: "sdp-java-developer",
-      description: "Implements Java backend changes",
-      mode: "subagent",
-      hidden: false,
-      permissions: ALLOWED_PERMISSIONS,
-    };
-    const denied: DispatchAgentInfo = { ...allowed, permissions: SPOM_PERMISSIONS };
+  test("confirmation renders the broker prompt for a tool-denied worker agent", async () => {
     const session = "session-confirm-denied";
     const drafted = await handleStartMission(
-      runtimeWith([allowed]),
+      runtimeWith([allowedAgent]),
       { sessionID: session, agent: "build", messageID: "msg", id: "call" },
       missionInput("sdp-java-developer"),
       { preflightPorts: PORTS },
     );
     expect(drafted.status).toBe("needs_confirmation");
     const deps: MissionToolDeps = {
-      runtime: runtimeWith([denied]),
+      runtime: runtimeWith([deniedAgent]),
       db,
       project: PROJECT,
       sessionId: session,
       projectPath: PROJECT_PATH,
-      referenceMode: true,
+      referenceMode: false,
     };
 
     const confirmed = await confirmDraft(deps, { confirm: drafted.hash });
 
-    expect(confirmed?.status).toBe("invalid");
-    expect(confirmed?.hash).toBe(drafted.hash);
-    expect(confirmed?.violations).toEqual([
-      expect.objectContaining({ code: "agent_swarm_tools_denied", cells: ["api"] }),
-    ]);
+    expect(confirmed?.status).toBe("created");
+    expect(confirmed?.violations).toEqual([]);
+    const dispatch = confirmed?.next_actions.find((action) => action.tool === "subagent");
+    const prompt = String(dispatch?.args?.["prompt"] ?? "");
+    expect(prompt).toContain(BROKER_COMPLETION_CONTRACT);
+    expect(prompt).not.toContain(WORKER_PROTOCOL_FALLBACK);
   });
 
-  test("swarm_set_agent refuses assigning a worker agent that lacks the required swarm tools", async () => {
-    const denied: DispatchAgentInfo = {
-      id: "sdp-java-developer",
-      name: "sdp-java-developer",
-      mode: "subagent",
-      hidden: false,
-      permissions: SPOM_PERMISSIONS,
-    };
-    await expect(
-      runSetAgent(
-        runtimeWith([denied]),
-        { sessionID: "session-set-agent", agent: "swarm/swarm-coordinator", messageID: "m", id: "c" },
-        { bead_id: "cell-1", agent: "sdp-java-developer" },
-      ),
-    ).rejects.toThrow(/cannot call required swarm worker tools/);
+  test("swarm_set_agent assigns a broker agent that lacks the required swarm tools", async () => {
+    const session = "session-set-agent-broker";
+    const created = await handleStartMission(
+      runtimeWith([deniedAgent]),
+      { sessionID: session, agent: "build", messageID: "msg", id: "call" },
+      { ...missionInput("sdp-java-developer"), raw_args: "--auto --max-spawns 10" },
+      { preflightPorts: PORTS },
+    );
+    expect(created.status).toBe("created");
+    const cellId = created.cells?.[0]?.cell_id ?? "";
+    expect(cellId.length).toBeGreaterThan(0);
+
+    const result = await runSetAgent(
+      runtimeWith([deniedAgent]),
+      { sessionID: session, agent: "build", messageID: "m", id: "c" },
+      { bead_id: cellId, agent: "sdp-java-developer" },
+    );
+    const output = result.output as { persisted?: boolean; agent?: string };
+    expect(output.persisted).toBe(true);
+    expect(output.agent).toBe("sdp-java-developer");
   });
 });
