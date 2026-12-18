@@ -42,20 +42,13 @@ npm install -g opencode-swarm-plugin
 **Step 2:** Add the marketplace in Claude Code:
 
 ```
-/plugin
-→ Manage marketplaces
-→ Add marketplace
-→ Enter: joelhooks/swarm-tools
+/plugin marketplace add joelhooks/swarm-tools
 ```
 
 **Step 3:** Install the plugin:
 
 ```
-/plugin
-→ Manage plugins
-→ swarm-tools
-→ swarm
-→ Install
+/plugin install swarm@swarm-tools
 ```
 
 The MCP server starts automatically. Use `/swarm "your task"` in any session.
@@ -123,12 +116,20 @@ swarmmail_send({ to: ["worker-b"], subject: "Need types", body: "..." })
 
 ## CLI
 
+The `swarm` CLI is provided by `opencode-swarm-plugin` (installed globally above):
+
 ```bash
 swarm setup      # Configure OpenCode/Claude Code integration
 swarm doctor     # Check dependencies (Ollama for embeddings)
 swarm init       # Initialize hive in current project
 swarm config     # Show config paths
 ```
+
+Other packages expose their own entry points:
+
+- `swarm-mail` - `swarm-mail-daemon`, `swarm-db`
+- `@benjamin/swarmx` - `swarmx` (private preview)
+- `swarm-tools` - OpenClaw/Clawdbot plugin package (no CLI bin; shells out to `swarm`)
 
 ---
 
@@ -241,7 +242,3 @@ bun turbo test
 ---
 
 MIT
-Swarmx validation: OK
-
-Swarmx e2e validation: OK
-Swarmx e2e final: OK

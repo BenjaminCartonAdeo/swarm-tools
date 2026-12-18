@@ -82,6 +82,7 @@ async function createRig(options: { specForDependency?: boolean } = {}): Promise
     project: PROJECT,
     sessionId: SESSION,
     missionId: "m",
+    allowNonCanonicalId: true,
     mode: "dev",
     budgetPolicy: BUDGET,
   });
@@ -313,6 +314,7 @@ describe("swarm_mission_status waivers", () => {
       project: PROJECT,
       sessionId: SESSION,
       missionId: "m1",
+      allowNonCanonicalId: true,
       epicId: epic.id,
       mode: "dev",
       budgetPolicy: BUDGET,

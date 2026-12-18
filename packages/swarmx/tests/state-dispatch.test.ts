@@ -317,7 +317,7 @@ describe("WorkUnit actor-checked mission commands", () => {
     const db = await createLibSQLAdapter({ url: ":memory:" });
     opened.push(db);
     await ensureWorkUnitSchema(db);
-    const mission = await createMission(db, { project: "p", sessionId: "coord", missionId: "m", mode: "dev", budgetPolicy: policy });
+    const mission = await createMission(db, { project: "p", sessionId: "coord", missionId: "m", allowNonCanonicalId: true, mode: "dev", budgetPolicy: policy });
     const calls: { name: string; args: Record<string, unknown> }[] = [];
     const closed = new Map<string, { status: string; completionOperationId: string | null }>();
     const ports: WorkUnitEffectPorts = {
@@ -421,12 +421,14 @@ describe("WorkUnit actor-checked mission commands", () => {
     expect((await r.db.query("SELECT effect_id FROM swarmx_effects")).rows).toEqual([]);
   });
 
-  test("review unverifiable approves doc-only and empty-file work with an explicit verdict", async () => {
+  test("review unverifiable refuses empty-file approval without a receipt but allows doc-only and receipted empty work", async () => {
     const r = await rig();
     const docs = await submitted(r, "c-doc", { filesTouched: ["README.md", "docs/guide.txt", "assets/logo.svg"] });
     expect((await r.commands.review(owner, { projectPath: "/proj/p", unitId: docs.id, status: "unverifiable", verdict: "approved", summary: "done" })).unit).toMatchObject({ state: "DONE", review_verdict: "approved", verification_receipt_json: null });
     const empty = await submitted(r, "c-empty", { filesTouched: [] });
-    expect((await r.commands.review(owner, { projectPath: "/proj/p", unitId: empty.id, status: "unverifiable", verdict: "approved", summary: "done" })).unit.state).toBe("DONE");
+    await expect(r.commands.review(owner, { projectPath: "/proj/p", unitId: empty.id, status: "unverifiable", verdict: "approved", summary: "done" })).rejects.toThrow(ReviewReceiptRequiredError);
+    expect((await getWorkUnit(r.db, empty.id))?.state).toBe("SUBMITTED");
+    expect((await r.commands.review(owner, { projectPath: "/proj/p", unitId: empty.id, status: "unverifiable", verdict: "approved", summary: "done", receipt: { filesTouched: [], passed: true } })).unit).toMatchObject({ state: "DONE", review_verdict: "approved" });
   });
 
   test("review unverifiable without a verdict requests changes with feedback", async () => {
@@ -526,7 +528,7 @@ describe("WorkUnit actor-checked mission commands", () => {
     const r = await rig();
     const finished = await r.commands.finish(owner, { missionPk: r.mission.id });
     expect(finished).toMatchObject({ state: "FINISHED", fence: 2 });
-    const other = await createMission(r.db, { project: "p", sessionId: "coord", missionId: "m2", mode: "dev", budgetPolicy: policy });
+    const other = await createMission(r.db, { project: "p", sessionId: "coord", missionId: "m2", allowNonCanonicalId: true, mode: "dev", budgetPolicy: policy });
     await r.commands.reserve(owner, { project: "p", missionId: "m2", workerAgent: "coder", callId: "cx", dispatchToken: "t", cellId: "cz", budgetCharge: 1, idemKey: "iz", attemptNo: 1 });
     const cancelled = await r.commands.cancel(owner, { missionPk: other.id });
     expect(cancelled.state).toBe("CANCELLED");

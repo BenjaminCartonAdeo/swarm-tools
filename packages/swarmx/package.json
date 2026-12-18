@@ -16,7 +16,7 @@
   ],
   "scripts": {
     "build": "bun build src/index.ts --outdir dist --target node --external @opencode/plugin --external @opencode-ai/plugin --external @electric-sql/pglite --external @electric-sql/pglite/vector --external @libsql/client && bun build bin/swarmx.ts --outdir dist/bin --target node --external @opencode/plugin --external @opencode-ai/plugin --external swarm-mail",
-    "deploy:local": "bun run build && bun run bin/swarmx.ts upgrade --target /home/benjamin/Dev/.opencode",
+    "deploy:local": "bun run build && bun run bin/swarmx.ts upgrade --target /home/benjamin/Dev/.opencode --install-deps && bun run bin/swarmx.ts doctor --target /home/benjamin/Dev/.opencode",
     "doctrine:gen": "bun run scripts/gen-doctrine.ts",
     "test": "bun test $(find tests -name '*.test.ts' ! -name '*.integration.test.ts') --timeout 30000",
     "test:coverage": "bun test $(find tests -name '*.test.ts' ! -name '*.integration.test.ts') --timeout 30000 --coverage --coverage-reporter=lcov",

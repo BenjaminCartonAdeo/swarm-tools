@@ -2,7 +2,7 @@ import type { WorkUnit } from "../schema.js";
 import { effectiveCompletionFiles, type ReviewDecision, type ReviewEffectSpec, type ReviewIntent } from "../store.js";
 import type { ReviewVerdict } from "../store/types.js";
 import { resolveReviewVerdict } from "../../tools/review/verdict.js";
-import { isDocOnlyPath } from "../../tools/review/diff.js";
+import { EMPTY_DIFF_HASH, isDocOnlyPath } from "../../tools/review/diff.js";
 import { canonicalJson, isRecord } from "./json.js";
 import type { ReviewInput } from "./types.js";
 import { parseFeedbackIssues } from "../review-feedback.js";
@@ -24,7 +24,13 @@ export class ReviewPayloadError extends Error {
 /** Effect plan treats documentation/static-asset-only work as receipt-exempt. */
 function docOnlyEvidence(unit: WorkUnit): boolean {
   if (unit.evidence_json === null) return false;
-  return effectiveCompletionFiles(unit).every((path) => isDocOnlyPath(path));
+  const files = effectiveCompletionFiles(unit);
+  // An empty file list is NOT vacuously doc-only: empty/empty-file work
+  // requires an explicit verification receipt before approval.
+  if (files.length === 0) return false;
+  // An empty diff cannot be receipt-exempt either, even for doc-only paths.
+  if (unit.review_diff_hash === EMPTY_DIFF_HASH) return false;
+  return files.every((path) => isDocOnlyPath(path));
 }
 
 

@@ -22,6 +22,17 @@ export type SessionViolationType =
   | "non_canonical_project_key"
   | "skip_bypass_attempt";
 
+/** Lifecycle decision types emitted by the SwarmX mission layer. */
+export type SwarmxLifecycleDecisionType =
+  | "mission_drafted"
+  | "mission_confirmed"
+  | "mission_created"
+  | "mission_finished"
+  | "mission_cancelled"
+  | "mission_stale_open"
+  | "worker_result_captured"
+  | "dispatch_refused";
+
 /** One JSONL record, structurally aligned with the swarm session capture. */
 export interface SessionEvent {
   readonly session_id: string;

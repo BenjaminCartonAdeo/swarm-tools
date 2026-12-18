@@ -43,8 +43,8 @@ bun run typecheck
 
 This package is part of the swarm-tools monorepo:
 
-- `opencode-swarm-plugin` - Main plugin (peer dependency)
-- `swarm-mail` - Event sourcing primitives (peer dependency)
+- `opencode-swarm-plugin` - Main plugin (dependency)
+- `swarm-mail` - Event sourcing primitives (dependency)
 - `@swarmtools/evals` - This package
 
 ## Development

@@ -1,6 +1,7 @@
 import { hiveFor } from "../hive-access";
 import { logSwallowed } from "../log";
 import { asProjectPath } from "../project-path";
+import { emitDecision } from "../session-events";
 import {
   LocalToolError,
   type ConsolidationState,
@@ -344,10 +345,23 @@ export async function runReset(
   context: ToolExecuteContextLike,
 ): Promise<ToolExecuteResult> {
   const scope = await requireWorkUnitMissionScope("swarm_reset", runtime, context);
-  await scope.runtime.commands.cancel(
+  const mission = await scope.runtime.commands.cancel(
     { kind: "coordinator", sessionId: scope.sessionID },
     { missionPk: scope.mission.id },
   );
+  emitDecision(runtime.sessionEvents, {
+    sessionID: scope.sessionID,
+    epicID: mission.epic_id ?? "",
+    decisionType: "mission_cancelled",
+    payload: {
+      project: scope.projectID,
+      mission_id: mission.mission_id,
+      mission_pk: mission.id,
+      state: mission.state,
+      reason: "reset",
+      reset: true,
+    },
+  });
   return {
     output: { sessionID: scope.sessionID, reset: true },
     content: `Mission ${scope.sessionID} reset. Call swarm_set_budget to start a new mission.`,

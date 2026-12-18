@@ -82,9 +82,11 @@ await send('WorkerA@node2', message);
 
 ## Swarm Mail Implementation
 
+All durable primitives are exported from the package root (`swarm-mail`). The package exposes only the root `"."` export—there are no subpath exports.
+
 ### DurableMailbox
 
-Each agent has a durable mailbox backed by the event store:
+Each agent has a durable mailbox backed by the event store in the global libSQL/SQLite database (`~/.config/swarm-tools/swarm.db`):
 
 ```typescript
 import { DurableMailbox } from 'swarm-mail';
@@ -180,9 +182,9 @@ Send without waiting for response:
 // Progress update - don't need response
 await swarmmail_send({
   to: ['coordinator'],
-  subject: 'Progress: bd-123.2',
+  subject: 'Progress: swarm-mail-lf2p4u-abc123.2',
   body: 'Task 50% complete',
-  thread_id: 'bd-123'
+  thread_id: 'swarm-mail-lf2p4u-abc123'
 });
 ```
 
@@ -196,7 +198,7 @@ await swarmmail_send({
   to: ['WorkerA', 'WorkerB', 'WorkerC'],
   subject: 'Epic complete',
   body: 'All subtasks done, merging now',
-  thread_id: 'bd-123'
+  thread_id: 'swarm-mail-lf2p4u-abc123'
 });
 ```
 
@@ -245,7 +247,7 @@ Agents complete and release resources:
 await swarm_complete({
   project_key: '/path/to/project',
   agent_name: 'BlueLake',
-  bead_id: 'bd-123.2',
+  bead_id: 'swarm-mail-lf2p4u-abc123.2',
   summary: 'Auth service implemented',
   files_touched: ['src/auth/service.ts']
 });
@@ -263,7 +265,7 @@ Prevent edit conflicts with exclusive reservations:
 // Reserve before editing
 await swarmmail_reserve({
   paths: ['src/auth/**'],
-  reason: 'bd-123.2: Auth service',
+  reason: 'swarm-mail-lf2p4u-abc123.2: Auth service',
   ttl_seconds: 3600
 });
 
@@ -350,6 +352,7 @@ for (const subtask of subtasks) {
 
 ## Next Steps
 
+- [Walkthrough](/docs/getting-started/walkthrough) - See actors and mailboxes in a first swarm
 - [Event Sourcing](/docs/concepts/event-sourcing) - How events power the actor system
 - [Patterns](/docs/concepts/patterns) - Coordination patterns for multi-agent work
 - [Swarm Mail](/docs/packages/swarm-mail) - Implementation details

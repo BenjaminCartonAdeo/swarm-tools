@@ -16,10 +16,22 @@ import { createHash } from "node:crypto";
 
 import { hiveFor } from "../hive-access.js";
 import type { ProjectPath } from "../project-path.js";
-import { resolveWorkerProtocol } from "../roster.js";
+import {
+  loadProtocolRoster,
+  protocolModeForAgent,
+  resolveWorkerProtocol,
+  type ProtocolRosterRuntime,
+} from "../roster.js";
+import { emitDecision } from "../session-events.js";
 import type { SwarmxRuntime } from "../types.js";
 import { canonicalJson } from "../workunit/commands.js";
-import { createMission, getMissionByPk, type MissionBudgetPolicy } from "../workunit/mission.js";
+import {
+  createMission,
+  getMissionByPk,
+  isCanonicalMissionId,
+  MissionIdValidationError,
+  type MissionBudgetPolicy,
+} from "../workunit/mission.js";
 import { saveCellSpec } from "../workunit/specs.js";
 import { renderCellPrompt } from "./prompt.js";
 import type { CellSpec, StartFlags } from "./types.js";
@@ -135,6 +147,9 @@ export async function createMissionFromDraft(
   // 4. Mission row. `createMission` refuses a second live mission, so a rerun
   //    reuses the row found under the deterministic primary key.
   const missionId = `swarmx-${hash}`;
+  if (!isCanonicalMissionId(missionId)) {
+    throw new MissionIdValidationError(missionId);
+  }
   const missionPk = `mission:${input.project}:${input.sessionId}:${missionId}`;
   const existingMission = await getMissionByPk(db, missionPk);
   const mission = existingMission ?? (await createMission(db, {
@@ -149,9 +164,16 @@ export async function createMissionFromDraft(
 
   // 5. Frozen cell specs, prompt included.
   const workerProtocol = resolveWorkerProtocol(runtime.workerProtocol);
+  const roster = await loadProtocolRoster(runtime as ProtocolRosterRuntime);
   for (const spec of draft.cells) {
     const cellId = byKey.get(spec.key);
     if (cellId === undefined) throw new Error(`missing cell for key ${spec.key}`);
+    const agent = input.agents[spec.key] ?? spec.agent ?? "";
+    // Without a roster reader the native prompt stays the backwards-compatible
+    // default; a roster agent missing swarm tools (or absent from the roster)
+    // gets the broker completion contract.
+    const protocolMode =
+      roster === undefined ? "native" : protocolModeForAgent(roster, agent);
     await saveCellSpec(db, {
       cellId,
       missionPk: mission.id,
@@ -162,6 +184,7 @@ export async function createMissionFromDraft(
         cellId,
         epicId: epic.id,
         workerProtocol,
+        protocolMode,
         perCellIterations: draft.perCellIterations,
         attempt: 1,
       }),
@@ -182,6 +205,22 @@ export async function createMissionFromDraft(
     }
     created.push({ key: spec.key, cellId, agent });
   }
+
+  emitDecision(runtime.sessionEvents, {
+    sessionID: input.sessionId,
+    epicID: epic.id,
+    decisionType: "mission_created",
+    payload: {
+      project: input.project,
+      mission_id: mission.mission_id,
+      mission_pk: mission.id,
+      epic_id: epic.id,
+      mode: draft.mode,
+      cells: draft.cells.length,
+      hash,
+      ...(existingMission === null ? {} : { existing: true }),
+    },
+  });
 
   return { missionId, epicId: epic.id, cells: created };
 }

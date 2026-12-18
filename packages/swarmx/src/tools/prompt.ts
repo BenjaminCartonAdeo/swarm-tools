@@ -1,8 +1,12 @@
 import {
+  BROKER_COMPLETION_CONTRACT,
   WORKER_PROTOCOL_FALLBACK,
   countOccurrences,
+  loadProtocolRoster,
+  protocolModeForAgent,
   renderSubtaskPrompt,
   resolveWorkerProtocol,
+  type ProtocolRosterRuntime,
   type RenderPromptInput,
 } from "../roster";
 import { emitViolation } from "../session-events";
@@ -88,16 +92,23 @@ function promptInputFrom(
   };
 }
 
-function renderPromptResult(
+async function renderPromptResult(
   runtime: SwarmxRuntime,
   input: Record<string, unknown>,
   context: ToolExecuteContextLike,
-): ToolExecuteResult {
+): Promise<ToolExecuteResult> {
   const sharedContext = optionalStringInput("swarm_subtask_prompt", input, "shared_context");
+  const agentName = requireStringInput("swarm_subtask_prompt", input, "agent_name");
+  // Broker agents lack swarm tools: render the broker completion contract
+  // instead of the native swarm worker protocol. Native stays the default when
+  // no roster reader is wired.
+  const roster = await loadProtocolRoster(runtime as ProtocolRosterRuntime);
+  const mode = roster === undefined ? "native" : protocolModeForAgent(roster, agentName);
   // Fail closed: a missing or blank protocol resolves to the load-or-stop
   // instruction instead of rendering an unguarded prompt.
-  const protocol = resolveWorkerProtocol(runtime.workerProtocol);
-  if (protocol === WORKER_PROTOCOL_FALLBACK) {
+  const protocol =
+    mode === "broker" ? BROKER_COMPLETION_CONTRACT : resolveWorkerProtocol(runtime.workerProtocol);
+  if (mode === "native" && protocol === WORKER_PROTOCOL_FALLBACK) {
     emitMissingProtocol(runtime, input, context);
   }
   const promptInput = promptInputFrom(input, sharedContext, protocol);

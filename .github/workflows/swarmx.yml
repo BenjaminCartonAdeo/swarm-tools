@@ -46,11 +46,11 @@ jobs:
         run: |
           set -euo pipefail
           target="$(mktemp -d)/.opencode"
-          node dist/bin/swarmx.js install --target "$target"
-          # The plugin bundle keeps @libsql/client external; a real .opencode has it.
+          # The plugin bundle keeps @libsql/client external; a real .opencode installs it first.
           mkdir -p "$target/node_modules/@libsql/client"
           printf '{"name":"@libsql/client","version":"0.0.0","main":"index.js"}' > "$target/node_modules/@libsql/client/package.json"
           printf 'module.exports = {};\n' > "$target/node_modules/@libsql/client/index.js"
+          node dist/bin/swarmx.js install --target "$target"
           node dist/bin/swarmx.js doctor --target "$target" --json
 
       - name: Pack
@@ -60,6 +60,10 @@ jobs:
         run: |
           set -euo pipefail
           target="$(mktemp -d)/.opencode"
+          # The plugin bundle keeps @libsql/client external; a real .opencode installs it first.
+          mkdir -p "$target/node_modules/@libsql/client"
+          printf '{"name":"@libsql/client","version":"0.0.0","main":"index.js"}' > "$target/node_modules/@libsql/client/package.json"
+          printf 'module.exports = {};\n' > "$target/node_modules/@libsql/client/index.js"
           node dist/bin/swarmx.js install --target "$target"
           test -f "$target/.swarmx/manifest.json"
           test -f "$target/agents/swarm/swarm-coordinator.md"
@@ -68,8 +72,4 @@ jobs:
           test -f "$target/skills/swarm-coordination/SKILL.md"
           test -f "$target/skills/swarm-worker-protocol/SKILL.md"
           test -f "$target/skills/swarm-jira-import/SKILL.md"
-          # The plugin bundle keeps @libsql/client external; a real .opencode has it.
-          mkdir -p "$target/node_modules/@libsql/client"
-          printf '{"name":"@libsql/client","version":"0.0.0","main":"index.js"}' > "$target/node_modules/@libsql/client/package.json"
-          printf 'module.exports = {};\n' > "$target/node_modules/@libsql/client/index.js"
           node dist/bin/swarmx.js doctor --target "$target"

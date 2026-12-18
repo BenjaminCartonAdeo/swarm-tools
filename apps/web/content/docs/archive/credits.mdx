@@ -16,7 +16,7 @@ Swarm Tools stands on the shoulders of giants. This page acknowledges the people
 The Durable Streams protocol is the conceptual foundation for Swarm Mail's primitives. Kyle's insight that composable primitives (cursors, deferred, locks) can build powerful actor systems without external infrastructure directly inspired our architecture.
 
 - [Original tweet thread](https://x.com/kylemathews/status/1999896667030700098)
-- [Electric SQL](https://electric-sql.com/) - Real-time sync engine for Postgres
+- [Electric SQL](https://electric-sql.com/) - Real-time sync engine
 
 **Key ideas we adopted:**
 - DurableCursor for checkpointed stream consumption
@@ -39,10 +39,10 @@ Agent Mail is SST's multi-agent coordination layer for OpenCode. Swarm Mail's AP
 - Inbox with context-safe limits
 
 **Where we diverged:**
-- Embedded (PGLite) vs external server (MCP)
-- Event sourcing vs CRUD operations
-- Effect-TS integration
-- Learning system integration
+- Embedded libSQL storage instead of an external server
+- Event sourcing with materialized projections
+- Effect-TS integration for durable primitives
+- Shared Hive and hivemind memory integration
 
 ---
 
@@ -50,13 +50,15 @@ Agent Mail is SST's multi-agent coordination layer for OpenCode. Swarm Mail's AP
 
 **Steve Yegge** ([@steveyegge](https://twitter.com/steveyegge)) - [Beads](https://github.com/steveyegge/beads)
 
-Beads is AI-native issue tracking that lives in your repo. The `beads_*` tools in our plugin wrap the Beads CLI with type-safe validation.
+Beads is AI-native issue tracking that lives in your repo. It is a historical inspiration for Hive cells and the JSONL git-sync format. The old `beads_*` tool names remain only as deprecated aliases that warn and delegate to the current `hive_*` tools; the legacy Beads CLI is not invoked.
 
 **Why Beads matters:**
-- Git-native (issues sync like code)
-- CLI-first (works with AI agents)
-- No web UI required
-- Branch-aware tracking
+- Git-native snapshots (issues sync like code)
+- Simple, agent-friendly work-item model
+- Merge-friendly JSONL format
+- Dependency and blocked-work queries
+
+The current implementation uses the Hive / Cells terminology and stores events and projections in the shared libSQL database (`~/.config/swarm-tools/swarm.db`).
 
 ---
 
@@ -81,7 +83,7 @@ Effect-TS powers our durable primitives. Its composability, type safety, and res
 
 **Michael Feathers**
 
-The seam model and dependency-breaking techniques in our `testing-patterns` skill come directly from this book. Essential reading for anyone working with existing code.
+The seam model and dependency-breaking techniques in our testing guidance come directly from this book. Essential reading for anyone working with existing code.
 
 **Key concepts:**
 - Seams and enabling points
@@ -111,7 +113,7 @@ Tracer bullets, DRY, orthogonality, and "don't live with broken windows" - found
 
 **Martin Kleppmann**
 
-Event sourcing, stream processing, and exactly-once semantics. This book is why Swarm Mail is event-sourced.
+Event sourcing, stream processing, and exactly-once semantics. This book is why Swarm Mail records state changes as an event log alongside materialized views.
 
 ---
 
@@ -145,7 +147,7 @@ SOLID made practical, small objects, and "99 Bottles of OOP". Her approach to ob
 
 ### Kent C. Dodds
 
-Testing trophy, testing-library philosophy, and colocation. His testing principles are embedded in our `testing-patterns` skill.
+Testing trophy, testing-library philosophy, and colocation. His testing principles guide our test layout.
 
 ---
 
@@ -157,27 +159,41 @@ The [superpowers](https://github.com/obra/superpowers) repository's subagent coo
 
 ## Technologies
 
-### PGLite
+### libSQL
 
-[Electric SQL's PGLite](https://github.com/electric-sql/pglite) - Postgres compiled to WASM. This makes "local-first, no external servers" possible. A real database without deployment complexity.
+[libSQL](https://github.com/tursodatabase/libsql) via `@libsql/client` - An embedded SQLite-compatible database. It powers local-first storage in `~/.config/swarm-tools/swarm.db` without an external database server, with Drizzle ORM for schema and queries.
+
+PGLite was the original embedded Postgres/WASM engine. It is now deprecated and retained only for legacy database migration through `migrate-pglite-to-libsql` and `swarm migrate`.
 
 ---
 
 ### Zod
 
-[Zod](https://zod.dev/) - TypeScript-first schema validation. Every tool input and output is validated with Zod. Types as documentation, runtime validation as safety net.
+[Zod](https://zod.dev/) - TypeScript-first schema validation. Tool inputs, events, and payloads are validated with Zod. Types as documentation, runtime validation as safety net.
 
 ---
 
 ### Bun
 
-[Bun](https://bun.sh/) - Fast JavaScript runtime. Our build tooling, test runner, and development experience are powered by Bun.
+[Bun](https://bun.sh/) - Fast JavaScript runtime. Our workspace manager, test runner, build tooling, and CLI execution are powered by Bun.
 
 ---
 
 ### Turborepo
 
-[Turborepo](https://turbo.build/) - Monorepo build system. Manages our multi-package workspace with intelligent caching.
+[Turborepo](https://turbo.build/) - Monorepo build system. Manages our multi-package workspace with dependency-aware tasks and intelligent caching.
+
+---
+
+### BullMQ and Redis
+
+[BullMQ](https://docs.bullmq.io/) and [Redis](https://redis.io/) - Background job queue in `swarm-queue`: priorities, delays, retries, worker concurrency, and job state inspection.
+
+---
+
+### React, Vite, and Fumadocs
+
+[React](https://react.dev/), [Vite](https://vite.dev/), and [Fumadocs](https://fumadocs.dev/) - The private `swarm-dashboard` UI and this documentation site. Tailwind CSS provides styling.
 
 ---
 
@@ -187,7 +203,7 @@ The [superpowers](https://github.com/obra/superpowers) repository's subagent coo
 
 **Greg Young**, **Martin Fowler**
 
-All state changes are events first, materialized views second. This gives us audit trails, time travel, and crash recovery.
+State changes are recorded as events in libSQL and materialized into projection tables for queries. Hive cells use this event-backed hybrid model with atomic event/projection writes; Swarm Mail coordinates through the same event store.
 
 ---
 
@@ -203,7 +219,7 @@ Agents as actors with mailboxes. Message passing for coordination. Isolation for
 
 **Greg Young**
 
-Command Query Responsibility Segregation. Events are commands, projections are queries. Different models for different purposes.
+Command Query Responsibility Segregation. Mutations append events and update projections; queries read the projection tables.
 
 ---
 
@@ -241,12 +257,12 @@ We believe in open source. The ideas here came from the community, and we give t
 
 Want to contribute? We welcome:
 - New bundled skills
-- Custom database adapters
+- Coordination primitives and tooling improvements
 - Performance improvements
 - Documentation enhancements
 - Bug reports and feature requests
 
-See [GitHub](https://github.com/joelhooks/opencode-swarm-plugin) for contribution guidelines.
+See [GitHub](https://github.com/joelhooks/swarm-tools) for contribution guidelines.
 
 ---
 

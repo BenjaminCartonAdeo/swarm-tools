@@ -69,6 +69,7 @@ async function createRig(backendBody = BACKEND_BODY): Promise<Rig> {
     project: PROJECT,
     sessionId: SESSION,
     missionId: "m1",
+    allowNonCanonicalId: true,
     epicId: EPIC,
     mode: "dev",
     budgetPolicy: { total: 10, perCellIterations: 3, workerShare: null, version: 1 },

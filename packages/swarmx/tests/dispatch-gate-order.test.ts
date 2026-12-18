@@ -77,6 +77,7 @@ async function createRig(): Promise<Rig> {
     project: PROJECT,
     sessionId: SESSION,
     missionId: MISSION_ID,
+    allowNonCanonicalId: true,
     mode: "dev",
     budgetPolicy: BUDGET,
   });

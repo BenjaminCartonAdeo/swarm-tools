@@ -1,11 +1,10 @@
 /**
  * VIOLATION capture (Task P1.8).
  *
- * Four gate refusals must leave audit evidence in the coordinator session log,
+ * Three gate refusals must leave audit evidence in the coordinator session log,
  * in the same JSONL format the swarm plugin uses for DECISION events:
  *
  *   - missing worker protocol       (`missing_worker_protocol`)
- *   - missing `start_time`          (`missing_start_time`)
  *   - non-canonical `project_key`   (`non_canonical_project_key`)
  *   - `skip_review`/`skip_verification` (`skip_bypass_attempt`)
  *
@@ -78,6 +77,7 @@ async function createRig(projectPath: string): Promise<Rig> {
     project: PROJECT,
     sessionId: SESSION,
     missionId: "violations-mission",
+    allowNonCanonicalId: true,
     mode: "dev",
     budgetPolicy: { total: 5, perCellIterations: 5, workerShare: null, version: 1 },
   });
@@ -232,24 +232,23 @@ describe("VIOLATION events", () => {
     });
   });
 
-  test("missing start_time records one violation on native submission", async () => {
+  test("missing start_time records no violation on native submission", async () => {
     const rig = await createRig(projectPath);
     await dispatchWorker(rig);
 
-    // start_time is optional for submission, but its absence is recorded as a violation.
-    await expect(
-      rig.tools.get("swarm_complete")!.execute(
-        {
-          project_key: projectPath,
-          agent_name: "swarm/swarm-worker",
-          bead_id: CELL,
-          summary: "Completed without a start_time.",
-          files_touched: ["src/a.ts"],
-        },
-        workerContext("call-complete-no-start"),
-      ),
-    ).resolves.toBeDefined();
-    expect(readViolations(WORKER_SESSION)).toHaveLength(1);
+    // start_time is optional; absence falls back to the work-unit assignment clock.
+    const result = await rig.tools.get("swarm_complete")!.execute(
+      {
+        project_key: projectPath,
+        agent_name: "swarm/swarm-worker",
+        bead_id: CELL,
+        summary: "Completed without a start_time.",
+        files_touched: ["src/a.ts"],
+      },
+      workerContext("call-complete-no-start"),
+    );
+    expect(result).toBeDefined();
+    expect(readViolations(WORKER_SESSION)).toHaveLength(0);
   });
 
   test("an explicit start_time records no violation", async () => {

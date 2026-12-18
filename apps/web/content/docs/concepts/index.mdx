@@ -55,7 +55,7 @@ Battle-tested patterns for multi-agent work:
 - **Coordinator pattern** - One orchestrates, others execute
 - **Reserve-Edit-Release** - Lock files before editing
 - **Fresh subagent per task** - Clean context beats polluted context
-- **Thread by bead ID** - Organize communication by task
+- **Thread by cell ID** - Organize communication by task
 
 [Learn more about patterns →](/docs/concepts/patterns)
 
@@ -69,7 +69,7 @@ Each concept is a building block. You can use event sourcing without the actor m
 
 ### Local-First
 
-Everything runs in your process. PGLite gives you Postgres without deployment. No external servers, no network latency, no vendor lock-in.
+Everything runs in your process. libSQL/SQLite (via `@libsql/client`) gives you a durable embedded database without deployment, stored globally at `~/.config/swarm-tools/swarm.db`. No external servers, no network latency, no vendor lock-in. (PGLite is deprecated and retained only for legacy migration.)
 
 ### Type-Safe
 
@@ -100,7 +100,7 @@ Small pieces that combine well. DurableCursor + DurableDeferred = DurableMailbox
 │  │                                          │               │
 │  │  Reserve → Edit → Release                │               │
 │  │  Coordinator → Workers                   │               │
-│  │  Thread by Bead ID                       │               │
+│  │  Thread by Cell ID                       │               │
 │  └────────────────────┬────────────────────┘               │
 │                       │                                     │
 │                       ▼                                     │
@@ -118,6 +118,7 @@ Small pieces that combine well. DurableCursor + DurableDeferred = DurableMailbox
 
 ## Next Steps
 
+- [Walkthrough](/docs/getting-started/walkthrough) - See these concepts in a first swarm run
 - [Event Sourcing](/docs/concepts/event-sourcing) - How state is derived from events
 - [Actor Model](/docs/concepts/actor-model) - Message-based agent coordination
 - [Learning Systems](/docs/concepts/learning-systems) - Adaptive pattern improvement

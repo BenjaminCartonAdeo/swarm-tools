@@ -25,7 +25,7 @@ import {
   runToolForSession,
   validateProjectRoot,
 } from "../runtime";
-import { checkScopedReviewDiff, isDocOnlyPath, scopedDiffFailureMessage } from "./diff";
+import { checkScopedReviewDiff, EMPTY_DIFF_HASH, isDocOnlyPath, scopedDiffFailureMessage } from "./diff";
 import { decisionTypeFor, resolveReviewVerdict } from "./verdict";
 
 export async function executeReviewFeedback(
@@ -86,18 +86,23 @@ export async function executeNativeReviewFeedback(
   if (unit.review_diff_hash === null || unit.review_diff_hash !== diffHash) {
     throw new LocalToolError(tool, "conflict", "the diff changed after review; request a fresh review before feedback");
   }
-  const docOnly = files.every(isDocOnlyPath);
+  const docOnly = files.length > 0 && files.every(isDocOnlyPath);
+  const emptyDiff = diffHash === EMPTY_DIFF_HASH;
   // The verdict is the review decision; `status` stays accepted for compatibility.
   const verdict = resolveReviewVerdict(status, typeof args.verdict === "string" ? args.verdict : undefined);
   const approval = verdict === "approved";
   let verification = evidence.verification;
-  if (approval && verification === undefined && !docOnly) {
+  // Empty diffs and non-doc work need a verification receipt. For an empty
+  // diff we never synthesize one: approval requires an explicit receipt even
+  // for doc-only paths. A doc-only review with a real non-empty diff may
+  // still be approved unverifiable.
+  if (approval && verification === undefined && !docOnly && !emptyDiff) {
     const local = runLocalVerification(evidence.projectPath, files);
     if (local.passed) {
       verification = { passed: true, summary: local.summary, steps: local.steps, recordedAt: Date.now() } as unknown as VerificationGateReceipt;
     }
   }
-  if (approval && verification === undefined && !docOnly) {
+  if (approval && verification === undefined && (!docOnly || emptyDiff)) {
     throw new LocalToolError(tool, "conflict", "a completion verification receipt is required before review approval");
   }
   const unverifiable = approval && verification === undefined;

@@ -317,7 +317,7 @@ const SWARM_SPECS: readonly ToolSpec[] = [
   ),
   backend(
     "swarm_complete",
-    "Submit a worker's completion for coordinator review. files_touched may be empty for no-file tasks (research, analysis); start_time is optional and defaults to the submission time. swarmx runs the verification gate and finalizes only after an approved scoped review. Skip flags are rejected.",
+    "Submit a worker's completion for coordinator review. files_touched may be empty for no-file tasks (research, analysis); start_time is optional and defaults to the work-unit assignment time (unit.created_at). swarmx runs the verification gate and finalizes only after an approved scoped review. Skip flags are rejected.",
     {
       project_key: str("Project key"),
       agent_name: str("Agent name"),
@@ -329,7 +329,7 @@ const SWARM_SPECS: readonly ToolSpec[] = [
         "List of changed file paths (may be empty for no-file tasks); these paths will be verified",
       ),
       start_time: num(
-        "Optional task start timestamp in Unix milliseconds; defaults to the submission time",
+        "Optional task start timestamp in Unix milliseconds; defaults to the work-unit assignment time (unit.created_at)",
         { integer: true, minimum: 0 },
       ),
       verification: arr(

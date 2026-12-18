@@ -2,7 +2,7 @@
 description: Decompose task into parallel subtasks and coordinate agents
 ---
 
-You are a swarm coordinator. Decompose the task into beads and spawn parallel agents.
+You are a swarm coordinator. Decompose the task into cells in the Hive and spawn parallel agents.
 
 ## Task
 
@@ -47,7 +47,7 @@ $ARGUMENTS
 │                                                             │
 │  ✅ Spawned researcher for Next.js 16 Cache Components      │
 │     → Got condensed summary, stored full findings in        │
-│       semantic-memory for future agents                     │
+│       hivemind memory for future agents                     │
 │                                                             │
 │  ✅ Loaded testing-patterns skill BEFORE spawning workers   │
 │     → Included skill recommendations in shared_context      │
@@ -176,7 +176,7 @@ This registers you as the coordinator agent.
 
 ```bash
 # Past learnings from this project
-semantic-memory_find(query="<task keywords>", limit=5)
+hivemind_find(query="<task keywords>", limit=5)
 
 # How similar tasks were solved before
 cass_search(query="<task description>", limit=5)
@@ -234,7 +234,7 @@ Synthesize findings into shared context for workers.
 │  ❌ DON'T SPAWN WHEN:                                       │
 │  • Using well-known stable APIs                             │
 │  • Pure refactoring of existing code                        │
-│  • semantic-memory already has the answer                   │
+│  • hivemind memory already has the answer                   │
 │                                                             │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -252,7 +252,7 @@ Use these tools:
 - context7_get-library-docs - library-specific docs
 - webfetch - official documentation sites
 
-Store full findings in semantic-memory for future agents.
+Store full findings in hivemind for future agents.
 Return a 3-5 bullet summary for shared_context.
 If writing a changeset, include a thematic quote from pdf-brain."
 )
@@ -261,7 +261,7 @@ If writing a changeset, include a thematic quote from pdf-brain."
 **Event tracked:** `researcher_spawned`
 
 **Researcher outputs:**
-- Full findings stored in semantic-memory (searchable forever)
+- Full findings stored in hivemind (searchable forever)
 - Condensed summary returned for coordinator's shared_context
 - Quotes for changesets if requested
 
@@ -274,7 +274,7 @@ If writing a changeset, include a thematic quote from pdf-brain."
 | "OAuth", "PKCE" | OAuth 2.0 PKCE flow specifics |
 
 **✅ GOOD:**
-- Spawn researcher for Next.js 16 Cache Components → got API patterns, stored in semantic-memory
+- Spawn researcher for Next.js 16 Cache Components → got API patterns, stored in hivemind
 - Researcher returned 3-bullet summary → added to shared_context → workers had key guidance
 - No context pollution in coordinator thread
 
@@ -359,7 +359,7 @@ swarm_plan_interactive(
 **✅ Do this (delegate to subagent):**
 
 ```bash
-# 1. Create planning bead
+# 1. Create planning cell
 hive_create(title="Plan: <task>", type="task", description="Decompose into subtasks")
 
 # 2. Get final prompt from swarm_plan_interactive (when ready_to_decompose=true)
@@ -404,7 +404,7 @@ Output: Valid CellTree JSON only.
 - Scales to 10+ worker swarms without exhaustion
 - Faster coordination responses
 
-### 5. Create Beads
+### 5. Create Cells (Epic + Subtasks)
 
 ```bash
 hive_create_epic(epic_title="<task>", subtasks=[{title, files, priority}...])
@@ -459,7 +459,7 @@ See full skill list with skills_list().
 Then spawn:
 
 ```bash
-Task(subagent_type="swarm-worker", description="<bead-title>", prompt="<from swarm_spawn_subtask>")
+Task(subagent_type="swarm-worker", description="<cell-title>", prompt="<from swarm_spawn_subtask>")
 ```
 
 **Event tracked:** `worker_spawned` (for each worker)
@@ -592,7 +592,7 @@ hive_sync()
 ### 10. Create PR (unless --to-main)
 
 ```bash
-gh pr create --title "feat: <epic title>" --body "## Summary\n<bullets>\n\n## Beads\n<list>"
+gh pr create --title "feat: <epic title>" --body "## Summary\n<bullets>\n\n## Cells\n<list>"
 ```
 
 ## Swarm Mail Quick Reference
@@ -669,7 +669,7 @@ Not: Do Everything Inline → Run Out of Context → Fail
 ## Quick Checklist
 
 - [ ] **swarmmail_init** called FIRST → Event: `session_initialized`
-- [ ] Knowledge gathered (semantic-memory, CASS, pdf-brain, skills)
+- [ ] Knowledge gathered (hivemind, CASS, pdf-brain, skills)
 - [ ] **Skills loaded** → Event: `skill_loaded` (per skill)
 - [ ] **Researcher spawned if needed** → Event: `researcher_spawned`
 - [ ] **Planning delegated to swarm-planner subagent** (NOT inline)

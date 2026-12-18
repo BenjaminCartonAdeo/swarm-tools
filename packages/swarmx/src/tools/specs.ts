@@ -135,6 +135,30 @@ export const LOCAL_SPECS: readonly ToolSpec[] = [
     { command: str("Read-only command to execute", { minLength: 1 }) },
   ),
   local(
+    "swarm_worker_result",
+    "Coordinator-only: record a broker worker's returned result as completion evidence (summary, files, tests) without requiring swarm tools on the worker; then use swarm_review to review the scoped diff.",
+    {
+      bead_id: str("Cell ID"),
+      summary: str("Concise final summary returned by the broker worker"),
+      files_touched: arr(str(), "Files modified by the worker (defaults to the cell spec files)"),
+      result: str("Raw final response from the broker worker (optional)"),
+      verification: arr(
+        obj(
+          {
+            name: str("Verification step name"),
+            command: str("Command run"),
+            exit_code: num("Process exit code"),
+            output: str("Command output"),
+          },
+          ["name", "command", "exit_code", "output"],
+        ),
+        "Verification steps reported by the broker worker",
+      ),
+      start_time: num("Start timestamp in Unix milliseconds (defaults to the unit assignment time)"),
+    },
+    ["bead_id", "summary"],
+  ),
+  local(
     "swarm_reset",
     "Reset the current swarm mission: clear attempts, assignments, and budget. Use to recover from a blocked mission.",
   ),

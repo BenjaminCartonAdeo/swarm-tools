@@ -10,6 +10,7 @@ import { describe, expect, test } from "bun:test";
 
 import { consolidationCreateArgs, findToolSpec, registerTools } from "../src/catalog";
 import {
+  BROKER_COMPLETION_CONTRACT,
   countOccurrences,
   renderSubtaskPrompt,
   RenderPromptError,
@@ -271,6 +272,27 @@ describe("local tool handlers", () => {
     const prompt = output.prompt as string;
     expect(markerCount(prompt)).toBe(1);
     expect(prompt).toContain(MARKER);
+  });
+
+  test("swarm_subtask_prompt renders the broker completion contract for agents lacking swarm tools", async () => {
+    const broker = fakeAgent("development/java-pro", {
+      name: "java-pro",
+      permissions: [{ action: "*", resource: "*", effect: "deny" }],
+    });
+    const { tool } = await setup({ listAgents: async () => [broker] });
+    const output = await outputOf(tool("swarm_subtask_prompt"), {
+      agent_name: "java-pro",
+      bead_id: "cell-1",
+      epic_id: "epic-1",
+      subtask_title: "Implement the endpoint",
+      subtask_description: "Add the handler and its tests.",
+      files: ["src/handler.ts"],
+    });
+    const prompt = output.prompt as string;
+    expect(countOccurrences(prompt, BROKER_COMPLETION_CONTRACT)).toBe(1);
+    expect(prompt).toContain("swarm_worker_result");
+    expect(prompt).not.toContain(WORKER_PROTOCOL_FALLBACK);
+    expect(markerCount(prompt)).toBe(1);
   });
 
   test("swarm_subtask_prompt fails closed when no worker protocol is wired", async () => {

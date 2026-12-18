@@ -7,9 +7,11 @@ import {
   createMission,
   getMission,
   getMissionByPk as missionGetMissionByPk,
+  isCanonicalMissionId,
   listUnits,
   listMissions,
   MissionConflictError,
+  MissionIdValidationError,
   recordRetryCause,
   releaseAssignment,
   setConsolidation,
@@ -50,6 +52,7 @@ describe("WorkUnit mission store", () => {
       project: "store-project",
       sessionId: "store-session",
       missionId: "generation-1",
+      allowNonCanonicalId: true,
       epicId: "epic-1",
       mode: "dev",
       budgetPolicy: policy,
@@ -80,11 +83,48 @@ describe("WorkUnit mission store", () => {
     expect(missionGetMissionByPk).toBe(storeGetMissionByPk);
   });
 
-  test("generates an RFC 4122 UUID mission id when one is not supplied", async () => {
+  test("generates a canonical swarmx mission id when one is not supplied", async () => {
     const adapter = await database();
     const created = await createMission(adapter, { project: "p", sessionId: "s", mode: "dev", budgetPolicy: policy });
-    expect(created.mission_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+    expect(created.mission_id).toMatch(/^swarmx-[0-9a-f]{64}$/);
+    expect(isCanonicalMissionId(created.mission_id)).toBe(true);
     expect(created.id).toBe(`mission:p:s:${created.mission_id}`);
+  });
+
+  test("rejects non-canonical mission ids unless explicitly allowed for legacy fixtures", async () => {
+    const adapter = await database();
+    const rawUuid = "123e4567-e89b-42d3-a456-426614174000";
+    expect(isCanonicalMissionId(rawUuid)).toBe(false);
+    await expect(
+      createMission(adapter, {
+        project: "p",
+        sessionId: "s-uuid",
+        missionId: rawUuid,
+        mode: "dev",
+        budgetPolicy: policy,
+      }),
+    ).rejects.toBeInstanceOf(MissionIdValidationError);
+
+    const canonical = `swarmx-${"a".repeat(64)}`;
+    expect(isCanonicalMissionId(canonical)).toBe(true);
+    const accepted = await createMission(adapter, {
+      project: "p",
+      sessionId: "s-canonical",
+      missionId: canonical,
+      mode: "dev",
+      budgetPolicy: policy,
+    });
+    expect(accepted.mission_id).toBe(canonical);
+
+    const legacy = await createMission(adapter, {
+      project: "p",
+      sessionId: "s-legacy",
+      missionId: "generation-uuid",
+      allowNonCanonicalId: true,
+      mode: "dev",
+      budgetPolicy: policy,
+    });
+    expect(legacy.mission_id).toBe("generation-uuid");
   });
 
   test("fenced mission mutations persist values and reject stale fences", async () => {

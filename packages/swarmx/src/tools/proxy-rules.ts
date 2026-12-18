@@ -33,7 +33,6 @@ import {
   isLiveMission,
   latestCellUnit,
   loadRosterEntries,
-  nativeWorkerUnit,
   requireAssignedAgentName,
   requireAssignedWorkerScope,
   requireCoordinator,
@@ -296,6 +295,7 @@ const COORDINATOR_ONLY_TOOL_NAMES = new Set([
   "swarm_set_agent",
   "swarm_set_budget",
   "swarm_start_mission",
+  "swarm_worker_result",
 ]);
 const SUBAGENT_FORBIDDEN_TOOL_NAMES = new Set([
   "hivemind_remove",
@@ -503,6 +503,8 @@ async function runCompletionFlow(
   requireStringInput("swarm_complete", args, "agent_name");
   const beadID = requireStringInput("swarm_complete", args, "bead_id");
   requireStringInput("swarm_complete", args, "summary");
+  // start_time is optional; absence is normal and falls back to the work-unit
+  // assignment time (unit.created_at) when duration is derived.
   if (args.start_time !== undefined) {
     if (
       typeof args.start_time !== "number" ||
@@ -521,25 +523,8 @@ async function runCompletionFlow(
     throw new LocalToolError("swarm_complete", "conflict", "bead_id does not match the caller's assigned cell");
   }
   requireAssignedAgentName("swarm_complete", args.agent_name, scope.agent);
-  if (args.start_time === undefined) {
-    // The assignment clock is the only truthful fallback: a worker that never
-    // recorded when the cell started still has the WorkUnit creation time. The
-    // violation names it so the derived duration is auditable, then the
-    // lenient path still succeeds.
-    const { unit } = await nativeWorkerUnit(runtime, scope, "swarm_complete");
-    emitViolation(runtime.sessionEvents, {
-      sessionID: resolveSessionID(runtime, context),
-      epicID: scope.marker.epicID,
-      violationType: "missing_start_time",
-      payload: {
-        tool: "swarm_complete",
-        bead_id: beadID,
-        agent_name: args.agent_name,
-        fallback: "unit.created_at",
-        fallback_start_time: unit.created_at,
-      },
-    });
-  }
+  // A missing start_time is normal: the backend derives duration from the
+  // work-unit assignment clock (unit.created_at) without emitting a violation.
   const validated = await validateProjectFiles(
     runtime,
     "swarm_complete",

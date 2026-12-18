@@ -1,0 +1,314 @@
+---
+title: Walkthrough
+description: A step-by-step OpenCode-only mission with swarmx, from prompt to finished cells
+---
+
+# Walkthrough: An OpenCode Mission with swarmx
+
+This walkthrough follows a developer named **Camille** as she adds OAuth login and rate limiting to a TypeScript API using only OpenCode. She never leaves the chat: every step is a prompt or slash command, and every example output is **illustrative** (shapes, not literal text).
+
+Under each step you'll see three blocks:
+
+- **You do** — what Camille types in OpenCode.
+- **What swarmx does** — the V2 orchestration behavior she observes.
+- **Under the hood (classic swarm)** — the classic swarm primitives and tools doing the actual work.
+
+<Callout title="V2 orchestration layer — private preview" type="warn">
+`/swarmx` is provided by `@benjamin/swarmx` v0.1.0, a private-preview OpenCode V2 plugin (`peer @opencode/plugin ^2.2.7`). The package is marked `private: true`, so treat the interface as preview and expect it to evolve.
+</Callout>
+
+## Before you start
+
+The `/swarmx` command and its agents/skills are installed manually. Plugin configuration alone registers tools; it does not create a slash command.
+
+1. **Declare the plugin** in `.opencode/opencode.json`:
+
+   ```json
+   {
+     "plugins": ["@benjamin/swarmx"]
+   }
+   ```
+
+2. **Link the local package** in `.opencode/package.json` with a `file:` dependency pointing at your local checkout of `packages/swarmx`:
+
+   ```json
+   {
+     "dependencies": {
+       "@benjamin/swarmx": "file:<path-to-your-checkout>/packages/swarmx"
+     }
+   }
+   ```
+
+3. **Install assets** with the CLI:
+
+   ```bash
+   swarmx install
+   ```
+
+   `swarmx install` copies the plugin assets into a target `.opencode` directory or `~/.config/opencode`, and writes `.swarmx/manifest.json` so the install can be inspected and verified later. It is not run automatically for you.
+
+Installed assets:
+
+| Asset | Names |
+|-------|-------|
+| Command | `/swarmx` |
+| Agents | `swarm/swarm-coordinator`, `swarm/swarm-worker`, `swarm/swarm-planner`, `swarm/swarm-researcher` |
+| Skills | `swarm`, `swarm-coordination`, `swarm-jira-import`, `swarm-worker-protocol`, `swarmx-runbooks` |
+
+<Callout title="If you want the /swarm template" type="info">
+The classic `/swarm` slash command is installed only by `swarm setup`, which writes `~/.config/opencode/command/swarm.md` plus three agents. Configuring the plugin alone registers tools only — no slash command. `swarm setup` does not write `opencode.json`.
+</Callout>
+
+## `/swarmx` options
+
+The command accepts `--flag value` or `--flag=value`.
+
+| Flag | What it does |
+|------|--------------|
+| *(none)* | Draft the mission and ask for a single confirmation. |
+| `--fast` | Skip clarification questions by assuming reasonable defaults; the single confirmation remains. |
+| `--auto` | Zero interaction. Only mode that creates on the first call, and only if the draft is valid with no unresolved decision or risk needing consent. Implies `--fast`; incompatible with `--confirm-only`. |
+| `--confirm-only` | Produce the plan and ask a single yes/no, with no interview. Incompatible with `--auto`. |
+| `--grill` | One-question-at-a-time interview before drafting. Returns `needs_confirmation` with a question; re-call without `--grill` when done. |
+| `--jira <KEY>` | Loads the `swarm-jira-import` skill, enriches the task, and passes `jira_key`. Key format: `^[A-Z][A-Z0-9]+-\d+$`. |
+| `--max-spawns <N>` | Hard spawn ceiling for the mission. Default 10 for audit missions, 20 for dev missions. |
+| `--max-iterations <N>` | Review iterations per cell. Default 2. |
+| `--accept-risk` | Explicit consent when `cells × iterations > max-spawns`. Without it, the run returns `budget_exceeded`. Takes no reason field. |
+
+Invocation examples:
+
+```text
+/swarmx "Add OAuth login and rate limiting to the API"
+/swarmx --fast "Add OAuth login and rate limiting to the API"
+/swarmx --auto "Add OAuth login and rate limiting to the API"
+/swarmx --confirm-only "Add OAuth login and rate limiting to the API"
+/swarmx --grill "Add OAuth login and rate limiting to the API"
+/swarmx --jira PROJ-123 "Add OAuth login and rate limiting to the API"
+/swarmx --max-spawns 12 --max-iterations 3 "Add OAuth login and rate limiting to the API"
+/swarmx --max-spawns 6 --accept-risk "Add OAuth login and rate limiting to the API"
+```
+
+<Callout title="Flags that are not swarmx options" type="info">
+`--to-main` and `--no-sync` belong to the classic `/swarm` command template only. `/grill` is not a standalone command — use `--grill`. Budget is counted in **spawns**, never in dollars.
+</Callout>
+
+## Step 1 — Start the mission
+
+**You do**
+
+In OpenCode:
+
+```text
+/swarmx "Add OAuth login and rate limiting to the API"
+```
+
+A natural-language prompt asking for the same work also starts the flow. If Camille wants to be interviewed one question at a time first, she adds `--grill`; swarmx answers with `needs_confirmation` and a question, and she re-calls without `--grill` once she's answered.
+
+**What swarmx does**
+
+It drafts a mission and shows the proposed cells, their agents, dependencies, and files.
+
+Illustrative draft:
+
+```text
+Mission draft (awaiting confirmation, hash: 8f3a2c)
+
+| Cell | Agent                  | Kind    | Depends on | Files                                  |
+|------|------------------------|---------|------------|----------------------------------------|
+| c1   | swarm/swarm-researcher | research| -          | []                                     |
+| c2   | swarm/swarm-worker     | work    | c1         | src/auth/oauth.ts, src/auth/routes.ts  |
+| c3   | swarm/swarm-worker     | work    | c1         | src/middleware/rate-limit.ts           |
+| c4   | swarm/swarm-worker     | audit   | c2, c3     | []                                     |
+| c5   | swarm/swarm-worker     | publish | c4         | README.md                              |
+
+Waves: [c1] → [c2, c3] → [c4] → [c5]
+Reply "go" to confirm.
+```
+
+**Under the hood (classic swarm)**
+
+- The coordinator calls `swarm_start_mission` to create the draft; cell `kind` is one of `work`, `research`, `audit`, or `publish`, with real `files` paths (`[]` allowed outside `work`).
+- Knowledge tools like `hivemind_find` and `skills_list` are consulted before drafting, outside the mission's call budget.
+- Nothing is created yet: the response is a proposal plus its waves.
+
+## Step 2 — Confirm the plan
+
+**You do**
+
+Camille answers with a single explicit yes:
+
+```text
+go
+```
+
+If the agent resolver cannot pick a worker for a cell, the response is `needs_decisions` instead, and Camille resolves it (or the coordinator arbitrates) before creation proceeds. `needs_confirmation`, `needs_decisions`, `invalid`, and `stale_draft` are normal outputs, not errors.
+
+**What swarmx does**
+
+It creates the mission once confirmed.
+
+Illustrative response:
+
+```text
+Mission created: swarmx-8f3a2c
+State: not_started
+Next actions: dispatch c1 (swarm/swarm-researcher)
+```
+
+**Under the hood (classic swarm)**
+
+- Creation is `swarm_start_mission({ confirm: "<hash>" })`; the mission ID derives from the confirmation hash (`swarmx-<hash>`).
+- Agents are resolved with `swarm_resolve_agent` and can be pinned with `swarm_set_agent`. There is no silent fallback to `swarm/swarm-worker` on `needs_arbitration` — the coordinator arbitrates or splits the cell.
+- Cells are materialized in Hive and workers run in isolated worktrees.
+- Models aren't chosen by swarmx: tiers (`fast`, `medium`, `heavy`) are applied by `model-tier-router`, and a cell may request a `tier`.
+
+## Step 3 — Workers run in parallel
+
+**You do**
+
+Nothing — Camille watches progress. Wave 2's two workers run concurrently while wave 3 waits on both dependencies.
+
+**What swarmx does**
+
+- It dispatches each ready cell with `subagent`, passing **exactly** the arguments from that cell's `next_actions`: `agent`, `description`, and `prompt` — no extra or omitted arguments.
+- Dispatch gates verify dependencies and prompt expectations before a worker starts.
+- A refused dispatch with `prompt_mismatch` or `dependency_not_done` is a **success**: the coordinator follows the refusal's `next_action` instead of copying a partial prompt or waiving without a reason.
+- The coordinator never edits files, runs shell commands, or reads implementation files; it only sees scoped review diffs.
+- A token-pressure watchdog and compaction contributions keep long missions readable.
+
+Illustrative progress:
+
+```text
+[c1 swarm/swarm-researcher] ✓ research complete
+[c2 swarm/swarm-worker]     reserved src/auth/oauth.ts, src/auth/routes.ts
+[c3 swarm/swarm-worker]     reserved src/middleware/rate-limit.ts
+[c2 swarm/swarm-worker]     submitted for review
+[c3 swarm/swarm-worker]     submitted for review
+```
+
+**Under the hood (classic swarm)**
+
+- Workers use the classic primitives: Swarm Mail (`swarmmail_reserve`, `swarmmail_send`, `swarmmail_inbox`) to claim files and coordinate, Hive updates for work state, `swarm_progress` to report milestones, and `swarm_complete` to submit.
+- The coordinator never calls `swarm_complete` — that tool belongs to workers.
+
+## Step 4 — Review each cell
+
+**You do**
+
+Again, nothing to type: Camille reviews results only if she wants to redirect the work.
+
+**What swarmx does**
+
+- After every worker return, the coordinator calls `swarm_review` on the cell's real scoped diff, then `swarm_mission_status` to read the derived state and the next `next_actions`.
+- It records the verdict with `swarm_review_feedback` (`approve` or `needs_changes`).
+- A `needs_changes` verdict enters the retry path (`swarm_spawn_retry` — or simply follows `next_actions`) and is bounded by `--max-iterations` and the mission budget.
+
+Illustrative status block:
+
+```text
+Mission swarmx-8f3a2c
+in_review: c2, c3
+needs_changes: none
+next_actions: swarm_review c2
+```
+
+**Under the hood (classic swarm)**
+
+- Review is diff-scoped: the coordinator inspects the actual changes produced by the worker, not its own memory of the prompt.
+- Derived states map to ledger states: `not_started`, `running` (`RESERVED`, `BOUND`), `in_review` (`SUBMITTED`, `IN_REVIEW`), `needs_changes` (`CHANGES_REQUESTED`), `finalizing` (`APPROVED`, `PUBLISHING`, `RETURNING`), `done` (`DONE`), `failed`, and `blocked_by`.
+
+## Step 5 — Publish, return, and finish
+
+**You do**
+
+Camille asks for a summary when she's ready:
+
+```text
+What changed across the mission?
+```
+
+The mission ends without Camille approving any push or PR, because swarmx does not commit, merge, push, or open a PR on its own. If she wants a branch and PR, she asks for it explicitly.
+
+**What swarmx does**
+
+- When every cell is `done`, the coordinator closes with `swarm_finish({ reason })`.
+- Publication is tracked in the ledger: `PUBLISHING` and `RETURNING` are settled by subsequent `swarm_mission_status` reads, and units stuck there are repaired with `swarm_reconcile`.
+- Refusal gates remain normal and successful outcomes throughout.
+
+**Under the hood (classic swarm)**
+
+- Ledger settlement and idempotent transitions belong to swarmx's workunit layer; the finish tool is `swarm_finish({ reason })`.
+- Commits, merges, pushes, and PRs happen only on an explicit request from the user — there is no automatic git side effect.
+- Hive retains the final cell records in the global libSQL database at `~/.config/swarm-tools/swarm.db`.
+
+## Step 6 — Memory and the next session
+
+**You do**
+
+Prompt-driven, for example:
+
+```text
+Remember that our token refresh needs a 5-minute expiry buffer.
+```
+
+And later, in a new session:
+
+```text
+What did we learn about token refresh?
+```
+
+**What swarmx does**
+
+It calls the memory tools and can open or close a work session on request.
+
+**Under the hood (classic swarm)**
+
+- `hivemind_store` records a learning; `hivemind_find` searches learnings and agent sessions semantically. `semantic-memory_*` still works as a deprecated alias.
+- `hive_session_start` and `hive_session_end` carry handoff notes across sessions.
+- Swarm Mail inbox stays available for agent-to-agent messages, and everything persists in the global libSQL database (`~/.config/swarm-tools/swarm.db`).
+
+## Step 7 — Diagnose and observe via prompts
+
+**You do**
+
+When something looks stuck, Camille asks in chat:
+
+```text
+Why is cell c4 still finalizing?
+```
+
+**What swarmx does**
+
+It inspects state and applies the matching runbook.
+
+**Under the hood (classic swarm)**
+
+- Inspection tools include `swarm_status`, `swarm_mission_status`, `swarm_probe` (read-only coordinator probe), and analytics tools like `swarm_analytics`, `swarm_insights`, and `swarm_query`.
+- The `swarmx-runbooks` skill has one scenario per reference for common incidents: `prompt-mismatch`, `dependency-failed`, `stuck-publishing`, `needs-changes-loop`, `long-command-timeout`, `dispatch-inputs-lost`, `abandon-cleanup`, and `start-modes`. Other references cover dependencies that are not done (`swarm_waive_dependency`) and cancelling/reaping completions.
+- A gate refusal is a success signal, not a bug — treat its `next_action` as the path forward.
+
+## swarmx vs classic swarm: when to use which
+
+| | swarmx (`/swarmx`) | classic swarm (`/swarm`) |
+|---|---|---|
+| What it is | OpenCode V2 orchestration layer (`@benjamin/swarmx`, private preview) | Classic swarms driven by the `swarm` plugin tools and `/swarm` template |
+| Setup | `swarmx install` copies command, agents, and skills; plugin declared in `opencode.json` | `swarm setup` writes `~/.config/opencode/command/swarm.md` + 3 agents; also run directly through tools |
+| Entry | `/swarmx` with flags for confirmation, budget, review iterations | `/swarm` template; team tools called directly or by agents |
+| Planning | Single validated `swarm_start_mission` call with cells, waves, kinds, and budget | Task decomposition through coordinator prompt and tools |
+| Dispatch | `subagent` called with exactly `next_actions` args behind gates | Coordinator spawns workers directly via plugin |
+| Review | Diff-scoped `swarm_review` + `swarm_review_feedback`, bounded iterations | Review by coordinator workflow |
+| Recovery | Ledger milestones, `swarm_reconcile`, runbooks in `swarmx-runbooks` | Manual retry and status tools |
+| Budget | Hard spawn cap and iteration cap; risk needs explicit consent | No built-in spawn ledger |
+| Good fit | Parallel missions where you want explicit gates and bounded spawns | Simpler tasks, direct tool usage, existing `/swarm` workflows |
+
+Classic `/swarm` template flags (`--to-main`, `--no-sync`) do not apply to `/swarmx`.
+
+## Next steps
+
+- [Quickstart](/docs/getting-started/quickstart) — install the classic plugin and run `/swarm`
+- [Philosophy](/docs/getting-started/philosophy) — design principles and mental models
+- [Swarm Tools reference](/docs/packages/opencode-plugin/swarm) — orchestration and learning tools
+- [Hive](/docs/packages/opencode-plugin/hive) — cells, epics, and dependencies
+- [Skills](/docs/packages/opencode-plugin/skills) — bundled and project skills
+- [Swarm Mail architecture](/docs/packages/swarm-mail/architecture) — event sourcing, mail, and reservations
+- [Patterns](/docs/concepts/patterns) — coordination patterns and anti-patterns

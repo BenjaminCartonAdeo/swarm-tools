@@ -1,6 +1,6 @@
 ---
 title: "ADR-001: Monorepo Structure"
-description: Turborepo + Bun monorepo with swarm-mail extracted as standalone package
+description: Turborepo + Bun workspace containing the Swarm Tools packages
 ---
 
 import { Callout } from 'fumadocs-ui/components/callout';
@@ -14,61 +14,69 @@ import { Callout } from 'fumadocs-ui/components/callout';
 
 ## Context
 
-The opencode-swarm-plugin is currently a single-package TypeScript project. We need to extract the Swarm Mail actor-model primitives into a standalone package that can be:
+Swarm Tools is a Turborepo + Bun workspace monorepo. The original OpenCode plugin started as a single-package project, but its coordination primitives, command-line tools, queue, dashboard, evaluation suite, and agent integrations are now separate workspace packages with their own release and runtime boundaries.
 
-1. Published independently to npm for use in other projects
-2. Maintained with proper versioning and changelogs
-3. Developed alongside the OpenCode plugin without tight coupling
-4. Tested and built independently
+The monorepo needs to support:
 
-Research into modern monorepo solutions shows Turborepo + Bun provides:
+1. Publishing standalone packages to npm (`swarm-mail`, `opencode-swarm-plugin`, `swarm-queue`, `swarm-tools`, `claude-code-swarm-plugin`, `@swarmtools/evals`)
+2. Keeping private work-in-progress packages out of npm (`apps/web`, `swarmx`, `swarm-dashboard`)
+3. Sharing code through `workspace:*` dependencies without tight coupling
+4. Building, testing, and typechecking packages independently in dependency order
+5. Managing independent versions and changelogs through Changesets
 
-- Full compatibility (package-manager agnostic)
-- High-performance caching and incremental builds
-- Proven at scale (Vercel, PGLite's 9-package monorepo)
-- Excellent TypeScript support
-- Changesets integration for publishing
-
-Alternative considered: pnpm workspaces alone (rejected due to lack of task orchestration and caching).
+Bun supplies the workspace manager, runtime, and test runner. Turborepo supplies task orchestration and caching across packages. Changesets handles version management and publishing.
 
 ## Decision
 
-Adopt a Turborepo + Bun monorepo structure with:
+Adopt a Turborepo + Bun workspace with this layout:
 
 ```
-opencode-swarm-plugin/
-├── packages/
-│   └── swarm-mail/            # ~3K lines - Actor-model primitives
-│       ├── src/
-│       │   ├── streams/       # Event sourcing, projections, store
-│       │   ├── agent-mail.ts  # High-level API
-│       │   └── index.ts
-│       ├── package.json       # Independent versioning, published as "swarm-mail"
-│       └── tsconfig.json
-├── src/                       # opencode-swarm-plugin source (stays at root)
-│   ├── beads.ts
-│   ├── swarm-*.ts
-│   └── plugin.ts
+swarm-tools/
 ├── apps/
-│   └── devtools/              # Future: SvelteKit DevTools UI
-├── turbo.json                 # Task pipeline definitions
-├── package.json               # Root = opencode-swarm-plugin, depends on swarm-mail
-└── .changeset/                # Publishing workflow
+│   └── web/                        # @swarmtools/web (private, Fumadocs docs site)
+├── packages/
+│   ├── opencode-swarm-plugin/      # OpenCode plugin + `swarm` CLI
+│   ├── swarm-mail/                 # Event sourcing, Hive, memory, durable primitives
+│   ├── swarm-tools/                # MCP server / OpenClaw + Clawdbot plugin
+│   ├── swarm-queue/                # BullMQ + Redis background job queue
+│   ├── swarmx/                     # @benjamin/swarmx, OpenCode V2 orchestration (private)
+│   ├── swarm-dashboard/            # Real-time React dashboard (private)
+│   ├── swarm-evals/                # @swarmtools/evals, Evalite suites
+│   └── claude-code-swarm-plugin/   # Claude Code plugin + MCP server
+├── turbo.json                      # Task pipeline definitions
+├── package.json                    # Workspace root only; no runtime dependencies
+└── .changeset/                     # Changesets configuration
 ```
 
-**Package naming:**
+**Current packages:**
 
-- `swarm-mail` - Standalone actor-model library (npm: `swarm-mail`)
-- `opencode-swarm-plugin` - OpenCode integration (npm: `opencode-swarm-plugin`, depends on swarm-mail)
+| Package | Name | Version | Publishing | Role |
+|---------|------|---------|------------|------|
+| `packages/opencode-swarm-plugin` | `opencode-swarm-plugin` | 0.63.2 | public | OpenCode plugin, tools, hooks, `swarm` CLI |
+| `packages/swarm-mail` | `swarm-mail` | 1.11.2 | public | libSQL event store, projections, Hive, durable primitives, hivemind memory |
+| `packages/swarm-tools` | `swarm-tools` | 0.59.7 | public | MCP server and OpenClaw/Clawdbot plugin bridge |
+| `packages/swarm-queue` | `swarm-queue` | 0.1.0 | public | BullMQ/ioredis background job queue with pino logging |
+| `packages/claude-code-swarm-plugin` | `claude-code-swarm-plugin` | 0.63.3 | public | Claude Code plugin and MCP server |
+| `packages/swarm-evals` | `@swarmtools/evals` | 0.2.40 | public | Evalite evaluation suites for coordinator and decomposition behavior |
+| `packages/swarmx` | `@benjamin/swarmx` | 0.1.0 | private | OpenCode V2 mission orchestration plugin |
+| `packages/swarm-dashboard` | `swarm-dashboard` | 0.0.15 | private | React/Vite dashboard for SSE events and cells |
+| `apps/web` | `@swarmtools/web` | private | excluded | Fumadocs documentation site |
 
-Note: `swarm-mail` is intentionally agnostic of OpenCode - it's a general-purpose actor-model library that can be used in any TypeScript project.
+**Package naming and boundaries:**
+
+- `swarm-mail` is OpenCode-agnostic. It depends on `@libsql/client`, Drizzle ORM, Effect-TS, Zod, and AI SDK packages for hivemind memory, but not on the plugin.
+- `opencode-swarm-plugin` is the OpenCode integration and CLI. It depends on `swarm-mail` and `swarm-queue` via `workspace:*`.
+- `swarmx` targets the OpenCode V2 plugin API and builds on the shared `swarm-mail`/libSQL substrate. It stays private while in preview.
+- `swarm-dashboard` consumes the SSE stream and cell API served by the CLI. It stays private.
+- `swarm-tools` and `claude-code-swarm-plugin` expose the tool surface to additional agent hosts and MCP clients.
 
 **Workspace dependencies:**
 
 ```json
 {
   "dependencies": {
-    "swarm-mail": "workspace:*"
+    "swarm-mail": "workspace:*",
+    "swarm-queue": "workspace:*"
   }
 }
 ```
@@ -77,7 +85,7 @@ Note: `swarm-mail` is intentionally agnostic of OpenCode - it's a general-purpos
 
 ```json
 {
-  "pipeline": {
+  "tasks": {
     "build": {
       "dependsOn": ["^build"],
       "outputs": ["dist/**"]
@@ -94,86 +102,37 @@ Note: `swarm-mail` is intentionally agnostic of OpenCode - it's a general-purpos
 
 **Publishing workflow:**
 
-- Changesets for version management
-- Independent versioning per package
-- Automated changelog generation
-- CI/CD integration for npm publish
+- Changesets manages versioning and changelog entries per publishable package.
+- `ci:version` runs `changeset version && bun update` so `workspace:*` references resolve in the lockfile.
+- `ci:publish` runs `bun publish` in each package directory and then creates tags with `changeset tag`.
+- `@swarmtools/web` is in the Changesets ignore list.
+- Package-level builds and tests run through `bun turbo build`, `bun turbo test`, and `bun turbo typecheck`, or with `bun --filter=<package> <script>`.
 
 ## Consequences
 
 ### Easier
 
-- **Independent publishing** - `swarm-mail` can be used in any TypeScript project
-- **Clear boundaries** - Separation forces clean API design
-- **Parallel development** - Teams can work on packages independently
-- **Incremental builds** - Turborepo caches unchanged packages
-- **Type safety** - TypeScript project references ensure compile order
+- **Independent publishing** - Public packages can be installed without pulling in the rest of the workspace
+- **Clear boundaries** - `swarm-mail` remains usable outside OpenCode and outside the plugin
+- **Parallel development** - Packages have isolated source, tests, and dependency lists
+- **Incremental builds** - Turborepo caches unchanged packages and builds dependencies first
 - **Versioning** - Changesets tracks breaking changes per package
+- **Private previews** - `swarmx` and `swarm-dashboard` evolve without publishing unstable APIs
 
 ### More Difficult
 
-- **Initial migration** - ~2-3 days to restructure existing code
-- **Breaking changes** - Extracting swarm-mail may reveal tight coupling
-- **Circular dependencies** - Must carefully design package boundaries
-- **Version conflicts** - Workspace deps must align across packages
-- **Build complexity** - More moving parts (mitigated by Turborepo automation)
-- **Learning curve** - Team must learn Turborepo conventions
+- **Multiple release streams** - Public packages have independent versions and changelogs
+- **Dependency alignment** - Workspace dependencies must stay compatible across packages
+- **Build complexity** - Package boundaries and build order are managed by Turborepo
+- **Workspace hygiene** - Each package owns its dependencies; the root stays dependency-free
+- **Cross-package changes** - Changes to `swarm-mail` APIs require coordinated updates in consumers
 
 ### Risks & Mitigations
 
 | Risk                               | Impact | Mitigation                                       |
 | ---------------------------------- | ------ | ------------------------------------------------ |
-| Breaking changes during extraction | High   | Feature branch, comprehensive test suite         |
-| Circular dependencies              | High   | Use dependency-cruiser to detect cycles          |
-| Version conflicts                  | Medium | Pin shared deps in root package.json             |
-| Build failures in CI               | Medium | Turborepo remote caching, isolated test runs     |
-| Overcomplicated structure          | Low    | Start with 2 packages, add more only when needed |
-
-## Implementation Notes
-
-### Phase 1: Initial Setup (Day 1)
-
-1. Install Turborepo and configure turbo.json
-2. Create packages/@swarm/mail and packages/@swarm/plugin directories
-3. Set up workspace dependencies in root package.json
-4. Configure TypeScript project references
-
-### Phase 2: Extract swarm-mail (Day 2-3)
-
-1. Move src/streams/\* to packages/swarm-mail/src/streams/
-2. Move agent-mail.ts, swarm-mail.ts to swarm-mail
-3. Update imports in opencode-swarm-plugin to use swarm-mail
-4. Run typecheck and fix breaking changes
-5. Migrate integration tests
-
-### Phase 3: CI/CD (Day 4)
-
-1. Update GitHub Actions to use `turbo run build test`
-2. Configure Changesets for publishing
-3. Add pre-commit hooks for type checking
-4. Document publishing workflow in CONTRIBUTING.md
-
-### Phase 4: Documentation (Day 5)
-
-1. Write swarm-mail README with API examples
-2. Create migration guide for existing users
-3. Add inline JSDoc comments for public API
-4. Generate TypeDoc API reference
-
-### Success Criteria
-
-- [ ] **bun run build** builds both packages in correct order
-- [ ] **bun run test** passes all tests in isolation
-- [ ] opencode-swarm-plugin can import from swarm-mail without errors
-- [ ] Changesets generates valid changelog entries
-- [ ] CI builds complete in less than 2 minutes (with caching)
-- [ ] Published swarm-mail package works in standalone project
-
-### Reference Implementation
-
-PGLite monorepo structure: https://github.com/electric-sql/pglite
-
-- 9 packages with scoped naming (@electric-sql/\*)
-- workspace:\* dependencies
-- Changesets publishing workflow
-- Independent versioning per package
+| Stale lockfile during publish      | High   | `bun update` after `changeset version`           |
+| Circular package dependencies      | High   | Keep `swarm-mail` dependency-free of consumers   |
+| Version mismatch across packages   | Medium | `workspace:*` links plus Changesets             |
+| Private packages leaking to npm    | Medium | `private: true` and explicit publish scripts     |
+| CI build order regressions         | Medium | Turborepo `dependsOn: ["^build"]` pipelines       |

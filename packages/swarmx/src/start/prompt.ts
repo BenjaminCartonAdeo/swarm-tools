@@ -8,7 +8,13 @@
  * byte.
  */
 
-import { RenderPromptError, cellMarker, renderSubtaskPrompt } from "../roster.js";
+import {
+  BROKER_COMPLETION_CONTRACT,
+  RenderPromptError,
+  cellMarker,
+  renderSubtaskPrompt,
+  type AgentProtocolMode,
+} from "../roster.js";
 import type { Acceptance, CellSpec, Violation } from "./types.js";
 
 /** Canonicalizes a prompt for byte comparison (`\r\n` → `\n`, then trailing whitespace). */
@@ -169,6 +175,7 @@ export function renderCellPrompt(input: {
   cellId: string;
   epicId: string;
   workerProtocol: string;
+  protocolMode?: AgentProtocolMode;
   perCellIterations: number;
   attempt: number;
   sharedContext?: string;
@@ -178,6 +185,10 @@ export function renderCellPrompt(input: {
     "perCellIterations",
     input.perCellIterations,
   );
+  // Broker cells do not require swarm tools: render the broker completion
+  // contract instead of the native swarm worker protocol. Defaults to native.
+  const protocol =
+    input.protocolMode === "broker" ? BROKER_COMPLETION_CONTRACT : input.workerProtocol;
 
   const base = renderSubtaskPrompt({
     cellID: input.cellId,
@@ -187,7 +198,7 @@ export function renderCellPrompt(input: {
     description: input.spec.description,
     files: input.spec.files.length > 0 ? input.spec.files : [NO_FILES_ENTRY],
     sharedContext: input.sharedContext,
-    protocol: input.workerProtocol,
+    protocol,
   });
 
   const sections: string[] = [base, "", LONG_COMMANDS_SECTION, "", `RETRY ${attempt}/${perCellIterations}`];

@@ -13,6 +13,9 @@ Welcome to Swarm Tools! Get up and running with multi-agent coordination in minu
   <Card title="Quickstart" href="/docs/getting-started/quickstart">
     Install and run your first swarm in 5 minutes
   </Card>
+  <Card title="Walkthrough" href="/docs/getting-started/walkthrough">
+    Follow an OpenCode-only mission with swarmx, step by step
+  </Card>
   <Card title="Philosophy" href="/docs/getting-started/philosophy">
     Understand the design principles behind swarm coordination
   </Card>
@@ -29,14 +32,14 @@ Swarm Tools enables multiple AI agents to work together on complex tasks. The sy
 
 ## Core Components
 
-### Beads Issue Tracking
+### Hive Cells
 
-Git-backed issue tracking that integrates with swarm workflows:
+Cell-based work tracking stored in the global libSQL database at `~/.config/swarm-tools/swarm.db`:
 
-- Epics and subtasks for hierarchical work breakdown
+- Epics and cells for hierarchical work breakdown
 - Dependency tracking (block/blocked-by relationships)
 - Status management (open, in-progress, blocked, closed)
-- JSONL export for distributed collaboration
+- Optional JSONL export to `.hive/` via `hive_sync()`
 
 ### Agent Mail
 
@@ -58,6 +61,8 @@ The orchestration layer that ties everything together:
 ## Next Steps
 
 1. **[Quickstart](/docs/getting-started/quickstart)** - Install and run your first swarm
-2. **[Philosophy](/docs/getting-started/philosophy)** - Learn the design principles
-3. **[API Reference](/docs/reference/opencode-plugin)** - Explore all available tools
-4. **[Research](/docs/research)** - Deep dive into architecture decisions
+2. **[Walkthrough](/docs/getting-started/walkthrough)** - Follow a full OpenCode mission with swarmx, step by step (V2 preview)
+3. **[Philosophy](/docs/getting-started/philosophy)** - Learn the design principles
+4. **[OpenCode Plugin Reference](/docs/packages/opencode-plugin)** - Explore all available tools
+5. **[Concepts](/docs/concepts)** - Event sourcing, actor model, patterns, and learnings
+6. **[Architecture Decisions](/docs/decisions)** - Deep dive into design decisions

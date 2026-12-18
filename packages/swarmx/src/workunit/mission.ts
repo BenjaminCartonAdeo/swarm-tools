@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { DatabaseAdapter } from "swarm-mail";
 import type { ConsolidationState, MissionMode, RetryCauseRecord } from "../types.js";
 import type { Mission, WorkUnit } from "./schema.js";
@@ -41,6 +41,22 @@ export class MissionPolicyValidationError extends Error {
   }
 }
 
+export class MissionIdValidationError extends Error {
+  constructor(missionId: string) {
+    super(`Mission id must be canonical (swarmx-<64 lowercase hex>); received ${JSON.stringify(missionId)}`);
+    this.name = "MissionIdValidationError";
+  }
+}
+
+/** Canonical mission ids are `swarmx-` followed by 64 lowercase hex characters (sha256). */
+export function isCanonicalMissionId(id: string): boolean {
+  return /^swarmx-[0-9a-f]{64}$/.test(id);
+}
+
+function generateCanonicalMissionId(): string {
+  return `swarmx-${randomBytes(32).toString("hex")}`;
+}
+
 function validateBudgetPolicy(policy: MissionBudgetPolicy): void {
   if (policy.version !== 1) throw new MissionPolicyValidationError("Unsupported mission budget policy version");
   if (!Number.isFinite(policy.total) || policy.total < 0) {
@@ -73,6 +89,12 @@ export async function createMission(
     project: string;
     sessionId: string;
     missionId?: string;
+    /**
+     * Migration/fixture escape hatch: legacy rows carry non-canonical mission ids
+     * (UUIDs, fixture labels). Normal creation rejects them so a raw UUID can no
+     * longer be produced.
+     */
+    allowNonCanonicalId?: boolean;
     epicId?: string | null;
     mode: MissionMode;
     budgetPolicy: MissionBudgetPolicy;
@@ -82,7 +104,10 @@ export async function createMission(
   },
 ): Promise<Mission> {
   validateBudgetPolicy(input.budgetPolicy);
-  const missionId = input.missionId ?? randomUUID();
+  const missionId = input.missionId ?? generateCanonicalMissionId();
+  if (!isCanonicalMissionId(missionId) && input.allowNonCanonicalId !== true) {
+    throw new MissionIdValidationError(missionId);
+  }
   const id = `mission:${input.project}:${input.sessionId}:${missionId}`;
   const now = input.now ?? Date.now();
   try {

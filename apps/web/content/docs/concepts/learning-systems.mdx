@@ -53,7 +53,7 @@ When you confirm a pattern still works, reset its decay timer:
 
 ```typescript
 // Pattern used successfully
-await semantic_memory_validate({ id: 'pattern-123' });
+await hivemind_validate({ id: 'pattern-123' });
 // Decay timer resets to 0
 ```
 
@@ -190,7 +190,7 @@ score = baseScore
 ```typescript
 // After subtask completion
 await swarm_record_outcome({
-  bead_id: 'bd-123.2',
+  bead_id: 'swarm-mail-lf2p4u-abc123.2',
   duration_ms: 180000,  // 3 minutes
   success: true,
   error_count: 0,
@@ -202,18 +202,17 @@ await swarm_record_outcome({
 
 ---
 
-## CASS Integration
+## Hivemind Integration
 
-The system queries CASS (Cross-Agent Session Search) for similar past decompositions.
+The system queries embedded semantic memory (Hivemind) for similar past decompositions and learnings. Optional legacy CASS index tools (`cass_*`, deprecated) can search external agent session histories when configured; they are not required wiring.
 
 ### How It Works
 
 ```typescript
 // When decomposing a new task
-const similarTasks = await cass_search({
+const similarTasks = await hivemind_find({
   query: "authentication OAuth implementation",
-  limit: 5,
-  days: 90
+  limit: 5
 });
 
 // Extract successful patterns from similar tasks
@@ -228,7 +227,7 @@ const patterns = extractPatterns(similarTasks);
 
 ### Pattern Extraction
 
-From past sessions, extract:
+From stored memories and past sessions, extract:
 - Decomposition strategy used
 - Number of subtasks
 - File organization
@@ -240,13 +239,15 @@ From past sessions, extract:
 
 Long-term storage for learnings that persist across sessions.
 
+Memories are stored in the global libSQL/SQLite database (`~/.config/swarm-tools/swarm.db`) in the `memories` table, with vector embeddings (`F32_BLOB(1024)`). Use the `hivemind_*` tools; `semantic-memory_*` is a deprecated alias. When querying `memories` directly with SQL, use `COUNT(id)` instead of `COUNT(*)`, which can return 0 on tables with vector columns.
+
 ### Storing Learnings
 
 ```typescript
 // After solving a tricky problem
-await semantic_memory_store({
+await hivemind_store({
   information: "OAuth refresh tokens need 5min buffer before expiry to avoid race conditions",
-  metadata: "auth, oauth, tokens, race-conditions"
+  tags: "auth,oauth,tokens,race-conditions"
 });
 ```
 
@@ -254,7 +255,7 @@ await semantic_memory_store({
 
 ```typescript
 // Before starting similar work
-const memories = await semantic_memory_find({
+const memories = await hivemind_find({
   query: "OAuth token refresh",
   limit: 5
 });
@@ -266,7 +267,7 @@ Memories also decay (90-day half-life). Validate to refresh:
 
 ```typescript
 // Confirm memory is still accurate
-await semantic_memory_validate({ id: 'mem-123' });
+await hivemind_validate({ id: 'mem-123' });
 ```
 
 ---
@@ -278,7 +279,7 @@ await semantic_memory_validate({ id: 'mem-123' });
 ```
 1. User requests: "Add OAuth authentication"
 
-2. Query CASS for similar past tasks
+2. Query Hivemind semantic memory (and optional CASS index) for similar past tasks
    → Found 3 similar auth implementations
 
 3. Extract patterns from successful tasks
@@ -393,8 +394,8 @@ const ANTI_PATTERN_THRESHOLD = {
 ### Mitigations
 
 - **Bundled patterns** - Ship with proven patterns
-- **CASS queries** - Learn from past sessions
-- **Semantic memory** - Persist learnings across sessions
+- **Optional CASS queries** - Learn from past sessions when the legacy index is configured
+- **Hivemind semantic memory** - Persist learnings across sessions
 - **Manual overrides** - Force patterns when needed
 
 ---
@@ -403,11 +404,12 @@ const ANTI_PATTERN_THRESHOLD = {
 
 - [Patterns & Practices](/docs/concepts/patterns) - Coordination patterns
 - [Swarm Orchestration](/docs/packages/opencode-plugin/swarm) - How swarms use learning
-- [Semantic Memory](/docs/packages/opencode-plugin#semantic-memory) - Long-term storage
+- [Memory](/docs/packages/swarm-mail/memory) - Long-term semantic memory storage
 
 ---
 
 ## Next Steps
 
+- [Walkthrough](/docs/getting-started/walkthrough) - See learning signals in a first swarm run
 - [Patterns](/docs/concepts/patterns) - Battle-tested coordination patterns
 - [Swarm Tools](/docs/packages/opencode-plugin/swarm) - Using learning in practice

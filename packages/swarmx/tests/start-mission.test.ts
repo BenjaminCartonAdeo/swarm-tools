@@ -273,6 +273,7 @@ describe("swarm_start_mission", () => {
       project: PROJECT,
       sessionId: session,
       missionId: "existing",
+      allowNonCanonicalId: true,
       epicId: null,
       mode: "dev",
       budgetPolicy: { total: 10, perCellIterations: 2, workerShare: null, version: 1 },

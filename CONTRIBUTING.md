@@ -23,3 +23,26 @@ On any issue or PR, comment:
 - `vouch @username` - add someone to the trust list
 - `unvouch @username` - remove someone
 - `denounce @username` - also removes someone
+
+## Development Workflow
+
+This is a Bun + Turborepo monorepo. All code changes follow TDD (write a failing test first, then implement, then refactor). See `AGENTS.md` for full repo conventions and architecture rules.
+
+```bash
+bun install          # Install workspace dependencies
+bun turbo build      # Build all packages (dependency order)
+bun turbo test       # Run all package tests
+bun turbo typecheck  # Typecheck all packages
+bun turbo test --filter=swarm-mail  # Target one package
+```
+
+### Changesets
+
+User-facing changes to published packages need a changeset:
+
+```bash
+bunx changeset        # Create a changeset (choose package + bump)
+bunx changeset status # Preview pending version bumps
+```
+
+Commit the `.changeset/*.md` file with your change. CI creates/merges version PRs; do not bump versions manually. Don't create changesets for ignored packages such as `@swarmtools/web`.

@@ -185,6 +185,7 @@ describe("executeSpec argument rewrites", () => {
       project: PROJECT,
       sessionId: SESSION,
       missionId: "work-proxy-rules",
+      allowNonCanonicalId: true,
       mode: "dev",
       budgetPolicy: { total: 3, perCellIterations: 3, workerShare: null, version: 1 },
     });

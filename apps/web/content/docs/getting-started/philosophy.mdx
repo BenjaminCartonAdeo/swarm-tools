@@ -19,7 +19,7 @@ But coordination is hard. Without the right primitives, agents conflict, duplica
 
 Each package solves one problem well. You compose what you need.
 
-**Why?** Frameworks impose opinions. Primitives enable creativity. You might need event sourcing without the full plugin. You might want file reservations without beads. Mix and match.
+**Why?** Frameworks impose opinions. Primitives enable creativity. You might need event sourcing without the full plugin. You might want file reservations without hive cells. Mix and match.
 
 ```
 ❌ Framework approach: "Use our opinionated full-stack solution"
@@ -32,7 +32,7 @@ No external servers. No Redis. No Kafka. No cloud services.
 
 **Why?** AI agents run in constrained environments. They can't spin up infrastructure. They need coordination that "just works" with `npm install`.
 
-PGLite (embedded Postgres compiled to WASM) gives us a real database without deployment complexity.
+libSQL (SQLite-compatible, embedded) gives us a real database without deployment complexity — all swarm data lives in one global database at `~/.config/swarm-tools/swarm.db`.
 
 ### Event Sourcing by Default
 
@@ -108,7 +108,7 @@ function process(data: unknown) {
 }
 
 // ✓ Parse at boundary
-const validated = BeadSchema.parse(data);
+const validated = CellSchema.parse(data);
 // Now `validated` is typed, no more checks needed
 ```
 
@@ -151,24 +151,25 @@ Agents should over-communicate. Silent agents cause coordination failures.
 
 ### Thread by Task
 
-Use bead IDs as thread IDs for all coordination messages. This keeps conversations organized and traceable.
+Use cell IDs as thread IDs for all coordination messages. This keeps conversations organized and traceable.
 
 ```typescript
 swarmmail_send({
   to: ["coordinator"],
-  subject: "Progress: bd-123.2",
+  subject: "Progress: cell-123.2",
   body: "Auth service 50% complete",
-  thread_id: "bd-123"  // Epic ID
+  thread_id: "cell-123"  // Epic cell ID
 })
 ```
 
 ### Land the Plane
 
 Every session must end with:
-1. Close completed beads
-2. `beads_sync()`
-3. `git push`
-4. Verify "up to date with origin"
+1. Close completed cells (`hive_close` or your worker completion flow)
+2. `hive_sync()` — exports cells and memories to `.hive/*.jsonl`, commits them, and pushes by default
+3. Verify "up to date with origin"
+
+Hive's primary state lives in the global libSQL database (`~/.config/swarm-tools/swarm.db`); `hive_sync()` is the explicit git-backed snapshot and push step.
 
 **The plane is not landed until git push succeeds.**
 
@@ -234,7 +235,7 @@ These ideas didn't emerge from nowhere. Key influences:
 - **Domain-Driven Design** - Eric Evans
 - **The Pragmatic Programmer** - Dave Thomas, Andy Hunt
 
-See [Credits](/docs/credits) for full acknowledgments.
+See [Credits](/docs/archive/credits) for full acknowledgments.
 
 ## Summary
 

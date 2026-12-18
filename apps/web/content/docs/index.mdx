@@ -42,7 +42,7 @@ What if the agent could:
                     ┌────────────────────────┐
                     │      COORDINATOR       │
                     │                        │
-                    │  1. Query CASS         │
+                    │  1. Query hivemind     │
                     │  2. Pick strategy      │
                     │  3. Break into pieces  │
                     └────────────────────────┘
@@ -62,7 +62,7 @@ The **opencode-swarm-plugin** is what you install and use. It provides:
 - **File reservations** - Prevents edit conflicts between workers
 - **Learning system** - Tracks what strategies work (fast + success = good, slow + errors = bad)
 - **Skills** - Knowledge packages agents can load when needed
-- **Hive** - Git-backed work item tracking integrated with swarm coordination
+- **Hive** - Work-item tracking (Cells) in the global libSQL database, integrated with swarm coordination
 
 Under the hood, it uses **swarm-mail** for event sourcing and actor-model messaging. That's the infrastructure layer—interesting if you're building your own coordination system, but you don't need to think about it to use the plugin.
 
@@ -78,7 +78,7 @@ When `swarm_progress` reports 25%, 50%, or 75% completion, an automatic checkpoi
 - Coordinator directives (shared context, skills to load, notes)
 - Error context (if checkpoint happened during error handling)
 
-No external database needed—checkpoints persist in system temp directory. Non-fatal failures mean work continues even if checkpoint fails.
+No external database server is needed—checkpoints persist in the global libSQL/SQLite database at `~/.config/swarm-tools/swarm.db`. Non-fatal failures mean work continues even if checkpoint fails.
 
 **2. Learns From Outcomes**
 
@@ -130,8 +130,8 @@ Each checkpoint stores:
 swarm_checkpoint({
   project_key: "/path/to/project",
   agent_name: "WorkerA",
-  cell_id: "bd-123.1",
-  epic_id: "bd-123",
+  cell_id: "swarm-mail-lf2p4u-abc123.1",
+  epic_id: "swarm-mail-lf2p4u-abc123",
   files_modified: ["src/auth.ts"],
   progress_percent: 30,
   directives: { /* optional */ },
@@ -143,14 +143,14 @@ swarm_checkpoint({
 ```typescript
 swarm_recover({
   project_key: "/path/to/project",
-  epic_id: "bd-123"
+  epic_id: "swarm-mail-lf2p4u-abc123"
 })
 // Returns: { found: true, context: { ... }, age_seconds: 120 }
 ```
 
 ### Storage
 
-Checkpoints are stored in libSQL (embedded SQLite) in your system's temp directory. No external database needed. The `swarm_contexts` table tracks all checkpoints with full event sourcing for audit trail.
+Checkpoints are stored in libSQL (embedded SQLite) in the global database at `~/.config/swarm-tools/swarm.db`. No external database server is needed. The `swarm_contexts` table tracks all checkpoints with full event sourcing for audit trail.
 
 ### Failure Handling
 
@@ -158,7 +158,7 @@ Checkpoint failures are **non-fatal**—if a checkpoint fails, work continues. Y
 
 ## Quick Start
 
-See the [Quickstart Guide](/docs/getting-started/quickstart) for detailed installation instructions.
+See the [Quickstart Guide](/docs/getting-started/quickstart) for installation instructions, or follow the step-by-step [Walkthrough](/docs/getting-started/walkthrough) to run your first swarm.
 
 **TL;DR:**
 
@@ -167,13 +167,15 @@ npm install -g opencode-swarm-plugin@latest
 swarm setup
 ```
 
+`swarm setup` installs the plugin, the `/swarm` slash command (`~/.config/opencode/command/swarm.md`), agents, and skills. Registering the plugin alone only loads tools/hooks—it does not install the `/swarm` command.
+
 Then in OpenCode:
 
 ```typescript
 /swarm "Add user authentication with OAuth"
 ```
 
-The plugin queries past decompositions (via CASS), picks a strategy, creates cells, spawns workers, and tracks learning signals.
+The plugin queries semantic memory (`hivemind_*`) and past decompositions, picks a strategy, creates Cells, spawns workers, and tracks learning signals. CASS and UBS are optional integrations; the swarm runs without them.
 
 ## Dependencies
 
@@ -182,16 +184,17 @@ The plugin queries past decompositions (via CASS), picks a strategy, creates cel
 | Dependency | Purpose |
 |------------|---------|
 | [OpenCode](https://opencode.ai) | AI coding agent (the plugin runs inside OpenCode) |
-| [Hive](https://github.com/steveyegge/beads) | Git-backed work item tracking |
 
-### Optional (Highly Recommended)
+Hive/Cells work-item tracking is built into the plugin and stored in the global libSQL database. It is not an external dependency or git-backed store.
 
-These tools significantly enhance the swarm experience:
+### Optional
+
+These tools are optional enhancements—the swarm works without them:
 
 | Tool | Purpose |
 |------|---------|
-| [CASS](https://github.com/Dicklesworthstone/coding_agent_session_search) | Historical context - queries past sessions for similar decompositions |
-| [UBS](https://github.com/Dicklesworthstone/ultimate_bug_scanner) | Bug scanning - runs on subtask completion to catch issues |
+| [CASS](https://github.com/Dicklesworthstone/coding_agent_session_search) | Historical session search - optional/legacy integration for past sessions |
+| [UBS](https://github.com/Dicklesworthstone/ultimate_bug_scanner) | Optional bug scanning on subtask completion |
 
 ### Installing Optional Dependencies
 
@@ -214,12 +217,12 @@ pip install -e .
 
 **Why install these?**
 
-- **CASS** - When you run `/swarm "Add OAuth"`, the coordinator queries CASS for similar past tasks. Without it, decomposition is based only on the current task description.
-- **UBS** - Every `swarm_complete` runs UBS to scan for bugs. Without it, you lose automatic bug detection.
+- **CASS** - Optional historical session search. Without it, the coordinator still uses embedded semantic memory (`hivemind_*`) and the current task description for decomposition.
+- **UBS** - Optional bug scanning. If installed, it can be invoked during subtask completion; it is not required wiring.
 
-**Note:** Semantic memory is now embedded in the plugin—no separate installation required. Pattern maturity and anti-pattern detection persist automatically using libSQL.
+**Note:** Semantic memory is embedded in the plugin—no separate installation required. Memories and pattern maturity persist in the global libSQL database (`~/.config/swarm-tools/swarm.db`). The `memories` table uses vector embeddings (`F32_BLOB(1024)`); when querying it directly, use `COUNT(id)` rather than `COUNT(*)`, which can return 0 on tables with vector columns.
 
-Run `swarm doctor` to check which dependencies are installed.
+Run `swarm doctor` to check which optional dependencies are installed.
 
 ## What's Included
 
@@ -227,10 +230,12 @@ Run `swarm doctor` to check which dependencies are installed.
 
 | Category | Tools | Purpose |
 |----------|-------|---------|
-| **[Hive](/docs/packages/opencode-plugin/hive)** | 8 tools | Git-backed work item tracking with atomic epic creation |
-| **[Swarm Mail](/docs/packages/opencode-plugin/swarm-mail)** | 6 tools | Inter-agent messaging with file reservations |
+| **[Hive](/docs/packages/opencode-plugin/hive)** | `hive_*` tools | Work-item tracking (Cells) in global libSQL with atomic epic creation |
+| **[Swarm Mail](/docs/packages/swarm-mail)** | `swarmmail_*` tools | Inter-agent messaging with file reservations |
 | **[Swarm](/docs/packages/opencode-plugin/swarm)** | 20+ tools | Task decomposition, parallel orchestration, learning |
 | **[Skills](/docs/packages/opencode-plugin/skills)** | 4 tools | Knowledge injection with bundled domain expertise |
+
+Hive tools use the `hive_*` prefix (`hive_create`, `hive_ready`, `hive_query`, `hive_update`, `hive_close`, `hive_sync`); `beads_*` names are deprecated aliases. Memory tools use `hivemind_*` (`hivemind_store`, `hivemind_find`, `hivemind_validate`); `semantic-memory_*` is a deprecated alias.
 
 [View all plugin tools →](/docs/packages/opencode-plugin)
 
@@ -253,9 +258,9 @@ bun add swarm-mail
 /swarm "Add user authentication with OAuth"
 
 // The plugin:
-// 1. Queries CASS for similar past decompositions
+// 1. Queries hivemind semantic memory for similar past decompositions (optional CASS session search too)
 // 2. Generates a strategy-specific decomposition
-// 3. Creates epic + subtasks atomically
+// 3. Creates epic + subtasks (Cells) atomically
 // 4. Spawns parallel worker agents
 // 5. Tracks progress via Agent Mail
 // 6. Records learning signals for future improvements
@@ -270,7 +275,7 @@ import { reserveSwarmFiles, releaseSwarmFiles } from 'swarm-mail';
 await reserveSwarmFiles(
   'WorkerA',
   ['src/auth/**', 'src/lib/jwt.ts'],
-  { reason: 'bd-123.2: Auth service implementation' }
+  { reason: 'swarm-mail-lf2p4u-abc123.2: Auth service implementation' }
 );
 
 // Do work...
@@ -366,6 +371,7 @@ const response = await Effect.runPromise(
 
 **Get Started:**
 - [Quickstart](/docs/getting-started/quickstart) - Install the plugin and run your first swarm
+- [Walkthrough](/docs/getting-started/walkthrough) - Step-by-step first swarm with `/swarm`
 - [Philosophy](/docs/getting-started/philosophy) - Why Swarm Tools exists
 
 **Using the Plugin:**
@@ -383,7 +389,7 @@ const response = await Effect.runPromise(
 ## Community
 
 - **Website:** [swarmtools.ai](https://swarmtools.ai)
-- **GitHub:** [joelhooks/opencode-swarm-plugin](https://github.com/joelhooks/opencode-swarm-plugin)
+- **GitHub:** [joelhooks/swarm-tools](https://github.com/joelhooks/swarm-tools)
 - **npm:** [opencode-swarm-plugin](https://www.npmjs.com/package/opencode-swarm-plugin), [swarm-mail](https://www.npmjs.com/package/swarm-mail)
 
 ## License

@@ -156,6 +156,8 @@ Shows how agent actions flow from tool calls → libSQL events → CLI queries/d
 bun add swarm-mail
 ```
 
+The package also ships two CLI entry points: `swarm-mail-daemon` and `swarm-db`.
+
 ## Quick Start
 
 ```typescript
@@ -1047,15 +1049,15 @@ const db = await getSwarmMailLibSQL("/my/project");
 
 // Get worker statuses (idle/working/blocked)
 const workers = await getWorkerStatus(db, { project_key: "/my/project" });
-// Returns: [{ agent_name: "Worker1", status: "working", current_task: "bd-123", last_activity: "2025-12-26T..." }]
+// Returns: [{ agent_name: "Worker1", status: "working", current_task: "swarm-mail-lf2p4u-abc123", last_activity: "2025-12-26T..." }]
 
 // Get subtask progress for an epic
 const progress = await getSubtaskProgress(db, "mjmas3zxlmg");
-// Returns: [{ bead_id: "bd-123", title: "Add auth", status: "in_progress", progress_percent: 50 }]
+// Returns: [{ bead_id: "swarm-mail-lf2p4u-abc123", title: "Add auth", status: "in_progress", progress_percent: 50 }]
 
 // Get active file locks
 const locks = await getFileLocks(db);
-// Returns: [{ path: "src/auth.ts", agent_name: "Worker1", reason: "bd-123: Auth", acquired_at: "...", ttl_seconds: 3600 }]
+// Returns: [{ path: "src/auth.ts", agent_name: "Worker1", reason: "swarm-mail-lf2p4u-abc123: Auth", acquired_at: "...", ttl_seconds: 3600 }]
 
 // Get recent messages
 const messages = await getRecentMessages(db, { limit: 10, importance: "high" });
@@ -1124,9 +1126,9 @@ describe("my feature", () => {
 - **Effect-TS** - Composable, testable actor primitives
 - **Git-synced** - Hive cells stored as JSON + git for team coordination
 
-## Migration from v0.31
+## Legacy migration (v0.31 and earlier)
 
-If you're migrating from PGLite-based swarm-mail:
+Current versions use libSQL (SQLite-compatible) with Drizzle ORM. This section is only for migrating from the legacy PGLite-based swarm-mail:
 
 ```typescript
 // OLD (v0.31)
@@ -1222,12 +1224,12 @@ Cross-agent session search and indexing layer for multi-agent conversation histo
 │  │ ChunkProcessor (Message-level chunks)    │               │
 │  │  ├─ Sliding window (512 token chunks)    │               │
 │  │  ├─ Ollama embeddings (mxbai-embed-large)│               │
-│  │  └─ Store in semantic-memory             │               │
+│  │  └─ Store in memories table (hivemind)   │               │
 │  └──────────────┬───────────────────────────┘               │
 │                 │                                           │
 │                 ▼                                           │
 │  ┌──────────────────────────────────────────┐               │
-│  │ libSQL Storage (via semantic-memory)     │               │
+│  │ libSQL Storage (hivemind memories)       │               │
 │  │  ├─ memories table (vector search)       │               │
 │  │  ├─ metadata (agent, session, timestamp) │               │
 │  │  └─ libSQL vec extension similarity      │               │

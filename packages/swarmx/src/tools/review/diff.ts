@@ -10,6 +10,9 @@ import { safeResolveWithinProject } from "../../verify-path";
 import { asArguments, parseBackendObject } from "../errors";
 import type { VerificationGateReceipt, VerificationGateStep } from "../errors";
 
+/** SHA-256 of the empty string: the diff hash of an empty scoped diff. */
+export const EMPTY_DIFF_HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
 /** Paths that are documentation or static assets (no typecheck/tests apply). */
 export function isDocOnlyPath(path: string): boolean {
   const normalized = path.replace(/\\/g, "/").replace(/^\.\//, "");

@@ -3,11 +3,18 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { createSwarmxPlugin } from "../src/index.js";
+import type { SessionEvent } from "../src/session-events.js";
+import type { SwarmxRuntime } from "../src/types.js";
+import { drainOpenMissionEffects } from "../src/workunit/startup-drain.js";
 import { setupWorkUnitRuntime } from "../src/workunit/ports.js";
 import { createFakeContext } from "./helpers.js";
 import { closeSeededDatabases, fakePorts, seedUnit } from "./workunit-fixtures.js";
 
+const previousStaleMs = process.env.SWARMX_STALE_MISSION_MS;
+
 afterEach(async () => {
+  if (previousStaleMs === undefined) delete process.env.SWARMX_STALE_MISSION_MS;
+  else process.env.SWARMX_STALE_MISSION_MS = previousStaleMs;
   await closeSeededDatabases();
 });
 
@@ -121,5 +128,67 @@ describe("startup drain", () => {
       expect(ports.calls).toHaveLength(0);
       expect(await effectState(db)).toBe("unknown");
     }
+  });
+
+  test("an old OPEN mission emits a stale warning and decision without mutating state", async () => {
+    const db = await seedUnit([], { project: P, sessionId: "ses_stale", missionState: "OPEN", missionPk: "mission-stale" });
+    const old = Date.now() - 120_000;
+    await db.query("UPDATE swarmx_missions SET created_at = ?, updated_at = ? WHERE id = 'mission-stale'", [old, old]);
+    process.env.SWARMX_STALE_MISSION_MS = "60000";
+
+    const workUnit = await setupWorkUnitRuntime(db, { projectID: P });
+    const events: SessionEvent[] = [];
+    const lines: string[] = [];
+    const original = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      lines.push(String(chunk));
+      return true;
+    }) as unknown as typeof process.stderr.write;
+    try {
+      await drainOpenMissionEffects({
+        workUnit,
+        projectID: P,
+        runTool: async () => ({ ok: true }),
+        sessionEvents: (event: SessionEvent) => events.push(event),
+      } as unknown as SwarmxRuntime);
+    } finally {
+      process.stderr.write = original;
+    }
+
+    const stale = events.find((event) => event.decision_type === "mission_stale_open");
+    expect(stale).toBeDefined();
+    expect(stale?.session_id).toBe("ses_stale");
+    expect(stale?.payload).toMatchObject({
+      project: P,
+      missionPk: "mission-stale",
+      missionId: "mission",
+      state: "OPEN",
+      thresholdMs: 60000,
+    });
+    expect(Number(stale?.payload.ageMs)).toBeGreaterThanOrEqual(60_000);
+    expect(lines.join("")).toContain("startup-drain.stale-mission");
+
+    const row = await db.query<{ state: string }>("SELECT state FROM swarmx_missions WHERE id = 'mission-stale'");
+    expect(row.rows[0]?.state).toBe("OPEN");
+  });
+
+  test("a fresh OPEN mission emits no stale decision", async () => {
+    const db = await seedUnit([], { project: P, sessionId: "ses_fresh", missionState: "OPEN", missionPk: "mission-fresh" });
+    const now = Date.now();
+    await db.query("UPDATE swarmx_missions SET created_at = ?, updated_at = ? WHERE id = 'mission-fresh'", [now, now]);
+    process.env.SWARMX_STALE_MISSION_MS = "60000";
+
+    const workUnit = await setupWorkUnitRuntime(db, { projectID: P });
+    const events: SessionEvent[] = [];
+    await drainOpenMissionEffects({
+      workUnit,
+      projectID: P,
+      runTool: async () => ({ ok: true }),
+      sessionEvents: (event: SessionEvent) => events.push(event),
+    } as unknown as SwarmxRuntime);
+
+    expect(events.filter((event) => event.decision_type === "mission_stale_open")).toHaveLength(0);
+    const row = await db.query<{ state: string }>("SELECT state FROM swarmx_missions WHERE id = 'mission-fresh'");
+    expect(row.rows[0]?.state).toBe("OPEN");
   });
 });

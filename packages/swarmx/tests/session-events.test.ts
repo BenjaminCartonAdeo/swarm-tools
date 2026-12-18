@@ -29,3 +29,36 @@ test("emitDecision writes a DECISION event", () => {
   expect(event.decision_type).toBe("review_approved");
   expect(event.payload.task_id).toBe("cell-1");
 });
+
+test("emitDecision writes SwarmX lifecycle decision types and payloads", () => {
+  const sink = createSessionEventWriter();
+  const types = [
+    "mission_drafted",
+    "mission_confirmed",
+    "mission_created",
+    "mission_finished",
+    "mission_cancelled",
+    "mission_stale_open",
+    "worker_result_captured",
+    "dispatch_refused",
+  ] as const;
+
+  for (const decisionType of types) {
+    emitDecision(sink, {
+      sessionID: "ses-lifecycle",
+      epicID: "epic-lifecycle",
+      decisionType,
+      payload: { decisionType, mission_id: `swarmx-${"a".repeat(64)}` },
+    });
+  }
+
+  const events = readFileSync(join(dir, "ses-lifecycle.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(events.map((event) => event.decision_type)).toEqual([...types]);
+  expect(events.every((event) => event.event_type === "DECISION")).toBe(true);
+  expect(events.every((event) => event.session_id === "ses-lifecycle")).toBe(true);
+  expect(events.every((event) => event.epic_id === "epic-lifecycle")).toBe(true);
+  expect(events[0].payload.decisionType).toBe("mission_drafted");
+});

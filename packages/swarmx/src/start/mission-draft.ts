@@ -48,6 +48,7 @@ import type { CellSpec, StartFlags, Violation } from "./types.js";
 import type { NextAction } from "../workunit/next-actions.js";
 import { saveDraft } from "../workunit/drafts.js";
 import { getMission } from "../workunit/mission.js";
+import { emitDecision } from "../session-events.js";
 
 /** The draft path needs the injected ports and clock the tool options carry. */
 export interface DraftToolDeps extends MissionToolDeps {
@@ -276,6 +277,17 @@ async function finalizeDraft(
 
   if (assessed.unresolved.length > 0) {
     await saveDraft(deps.db, { project: deps.project, sessionId: deps.sessionId, hash, draft, createdAt });
+    emitDecision(deps.runtime.sessionEvents, {
+      sessionID: deps.sessionId,
+      decisionType: "mission_drafted",
+      payload: {
+        project: deps.project,
+        hash,
+        cells: draft.cells.length,
+        mode: draft.mode,
+        unresolved: assessed.unresolved.length,
+      },
+    });
     return {
       status: "needs_decisions",
       hash,
@@ -370,6 +382,16 @@ export async function persistDraft(
     hash: outcome.hash,
     draft,
     createdAt: outcome.createdAt,
+  });
+  emitDecision(deps.runtime.sessionEvents, {
+    sessionID: deps.sessionId,
+    decisionType: "mission_drafted",
+    payload: {
+      project: deps.project,
+      hash: outcome.hash,
+      cells: draft.cells.length,
+      mode: draft.mode,
+    },
   });
   return {
     status: "needs_confirmation",

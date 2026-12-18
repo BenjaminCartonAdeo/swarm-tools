@@ -108,8 +108,8 @@ If the process crashes, rebuild state from events:
 
 ```typescript
 // On startup, projections are rebuilt from event log
-const swarmMail = await getSwarmMail('/project');
-// State is automatically reconstructed
+const swarmMail = await getSwarmMailLibSQL();
+// State is automatically reconstructed from the global libSQL database (~/.config/swarm-tools/swarm.db)
 ```
 
 ### Debugging
@@ -129,19 +129,21 @@ Event 4: file_reserved { agent: "WorkerB", paths: ["src/auth.ts"] }  // CONFLICT
 
 ### Storage
 
-Events are stored in PGLite (embedded Postgres):
+Events are stored in libSQL/SQLite (`@libsql/client`) in the global database at `~/.config/swarm-tools/swarm.db`:
 
 ```sql
 CREATE TABLE events (
-  id SERIAL PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   type TEXT NOT NULL,
-  payload JSONB NOT NULL,
-  timestamp BIGINT NOT NULL,
-  created_at TIMESTAMP DEFAULT NOW()
+  payload TEXT NOT NULL,          -- JSON
+  timestamp INTEGER NOT NULL,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
 -- Append-only: no UPDATE or DELETE
 ```
+
+PGLite (embedded Postgres) is deprecated and retained only for migrating legacy databases.
 
 ### Projection Updates
 
@@ -213,7 +215,7 @@ Events contain all data needed to reconstruct state:
   to: 'WorkerB',
   subject: 'Status update',
   body: 'Task 50% complete',
-  thread_id: 'bd-123',
+  thread_id: 'swarm-mail-lf2p4u-abc123',
   timestamp: 1702656000000
 }
 
@@ -273,5 +275,6 @@ Events should be idempotent when replayed:
 
 ## Next Steps
 
+- [Walkthrough](/docs/getting-started/walkthrough) - See event-sourced coordination in practice
 - [Actor Model](/docs/concepts/actor-model) - How agents communicate
 - [Swarm Mail Primitives](/docs/packages/swarm-mail/primitives) - Durable primitives built on events

@@ -14,34 +14,38 @@ npm install -g opencode-swarm-plugin@latest
 swarm setup
 ```
 
+`swarm setup` wires the plugin into `~/.config/opencode/plugin/swarm.ts`, installs the `/swarm` slash command at `~/.config/opencode/command/swarm.md`, and writes three agents (`@swarm-planner`, `@swarm-worker`, `@swarm-researcher`) under `~/.config/opencode/agent/`. The plugin itself only registers tools and hooks — it does not create the slash command or agents.
+
 ## Tool Categories
 
-The plugin is organized into four main categories:
+- **[Hive Tools](/docs/packages/opencode-plugin/hive)** - Cell-based work tracking in the global libSQL database, with atomic epic creation and git sync (13 tools)
+- **[Swarm Tools](/docs/packages/opencode-plugin/swarm)** - Task orchestration, parallel coordination, swarm mail, worktrees, reviews, and structured validation (30+ tools)
+- **[Skills Tools](/docs/packages/opencode-plugin/skills)** - Knowledge injection system with bundled and custom skills
+- **Hivemind Memory** - `hivemind_store`, `hivemind_find`, `hivemind_get`, `hivemind_validate`, `hivemind_sync` for unified learnings and session memory (see [Memory](/docs/packages/swarm-mail/memory))
 
-- **[Beads Tools](/docs/packages/opencode-plugin/beads)** - Git-backed issue tracking (8 tools)
-- **[Swarm Tools](/docs/packages/opencode-plugin/swarm)** - Task orchestration and parallel coordination (20+ tools)
-- **[Skills Tools](/docs/packages/opencode-plugin/skills)** - Knowledge injection system (8 tools)
+> **Naming:** Work items are **cells** in the **Hive**; tools use `hive_*`. Legacy `beads_*` tool names remain as deprecated aliases that log a warning — use `hive_*` instead.
 
 ## Quick Start
 
-### Basic Beads Workflow
+### Basic Hive Workflow
 
 ```typescript
 // Session start
-beads_ready()                              // What's next?
-beads_query({ status: "in_progress" })     // What's mid-flight?
+hive_ready()                              // What's next?
+hive_query({ status: "in_progress" })     // What's mid-flight?
 
-// Start work
-beads_start({ id: "bd-123" })
+// Start work (cell IDs use the project slug prefix)
+hive_start({ id: "swarm-mail-lf2p4u-abc123" })
 
 // Complete
-beads_close({
-  id: "bd-123",
+hive_close({
+  id: "swarm-mail-lf2p4u-abc123",
   reason: "Done: OAuth implemented with refresh"
 })
 
 // Session end (MANDATORY)
-beads_sync()
+hive_session_end({ handoff_notes: "OAuth done. Next: docs." })
+hive_sync()
 ```
 
 ### Swarm Coordination
@@ -53,14 +57,14 @@ swarm_init({ project_path: "/my/project" })
 // 2. Decompose task
 const prompt = swarm_decompose({
   task: "Add OAuth authentication",
-  max_subtasks: 5,
   query_cass: true
 })
 
-// 3. Create epic + subtasks
-beads_create_epic({
+// 3. Validate and create epic + subtasks
+const validation = swarm_validate_decomposition({ response: agentResponse })
+hive_create_epic({
   epic_title: "User Authentication",
-  subtasks: [...]
+  subtasks: validation.data.subtasks
 })
 
 // 4. Each worker agent completes via swarm_complete
@@ -73,23 +77,22 @@ beads_create_epic({
 skills_list()
 
 // Load skill for current task
-skills_use({
-  name: "testing-patterns",
-  context: "Breaking dependencies in AuthService"
-})
+skills_use({ name: "testing-patterns" })
 ```
 
 ## Architecture
 
 The plugin is built on three core primitives:
 
-1. **Beads** - Git-backed JSONL issue tracker for persistent work tracking
-2. **Swarm Mail** - Event-sourced messaging with file reservations
-3. **Learning Systems** - Pattern maturity, confidence decay, outcome tracking
+1. **Hive** - Cell tracking backed by the global libSQL database (`~/.config/swarm-tools/swarm.db`), with `.hive/*.jsonl` synced to git via `hive_sync`
+2. **Swarm Mail** - Event-sourced messaging with file reservations and worktree isolation
+3. **Learning Systems** - Pattern maturity, confidence decay, outcome tracking, and Hivemind memory
 
 ## Next Steps
 
-- [Beads Tools Reference](/docs/packages/opencode-plugin/beads) - Complete beads API
-- [Swarm Tools Reference](/docs/packages/opencode-plugin/swarm) - Decomposition and coordination
+- [Hive Tools Reference](/docs/packages/opencode-plugin/hive) - Complete `hive_*` API
+- [Swarm Tools Reference](/docs/packages/opencode-plugin/swarm) - Decomposition, coordination, and utility tools
 - [Skills Tools Reference](/docs/packages/opencode-plugin/skills) - Knowledge injection
-- [Swarm Mail Architecture](/docs/packages/swarm-mail) - Event sourcing internals
+- [Swarm Mail Architecture](/docs/packages/swarm-mail/architecture) - Event sourcing internals
+- [Quickstart](/docs/getting-started/quickstart) - Install and run your first swarm
+- [Walkthrough](/docs/getting-started/walkthrough) - End-to-end swarm walkthrough
