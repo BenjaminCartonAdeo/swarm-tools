@@ -85,6 +85,7 @@ export interface ParsedArgs {
   json: boolean;
   help: boolean;
   showVersion: boolean;
+  installDeps: boolean;
 }
 
 export function parseArgs(argv: string[]): ParsedArgs {
@@ -93,12 +94,15 @@ export function parseArgs(argv: string[]): ParsedArgs {
     json: false,
     help: false,
     showVersion: false,
+    installDeps: false,
   };
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--global" || arg === "-g") {
       parsed.global = true;
+    } else if (arg === "--install-deps") {
+      parsed.installDeps = true;
     } else if (arg === "--json") {
       parsed.json = true;
     } else if (arg === "--help" || arg === "-h") {

@@ -15,10 +15,12 @@ import {
 
 const dirs: string[] = [];
 
-function tempTarget(): string {
+function tempTarget(stubDeps = true): string {
   const root = mkdtempSync(join(tmpdir(), "swarmx-install-"));
   dirs.push(root);
-  return join(root, ".opencode");
+  const target = join(root, ".opencode");
+  if (stubDeps) stubRuntimeDependency(target);
+  return target;
 }
 
 function stubRuntimeDependency(target: string): void {
@@ -63,9 +65,47 @@ describe("swarmx install", () => {
     const target = tempTarget();
     await install({ target, assetsDir: resolveAssetsDir() });
     await install({ target, assetsDir: resolveAssetsDir() });
-    stubRuntimeDependency(target);
     const doctorResult = await doctor({ target, assetsDir: resolveAssetsDir() });
     expect(doctorResult.ok).toBe(true);
+  });
+
+  test("reports an actionable issue when the runtime dependency is missing", async () => {
+    const target = tempTarget(false);
+    const result = await install({ target, assetsDir: resolveAssetsDir() });
+    expect(result.ok).toBe(false);
+    expect(result.issues?.[0]).toContain("missing runtime dependency");
+    expect(result.issues?.[0]).toContain("bun install");
+    expect(existsSync(join(target, "plugins/swarmx.js"))).toBe(true);
+  });
+
+  test("installDeps runs the target package manager to install @libsql/client", async () => {
+    const target = tempTarget(false);
+    let receivedTarget = "";
+    const result = await install({
+      target,
+      assetsDir: resolveAssetsDir(),
+      installDeps: true,
+      dependencyInstaller: (installTarget) => {
+        receivedTarget = installTarget;
+        stubRuntimeDependency(installTarget);
+        return undefined;
+      },
+    });
+    expect(receivedTarget).toBe(target);
+    expect(result.ok).toBe(true);
+    expect(result.issues).toBeUndefined();
+  });
+
+  test("installDeps reports the package manager failure detail", async () => {
+    const target = tempTarget(false);
+    const result = await install({
+      target,
+      assetsDir: resolveAssetsDir(),
+      installDeps: true,
+      dependencyInstaller: () => "network unavailable",
+    });
+    expect(result.ok).toBe(false);
+    expect(result.issues?.[0]).toContain("bun install failed: network unavailable");
   });
 });
 
@@ -83,9 +123,18 @@ describe("swarmx upgrade", () => {
     expect(result.updated).toContain("agents/swarm/swarm-worker.md");
     expect(readFileSync(file, "utf8")).not.toBe("tampered content");
 
-    stubRuntimeDependency(target);
     const doctorResult = await doctor({ target, assetsDir: resolveAssetsDir() });
     expect(doctorResult.ok).toBe(true);
+  });
+
+  test("reports the actionable dependency fix when upgrade leaves the plugin unloadable", async () => {
+    const target = tempTarget(false);
+    await install({ target, assetsDir: resolveAssetsDir() });
+    writeFileSync(join(target, "bun.lock"), "{}\n");
+    const result = await upgrade({ target, assetsDir: resolveAssetsDir() });
+    expect(result.ok).toBe(false);
+    expect(result.issues?.[0]).toContain("cd ");
+    expect(result.issues?.[0]).toContain("bun install --frozen-lockfile");
   });
 });
 
@@ -210,12 +259,15 @@ describe("swarmx doctor", () => {
     expect(result.issues?.some((i) => i.includes("modified") || i.includes("outdated"))).toBe(true);
   });
 
-  test("reports a missing runtime dependency when the plugin cannot resolve @libsql/client", async () => {
-    const target = tempTarget();
+  test("reports a missing runtime dependency with the exact remediation command", async () => {
+    const target = tempTarget(false);
     await install({ target, assetsDir: resolveAssetsDir() });
+    writeFileSync(join(target, "bun.lock"), "{}\n");
     const result = await doctor({ target, assetsDir: resolveAssetsDir() });
     expect(result.ok).toBe(false);
-    expect(result.issues?.some((i) => i.includes("missing runtime dependency"))).toBe(true);
+    const issue = result.issues?.find((i) => i.includes("missing runtime dependency"));
+    expect(issue).toBeDefined();
+    expect(issue).toContain(`cd ${JSON.stringify(target)} && bun install --frozen-lockfile`);
   });
 });
 

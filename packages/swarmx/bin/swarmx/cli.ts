@@ -40,6 +40,7 @@ Lifecycle operator commands (CLI-only; exit 0 success, 1 refusal, 2 usage):
 Options:
   --global, -g            Use global OpenCode directory
   --target, --dir, -t     Target .opencode directory
+  --install-deps          Run bun install in the target when @libsql/client is missing
   --assets-dir            Override assets directory (tests)
   --json                  JSON output
   --version, -v           Show version
@@ -65,6 +66,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     target: parsed.target,
     assetsDir: parsed.assetsDir,
     version: parsed.version,
+    installDeps: parsed.installDeps,
   };
 
   try {

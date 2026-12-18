@@ -18,6 +18,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -38,6 +39,10 @@ export interface InstallOptions {
   assetsDir?: string;
   cwd?: string;
   version?: string;
+  /** Run the target package manager install when a runtime dependency is missing. */
+  installDeps?: boolean;
+  /** Test seam overriding the package manager invocation. */
+  dependencyInstaller?: (target: string) => string | undefined;
 }
 
 export interface CommandResult {
@@ -297,14 +302,19 @@ export async function install(opts: InstallOptions = {}): Promise<CommandResult>
   };
   writeManifest(target, manifest);
 
+  const dependencyIssue = ensureRuntimeDependency(target, opts);
   return {
-    ok: true,
+    ok: dependencyIssue === undefined,
     command: "install",
     target,
     version,
     scope,
-    message: `Installed ${Object.keys(assets).length} assets`,
+    message:
+      dependencyIssue === undefined
+        ? `Installed ${Object.keys(assets).length} assets`
+        : `Installed ${Object.keys(assets).length} assets; 1 issue(s) found`,
     files: copied,
+    ...(dependencyIssue === undefined ? {} : { issues: [dependencyIssue] }),
   };
 }
 
@@ -387,20 +397,26 @@ export async function upgrade(opts: InstallOptions = {}): Promise<CommandResult>
   };
   writeManifest(target, manifest);
 
+  const dependencyIssue = ensureRuntimeDependency(target, opts);
+  const baseMessage =
+    `Updated ${updated.length} assets` +
+    (removed.length ? `, removed ${removed.length}` : "") +
+    (kept.length ? `, kept ${kept.length} modified (see kept)` : "");
   return {
-    ok: true,
+    ok: dependencyIssue === undefined,
     command: "upgrade",
     target,
     version,
     scope,
     message:
-      `Updated ${updated.length} assets` +
-      (removed.length ? `, removed ${removed.length}` : "") +
-      (kept.length ? `, kept ${kept.length} modified (see kept)` : ""),
+      dependencyIssue === undefined
+        ? baseMessage
+        : `${baseMessage}; 1 issue(s) found`,
     updated,
     removed,
     kept,
     files: files,
+    ...(dependencyIssue === undefined ? {} : { issues: [dependencyIssue] }),
   };
 }
 
@@ -416,6 +432,58 @@ function resolvesRuntimeDependency(target: string, specifier: string): boolean {
   } catch {
     return false;
   }
+}
+
+function runtimeDependencyRemediation(target: string): string {
+  const command = existsSync(join(target, "bun.lock"))
+    ? "bun install --frozen-lockfile"
+    : "bun install";
+  return `cd ${JSON.stringify(target)} && ${command}`;
+}
+
+function runtimeDependencyResolved(target: string): boolean {
+  if (resolvesRuntimeDependency(target, "@libsql/client")) return true;
+  // A failed require resolution can be cached for the process lifetime; the
+  // package manager may have just created the dependency, so also check the
+  // canonical hoisted path before reporting it missing.
+  return existsSync(join(target, "node_modules", "@libsql", "client", "package.json"));
+}
+
+/** `undefined` when the bundle can resolve `@libsql/client`, else an actionable issue. */
+function runtimeDependencyIssue(target: string): string | undefined {
+  if (!existsSync(join(target, "plugins", "swarmx.js"))) return undefined;
+  if (runtimeDependencyResolved(target)) return undefined;
+  return (
+    "missing runtime dependency: @libsql/client cannot be resolved from plugins/swarmx.js; " +
+    `the plugin will not load. Fix: ${runtimeDependencyRemediation(target)}`
+  );
+}
+
+function runDependencyInstall(target: string): string | undefined {
+  const args = existsSync(join(target, "bun.lock"))
+    ? ["install", "--frozen-lockfile"]
+    : ["install"];
+  const proc = spawnSync("bun", args, { cwd: target, encoding: "utf8" });
+  if (proc.error !== undefined) return proc.error.message;
+  if (proc.status === 0) return undefined;
+  const detail = (proc.stderr || proc.stdout || "").trim();
+  return detail.length === 0
+    ? `bun exited with status ${proc.status ?? "unknown"}`
+    : detail.split("\n").slice(-5).join(" | ");
+}
+
+/**
+ * Verifies the runtime dependency after copying the plugin bundle.
+ * With `installDeps=true` it runs the target package manager first; otherwise
+ * it returns an actionable issue so the caller never reports a loadable plugin.
+ */
+function ensureRuntimeDependency(target: string, opts: InstallOptions): string | undefined {
+  const issue = runtimeDependencyIssue(target);
+  if (issue === undefined || opts.installDeps !== true) return issue;
+  const failure = (opts.dependencyInstaller ?? runDependencyInstall)(target);
+  const after = runtimeDependencyIssue(target);
+  if (after === undefined) return undefined;
+  return failure === undefined ? after : `${after} (bun install failed: ${failure})`;
 }
 
 export async function doctor(opts: InstallOptions = {}): Promise<CommandResult & { issues: string[] }> {
@@ -461,14 +529,8 @@ export async function doctor(opts: InstallOptions = {}): Promise<CommandResult &
 
   // The plugin bundle keeps @libsql/client external: without it the plugin
   // fails to load at startup, so this must be a hard doctor failure.
-  if (
-    existsSync(join(target, "plugins", "swarmx.js")) &&
-    !resolvesRuntimeDependency(target, "@libsql/client")
-  ) {
-    issues.push(
-      "missing runtime dependency: @libsql/client cannot be resolved from plugins/swarmx.js; the plugin will not load (install it in <target>/node_modules)",
-    );
-  }
+  const dependencyIssue = runtimeDependencyIssue(target);
+  if (dependencyIssue !== undefined) issues.push(dependencyIssue);
 
   // Check manifest entries not in source
   if (manifest) {
