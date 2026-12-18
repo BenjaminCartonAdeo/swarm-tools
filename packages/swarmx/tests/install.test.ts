@@ -69,31 +69,36 @@ describe("swarmx install", () => {
     expect(doctorResult.ok).toBe(true);
   });
 
-  test("reports an actionable issue when the runtime dependency is missing", async () => {
+  test("reports an actionable issue and writes nothing when the runtime dependency is missing", async () => {
     const target = tempTarget(false);
     const result = await install({ target, assetsDir: resolveAssetsDir() });
     expect(result.ok).toBe(false);
     expect(result.issues?.[0]).toContain("missing runtime dependency");
     expect(result.issues?.[0]).toContain("bun install");
-    expect(existsSync(join(target, "plugins/swarmx.js"))).toBe(true);
+    expect(existsSync(join(target, "plugins/swarmx.js"))).toBe(false);
+    expect(existsSync(join(target, ".swarmx/manifest.json"))).toBe(false);
   });
 
-  test("installDeps runs the target package manager to install @libsql/client", async () => {
+  test("installDeps runs the target package manager before copying the plugin", async () => {
     const target = tempTarget(false);
     let receivedTarget = "";
+    let pluginExistedDuringInstall: boolean | undefined;
     const result = await install({
       target,
       assetsDir: resolveAssetsDir(),
       installDeps: true,
       dependencyInstaller: (installTarget) => {
         receivedTarget = installTarget;
+        pluginExistedDuringInstall = existsSync(join(installTarget, "plugins/swarmx.js"));
         stubRuntimeDependency(installTarget);
         return undefined;
       },
     });
     expect(receivedTarget).toBe(target);
+    expect(pluginExistedDuringInstall).toBe(false);
     expect(result.ok).toBe(true);
     expect(result.issues).toBeUndefined();
+    expect(existsSync(join(target, "plugins/swarmx.js"))).toBe(true);
   });
 
   test("installDeps reports the package manager failure detail", async () => {
@@ -106,6 +111,7 @@ describe("swarmx install", () => {
     });
     expect(result.ok).toBe(false);
     expect(result.issues?.[0]).toContain("bun install failed: network unavailable");
+    expect(existsSync(join(target, "plugins/swarmx.js"))).toBe(false);
   });
 });
 
@@ -127,14 +133,21 @@ describe("swarmx upgrade", () => {
     expect(doctorResult.ok).toBe(true);
   });
 
-  test("reports the actionable dependency fix when upgrade leaves the plugin unloadable", async () => {
-    const target = tempTarget(false);
+  test("reports the actionable dependency fix without touching the existing install", async () => {
+    const target = tempTarget();
     await install({ target, assetsDir: resolveAssetsDir() });
+    const pluginBefore = readFileSync(join(target, "plugins/swarmx.js"));
+    const asset = join(target, "agents/swarm/swarm-worker.md");
+    const assetBefore = readFileSync(asset);
+    rmSync(join(target, "node_modules"), { recursive: true, force: true });
     writeFileSync(join(target, "bun.lock"), "{}\n");
+
     const result = await upgrade({ target, assetsDir: resolveAssetsDir() });
     expect(result.ok).toBe(false);
     expect(result.issues?.[0]).toContain("cd ");
     expect(result.issues?.[0]).toContain("bun install --frozen-lockfile");
+    expect(readFileSync(join(target, "plugins/swarmx.js"))).toEqual(pluginBefore);
+    expect(readFileSync(asset)).toEqual(assetBefore);
   });
 });
 
@@ -260,8 +273,9 @@ describe("swarmx doctor", () => {
   });
 
   test("reports a missing runtime dependency with the exact remediation command", async () => {
-    const target = tempTarget(false);
+    const target = tempTarget();
     await install({ target, assetsDir: resolveAssetsDir() });
+    rmSync(join(target, "node_modules"), { recursive: true, force: true });
     writeFileSync(join(target, "bun.lock"), "{}\n");
     const result = await doctor({ target, assetsDir: resolveAssetsDir() });
     expect(result.ok).toBe(false);
