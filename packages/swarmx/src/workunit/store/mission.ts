@@ -12,9 +12,10 @@ import { isRecord } from "./shared.js";
 import { transitionWorkUnit } from "./transitions.js";
 import { startPublishing } from "./unit.js";
 import type { MissionCloseFence } from "./types.js";
+import { TERMINAL_WORK_UNIT_STATES } from "../schema.js";
 
 export const TERMINAL_WORK_UNIT_STATES_SQL =
-  "('DONE', 'CHANGES_REQUESTED', 'REJECTED', 'CANCELLED', 'ABANDONED', 'REVOKED', 'FAILED')";
+  `(${TERMINAL_WORK_UNIT_STATES.map((state) => `'${state}'`).join(", ")})`;
 
 /** Grace window (plan §3.2) applied when a mission closes without an explicit `close_grace_ms`. */
 export const DEFAULT_CLOSE_GRACE_MS = 120_000;

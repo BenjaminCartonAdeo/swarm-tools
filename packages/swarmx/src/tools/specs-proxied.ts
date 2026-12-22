@@ -474,8 +474,23 @@ const WORKTREE_REVIEW_SPECS: readonly ToolSpec[] = [
       project_path: str("Absolute path to project root"),
       task_id: str("Task/bead ID to clean up"),
       cleanup_all: bool("Remove all worktrees for this project"),
+      force: bool("Explicitly allow forceful removal (required for cleanup_all)"),
+      discard: bool("Discard uncommitted work - only allowed when a checkpoint ref exists"),
+      merged_commit: str("Commit returned by swarm_worktree_merge"),
+      checkpoint_cell: str("Cell ID used to find checkpoint refs (defaults to task_id)"),
     },
     ["project_path"],
+  ),
+  backend(
+    "swarm_worktree_checkpoint",
+    "Checkpoint a worktree before merge/cleanup/reset: commits WIP changes and creates refs/swarmx/checkpoints/<cell>/<attempt>.",
+    {
+      project_path: str("Absolute path to project root"),
+      task_id: str("Task/bead ID whose worktree to checkpoint"),
+      cell: str("Cell ID used in the checkpoint ref and WIP commit message (defaults to task_id)"),
+      attempt: num("Attempt number used in the checkpoint ref and WIP commit message (defaults to 1)", { integer: true, minimum: 1 }),
+    },
+    ["project_path", "task_id"],
   ),
   backend(
     "swarm_worktree_list",

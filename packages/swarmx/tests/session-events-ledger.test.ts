@@ -115,6 +115,37 @@ describe("P6 ledger projection: the JSONL record is derived from swarmx_events",
     expect(written[0]?.payload).toEqual({ enriched: true });
   });
 
+  test("two distinct ledger events with the same JSONL projection are both written", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "swarmx-ledger-duplicates-"));
+    const output = join(dir, "ses-1.jsonl");
+    try {
+      await withDb(async (db) => {
+        const entry = sessionEventToLedgerEntry(DECISION);
+        for (const eventId of ["evt-duplicate-1", "evt-duplicate-2"]) {
+          await db.query(
+            `INSERT INTO swarmx_events
+               (event_id, mission_pk, unit_id, cell_id, type, code, actor, payload_json, at, correlation_id)
+             VALUES (?, 'm-1', NULL, 'cell-1', ?, ?, ?, ?, ?, ?)`,
+            [eventId, entry.type, entry.code ?? null, entry.actor ?? null, entry.payloadJson, entry.at, entry.correlationId ?? null],
+          );
+        }
+
+        const first = await projectLedgerToSessionJsonl(db, { sessionId: "ses-1", outputPath: output });
+        expect(first).toMatchObject({ rows: 2, written: 2 });
+
+        const second = await projectLedgerToSessionJsonl(db, { sessionId: "ses-1", outputPath: output });
+        expect(second.written).toBe(0);
+
+        const lines = readFileSync(output, "utf-8").trim().split("\n");
+        expect(lines).toHaveLength(2);
+        expect(lines[0]).toBe(lines[1]);
+        expect(JSON.parse(lines[0] as string)).toEqual(DECISION);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("projectLedgerToSessionJsonl derives the file from the ledger and is idempotent", async () => {
     const dir = mkdtempSync(join(tmpdir(), "swarmx-ledger-"));
     const output = join(dir, "ses-1.jsonl");

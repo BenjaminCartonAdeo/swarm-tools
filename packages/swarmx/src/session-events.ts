@@ -449,10 +449,15 @@ export interface LedgerProjectionOptions {
   readonly outputPath?: string;
 }
 
-function existingLines(path: string): Set<string> {
-  if (!existsSync(path)) return new Set();
+function existingLineCounts(path: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  if (!existsSync(path)) return counts;
   const content = readFileSync(path, "utf-8");
-  return new Set(content.split("\n").filter((line) => line.length > 0));
+  for (const line of content.split("\n")) {
+    if (line.length === 0) continue;
+    counts.set(line, (counts.get(line) ?? 0) + 1);
+  }
+  return counts;
 }
 
 /**
@@ -487,12 +492,15 @@ export async function projectLedgerToSessionJsonl(
     .map(projectLedgerRowToSessionEvent)
     .filter((event) => options.sessionId === undefined || event.session_id === options.sessionId);
   const path = options.outputPath ?? sessionEventPath(options.sessionId ?? "unknown");
-  const seen = existingLines(path);
+  const remaining = existingLineCounts(path);
   const missing: string[] = [];
   for (const event of events) {
     const line = JSON.stringify(event);
-    if (seen.has(line)) continue;
-    seen.add(line);
+    const already = remaining.get(line) ?? 0;
+    if (already > 0) {
+      remaining.set(line, already - 1);
+      continue;
+    }
     missing.push(line);
   }
   if (missing.length > 0) {

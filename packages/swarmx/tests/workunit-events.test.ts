@@ -329,6 +329,63 @@ describe("P0 event ledger: every writer goes through the transition primitive", 
     });
   });
 
+  test("a replay of bind repairs a missing ledger event", async () => {
+    await withDb(async (db) => {
+      await seedUnit(db, "u-bind-heal", "BOUND", 2);
+      await db.query(
+        "UPDATE swarmx_work_units SET worker_session = ?, worker_agent = ? WHERE id = ?",
+        ["s-w", "swarm-worker", "u-bind-heal"],
+      );
+      await db.query("DELETE FROM swarmx_events WHERE unit_id = ?", ["u-bind-heal"]);
+
+      const replayed = await bindWorkUnit(db, {
+        unitId: "u-bind-heal",
+        expectedState: "RESERVED",
+        unitFence: 1,
+        workerSessionId: "s-w",
+        workerAgent: "swarm-worker",
+      });
+      expect(replayed.state).toBe("BOUND");
+
+      const events = await db.query<{ code: string }>(
+        "SELECT code FROM swarmx_events WHERE unit_id = ?", ["u-bind-heal"],
+      );
+      expect(events.rows.map((event) => event.code)).toEqual(["worker_bound"]);
+
+      await bindWorkUnit(db, {
+        unitId: "u-bind-heal",
+        expectedState: "RESERVED",
+        unitFence: 1,
+        workerSessionId: "s-w",
+        workerAgent: "swarm-worker",
+      });
+      const replayEvents = await db.query<{ code: string }>(
+        "SELECT code FROM swarmx_events WHERE unit_id = ?", ["u-bind-heal"],
+      );
+      expect(replayEvents.rows.map((event) => event.code)).toEqual(["worker_bound"]);
+    });
+  });
+
+  test("startPublishing adopts a concurrent terminal transition", async () => {
+    await withDb(async (db) => {
+      await seedUnit(db, "u-terminal", "APPROVED", 1);
+      await transitionWorkUnit(db, {
+        unitId: "u-terminal",
+        expectedState: "APPROVED",
+        unitFence: 1,
+        nextState: "CANCELLED",
+        patch: { kind: "cancel", reason: "mission_closed" },
+      });
+
+      const adopted = await startPublishing(db, { unitId: "u-terminal", unitFence: 1 });
+      expect(adopted.state).toBe("CANCELLED");
+      const events = await db.query<{ code: string }>(
+        "SELECT code FROM swarmx_events WHERE unit_id = ? ORDER BY at, rowid", ["u-terminal"],
+      );
+      expect(events.rows.map((event) => event.code)).toEqual(["unit_cancelled"]);
+    });
+  });
+
   test("replaying startPublishing or blockReview does not duplicate the event", async () => {
     await withDb(async (db) => {
       await seedUnit(db, "u-3", "APPROVED", 1);

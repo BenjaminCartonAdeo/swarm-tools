@@ -301,8 +301,10 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
       const stateBefore = unit.state;
       // An APPROVED unit has effects planned but no publish in flight: promote it so the
       // settle below can drain them instead of reporting a no-op forever.
-      if (unit.state === "APPROVED") {
-        await startPublishing(db, { unitId: unit.id, unitFence: Number(unit.fence) });
+      let currentUnit = unit;
+      if (currentUnit.state === "APPROVED") {
+        currentUnit = await startPublishing(db, { unitId: currentUnit.id, unitFence: Number(currentUnit.fence) });
+        if (currentUnit.state !== "PUBLISHING") continue;
       }
       const settled = await settleEffects(unit.id, { maxAttempts, waitForPeers: true });
       const stateAfter = settled.unit.state;

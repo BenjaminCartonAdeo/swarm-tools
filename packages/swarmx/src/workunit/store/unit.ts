@@ -1,6 +1,7 @@
 import type { DatabaseAdapter } from "swarm-mail";
 import {
   LEGAL_WORK_UNIT_TRANSITIONS,
+  TERMINAL_WORK_UNIT_STATES,
   type TransitionFence,
   type WorkUnit,
   type WorkUnitState,
@@ -73,6 +74,20 @@ export async function bindWorkUnit(
     });
   } catch (error) {
     const current = await getWorkUnit(db, input.unitId);
+    if (
+      current !== null &&
+      current.state === "BOUND" &&
+      current.fence === input.unitFence + 1 &&
+      current.worker_session === input.workerSessionId &&
+      current.worker_agent === input.workerAgent
+    ) {
+      await recordReplayedTransition(db, {
+        unit: current,
+        from: input.expectedState,
+        patch: { kind: "bind", workerSession: input.workerSessionId, workerAgent: input.workerAgent },
+      });
+      return current;
+    }
     if (current !== null && current.state === input.expectedState && current.fence === input.unitFence
       && current.worker_agent !== input.workerAgent) {
       throw new AssignmentMismatchError();
@@ -329,6 +344,13 @@ export async function startPublishing(
     const current = await getWorkUnit(db, input.unitId);
     // A row already DONE is returned as-is: its history cannot be rebuilt from one patch.
     if (current !== null && current.fence > input.unitFence && current.state === "DONE") return current;
+    if (
+      current !== null &&
+      current.fence > input.unitFence &&
+      (TERMINAL_WORK_UNIT_STATES as readonly WorkUnitState[]).includes(current.state)
+    ) {
+      return current;
+    }
     if (current !== null && current.fence > input.unitFence && current.state === "PUBLISHING") {
       await recordReplayedTransition(db, { unit: current, from: "APPROVED", patch: { kind: "start_publish" } });
       return current;

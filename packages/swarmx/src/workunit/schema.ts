@@ -19,6 +19,16 @@ export type WorkUnitState =
   | "REVOKED"
   | "FAILED";
 
+export const TERMINAL_WORK_UNIT_STATES = [
+  "DONE",
+  "CHANGES_REQUESTED",
+  "REJECTED",
+  "CANCELLED",
+  "ABANDONED",
+  "REVOKED",
+  "FAILED",
+] as const satisfies readonly WorkUnitState[];
+
 export type MissionState = "OPEN" | "CLOSING" | "FINISHED" | "CLOSED_INCOMPLETE" | "CANCELLED" | "ABANDONED";
 export type MissionOutcome = "delivered" | "incomplete" | "cancelled" | "abandoned";
 export type CloseIntent = "finish" | "cancel" | "abandon";
