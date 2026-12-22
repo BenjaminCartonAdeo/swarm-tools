@@ -291,7 +291,7 @@ async function runNativeMissionStatus(
         : null;
       if (typeof meta?.cancel?.reason === "string") cancelReason = meta.cancel.reason;
     } catch {
-      // Malformed persisted metadata must not hide the rest of the mission status.
+      // swarmx: intentional-swallow malformed stored metadata must not throw from the status row map
     }
     return {
       sessionID: state.sessionID,
