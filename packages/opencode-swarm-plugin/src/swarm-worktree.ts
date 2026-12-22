@@ -759,9 +759,20 @@ export const swarm_worktree_merge = tool({
     }
 
     // Record the merged HEAD so cleanup can prove it is safe to remove.
-    await Bun.$`git -C ${args.project_path} update-ref ${getMergedRef(args.task_id)} ${worktreeHead}`
+    const refResult = await Bun.$`git -C ${args.project_path} update-ref ${getMergedRef(args.task_id)} ${worktreeHead}`
       .quiet()
       .nothrow();
+    if (refResult.exitCode !== 0) {
+      const result: WorktreeResult = {
+        success: false,
+        error_code: "merged_ref_write_failed",
+        task_id: args.task_id,
+        worktree_path: worktreePath,
+        merged_commit: worktreeHead,
+        error: `Cherry-picks applied but the merged ref could not be written: ${refResult.stderr.toString().trim()}. Run swarm_worktree_checkpoint then cleanup, or create the ref with git update-ref.`,
+      };
+      return JSON.stringify(result, null, 2);
+    }
 
     const result: WorktreeResult = {
       success: true,
@@ -973,9 +984,24 @@ export const swarm_worktree_cleanup = tool({
     const head = await getCurrentCommit(worktreePath);
     const dirty = await hasUncommittedChanges(worktreePath);
     const checkpointCell = args.checkpoint_cell ?? args.task_id;
-    const mergedCommit =
-      args.merged_commit ??
-      (await resolveRef(args.project_path, getMergedRef(args.task_id)));
+    const recordedMerge = await resolveRef(
+      args.project_path,
+      getMergedRef(args.task_id),
+    );
+    if (
+      args.merged_commit !== undefined &&
+      args.merged_commit !== recordedMerge
+    ) {
+      const result: WorktreeResult = {
+        success: false,
+        task_id: args.task_id,
+        worktree_path: worktreePath,
+        error_code: "merge_proof_unverified",
+        error: `Refusing to remove ${worktreePath}: merged_commit ${shortCommit(args.merged_commit)} does not match any recorded merge ref - merge, run swarm_worktree_checkpoint, or pass discard:true`,
+      };
+      return JSON.stringify(result, null, 2);
+    }
+    const mergedCommit = recordedMerge;
 
     const refusal = await removalRefusal({
       projectPath: args.project_path,

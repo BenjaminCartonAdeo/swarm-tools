@@ -813,6 +813,30 @@ describe("swarm_worktree_cleanup guards", () => {
     expect(JSON.parse(forced).success).toBe(true);
   });
 
+  it("refuses a caller-supplied merged_commit with no recorded merge ref", async () => {
+    if (!testDir) return;
+
+    const taskId = "bd-unproven-merge";
+    const createResult = await swarm_worktree_create.execute(
+      { project_path: testDir, task_id: taskId, start_commit: startCommit },
+      mockContext,
+    );
+    const { worktree_path } = JSON.parse(createResult);
+    writeFileSync(join(worktree_path, "unmerged.ts"), "export const unmerged = true;\n");
+    await Bun.$`git add .`.cwd(worktree_path).quiet();
+    await Bun.$`git commit -m "Unmerged work"`.cwd(worktree_path).quiet();
+    const head = await getHeadCommit(worktree_path);
+
+    const result = await swarm_worktree_cleanup.execute(
+      { project_path: testDir, task_id: taskId, merged_commit: head },
+      mockContext,
+    );
+    const parsed = JSON.parse(result);
+    expect(parsed.success).toBe(false);
+    expect(parsed.error_code).toBe("merge_proof_unverified");
+    expect(existsSync(worktree_path)).toBe(true);
+  });
+
   it("refuses cleanup_all without force", async () => {
     if (!testDir) return;
 
@@ -1058,6 +1082,36 @@ describe("swarm_worktree_merge", () => {
     expect(parsed.success).toBe(false);
     expect(parsed.error_code).toBe("worktree_dirty");
     expect(parsed.error).toMatch(/checkpoint/i);
+  });
+
+  it("returns merged_ref_write_failed if update-ref cannot persist the proof", async () => {
+    if (!testDir) return;
+
+    const taskId = "bd-merge-ref-lock";
+    const createResult = await swarm_worktree_create.execute(
+      { project_path: testDir, task_id: taskId, start_commit: startCommit },
+      mockContext,
+    );
+    const { worktree_path } = JSON.parse(createResult);
+    writeFileSync(join(worktree_path, "merge-ref-work.ts"), "export const mergedRefWork = true;\n");
+    await Bun.$`git add .`.cwd(worktree_path).quiet();
+    await Bun.$`git commit -m "Merge ref work"`.cwd(worktree_path).quiet();
+
+    const lockDir = join(testDir, ".git/refs/swarmx/merged");
+    mkdirSync(lockDir, { recursive: true });
+    const lockPath = join(lockDir, `${taskId}.lock`);
+    writeFileSync(lockPath, "lock");
+
+    const result = await swarm_worktree_merge.execute(
+      { project_path: testDir, task_id: taskId, start_commit: startCommit },
+      mockContext,
+    );
+    const parsed = JSON.parse(result);
+    expect(parsed.success).toBe(false);
+    expect(parsed.error_code).toBe("merged_ref_write_failed");
+    expect(parsed.merged_commit).toMatch(/^[a-f0-9]{40}$/);
+
+    rmSync(lockPath, { force: true });
   });
 
   it("refuses cleanup when the worktree advanced past the merged commit", async () => {
