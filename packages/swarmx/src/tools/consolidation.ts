@@ -144,6 +144,7 @@ async function prepareConsolidationCell(
   const agent = canonicalAgentID(roster ?? [], SWARM_WORKER_AGENT_ID) ?? SWARM_WORKER_AGENT_ID;
   const protocolMode = roster === undefined ? "native" : protocolModeForAgent(roster, agent);
   if (protocolMode === "refused") {
+    // The deterministic operation_id lets a retry reuse a cell hive_create may already have created.
     throw new LocalToolError(
       "swarm_review_feedback",
       "runtime_unavailable",

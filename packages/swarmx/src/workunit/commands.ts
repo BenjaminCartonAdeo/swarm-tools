@@ -146,14 +146,14 @@ export function createMissionCommands(db: DatabaseAdapter, opts: MissionCommands
       });
     }
     if (mission.state !== "CLOSING") return mission;
-    if (intent === "cancel" && mission.close_intent === "finish") {
+    if (intent !== "finish" && mission.close_intent === "finish") {
       mission = await escalateMissionCloseIntent(db, {
         missionPk, expectedFence: Number(mission.fence), ownerSessionId: actor.sessionId, intent,
         ...(reason === undefined ? {} : { reason }), actor: actor.sessionId,
       });
     }
     const fence = { missionPk, expectedFence: Number(mission.fence), ownerSessionId: actor.sessionId };
-    if (intent !== "cancel") return finishMissionClose(db, fence);
+    if (intent === "finish") return finishMissionClose(db, fence);
     await cascadeMissionClose(db, { ...fence, intent });
     try {
       return await finishMissionClose(db, fence);

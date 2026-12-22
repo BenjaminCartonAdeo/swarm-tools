@@ -16,6 +16,7 @@ import { createSwarmxPlugin } from "../src/index";
 import { hiveFor } from "../src/hive-access";
 import { asProjectPath } from "../src/project-path";
 import { createMission } from "../src/workunit/mission";
+import { beginMissionClose } from "../src/workunit/store";
 import { closeIntentForFinish } from "../src/tools/budget";
 import type { WorkUnitState } from "../src/workunit/schema";
 import { createFakeContext } from "./helpers";
@@ -220,6 +221,8 @@ describe("swarm_finish on an unsuccessful mission", () => {
 
     const result = await rig.tool.execute({ abandon: true, reason_code: "blocked", reason: "NO-GO: 12 blockers" }, context());
     expect(result.output).toMatchObject({ finished: true, state: "ABANDONED", outcome: "abandoned" });
+    const unitResult = await rig.db.query("SELECT state FROM swarmx_work_units WHERE id = ?", ["unit-live"]);
+    expect((unitResult.rows[0] as { state: string }).state).toBe("ABANDONED");
 
     const row = await missionRow(rig.db, mission.id);
     expect(JSON.parse(String(row.meta_json))).toMatchObject({
@@ -227,6 +230,31 @@ describe("swarm_finish on an unsuccessful mission", () => {
       jira_key: "SPOM-1",
       cancel: { reason: "NO-GO: 12 blockers", actor: SESSION, at: expect.any(Number) },
     });
+  });
+
+  test("abandon escalates a closing finish and cascades its live units", async () => {
+    const rig = await createRig();
+    const epicID = await seedEpic(rig);
+    const mission = await seedMission(rig, epicID);
+    const live = await seedHiveCell(rig, { title: "live", parentID: epicID });
+    await seedUnit(rig, { id: "unit-live", missionPk: mission.id, cellID: live, state: "RESERVED" });
+
+    await beginMissionClose(rig.db, {
+      missionPk: mission.id,
+      expectedFence: Number(mission.fence),
+      ownerSessionId: SESSION,
+      intent: "finish",
+      actor: SESSION,
+    });
+    expect((await missionRow(rig.db, mission.id)).state).toBe("CLOSING");
+
+    const result = await rig.tool.execute(
+      { abandon: true, reason_code: "blocked", reason: "blocked by a live unit" },
+      context(),
+    );
+    expect(result.output).toMatchObject({ finished: true, state: "ABANDONED", outcome: "abandoned" });
+    const unitResult = await rig.db.query("SELECT state FROM swarmx_work_units WHERE id = ?", ["unit-live"]);
+    expect((unitResult.rows[0] as { state: string }).state).toBe("ABANDONED");
   });
 
   test("an abandon without a technical reason remains a voluntary cancellation", async () => {

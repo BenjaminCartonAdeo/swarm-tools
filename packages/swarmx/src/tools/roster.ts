@@ -159,7 +159,7 @@ export async function runSetAgent(
   if (entry === undefined) {
     throw new LocalToolError(
       "swarm_set_agent",
-      "invalid_input",
+      "agent_unknown",
       `agent "${requested}" is not in the roster; run swarm_roster for the exact ids`,
     );
   }
