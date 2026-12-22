@@ -89,6 +89,7 @@ export const LOCAL_SPECS: readonly ToolSpec[] = [
     {
       reason: str("Why the mission ends"),
       abandon: bool("Revoke all pending/succeeded attempts and force-close the mission"),
+      reason_code: enumOf(["blocked", "user"], "Why the mission is abandoned: blocked (technical) or user (voluntary)"),
       session_id: str("Target session ID (defaults to current session)"),
       all_sessions: bool("Abandon all active missions in the project"),
     },
