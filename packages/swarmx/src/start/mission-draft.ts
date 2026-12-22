@@ -286,6 +286,8 @@ async function finalizeDraft(
         cells: draft.cells.length,
         mode: draft.mode,
         unresolved: assessed.unresolved.length,
+        unresolved_cells: assessed.unresolved.slice(0, 20),
+        cell_keys: draft.cells.map((cell) => cell.key).slice(0, 50),
       },
     });
     return {
@@ -391,6 +393,7 @@ export async function persistDraft(
       hash: outcome.hash,
       cells: draft.cells.length,
       mode: draft.mode,
+      cell_keys: draft.cells.map((cell) => cell.key).slice(0, 50),
     },
   });
   return {

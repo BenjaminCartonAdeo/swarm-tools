@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 
 import { runLocalVerification } from "../../local-verification";
-import { SWARM_WORKER_AGENT_ID } from "../../roster";
+import { canonicalAgentID, SWARM_WORKER_AGENT_ID } from "../../roster";
 import { emitDecision } from "../../session-events";
 import { LocalToolError } from "../../types";
 import type {
@@ -220,9 +220,15 @@ export async function executeNativeReviewFeedback(
   if (approval && result.unit.state === "DONE") {
     try {
       // Native assignments hold the canonical roster id the dispatch gate binds against.
-      const consolidationAgent = (await loadRosterEntries(tool, runtime, context)).find(
-        (agent) => agent.id === SWARM_WORKER_AGENT_ID || agent.name === SWARM_WORKER_AGENT_ID,
-      )?.id ?? SWARM_WORKER_AGENT_ID;
+      const roster = await loadRosterEntries(tool, runtime, context);
+      const consolidationAgent = canonicalAgentID(roster, SWARM_WORKER_AGENT_ID);
+      if (consolidationAgent === undefined) {
+        throw new LocalToolError(
+          tool,
+          "runtime_unavailable",
+          `no roster agent matches ${SWARM_WORKER_AGENT_ID}; consolidation cannot be assigned`,
+        );
+      }
       consolidation = await nativeConsolidation(runtime, scope, {
         taskID, epicID: evidence.epicID, files, agentID: consolidationAgent,
       });

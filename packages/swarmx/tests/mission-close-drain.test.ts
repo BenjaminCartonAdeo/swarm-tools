@@ -220,4 +220,21 @@ describe("mission close drain and cell projection barrier", () => {
     const projection = await listMissionCellProjection(adapter, mission.id);
     expect(projection).toEqual([expect.objectContaining({ cell_id: "cell-a", state: "cancelled" })]);
   });
+
+  test("an abandon close intent ends ABANDONED with the abandoned outcome", async () => {
+    const { db: adapter, mission } = await missionWithCells(["cell-a"]);
+    const closing = await beginMissionClose(adapter, {
+      missionPk: mission.id,
+      expectedFence: Number(mission.fence),
+      ownerSessionId: mission.session_id,
+      intent: "abandon",
+    });
+    const finished = await finishMissionClose(adapter, {
+      missionPk: mission.id,
+      expectedFence: Number(closing.fence),
+      ownerSessionId: mission.session_id,
+    });
+    expect(finished.state).toBe("ABANDONED");
+    expect(finished.outcome).toBe("abandoned");
+  });
 });

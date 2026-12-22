@@ -4,7 +4,13 @@
  *
  * Behaviour is unchanged from the pre-split `catalog.ts` (Task 6, pass C2).
  */
-import { renderSubtaskPrompt, SWARM_WORKER_AGENT_ID } from "../roster";
+import {
+  canonicalAgentID,
+  loadProtocolRoster,
+  protocolModeForAgent,
+  renderSubtaskPrompt,
+  SWARM_WORKER_AGENT_ID,
+} from "../roster";
 import { isConsolidationCellFinished } from "../state";
 import {
   LocalToolError,
@@ -13,6 +19,7 @@ import {
   type ToolExecuteContextLike,
 } from "../types";
 import { getMission } from "../workunit/mission";
+import { saveCellSpec, type CellSpecInput } from "../workunit/specs";
 import type { EpicChildCell } from "./errors";
 import { parseBackendObject } from "./errors";
 import { listEpicChildCells, parseNativeConsolidation } from "./mission";
@@ -37,12 +44,45 @@ export function consolidationCreateArgs(input: {
   readonly title: string;
   readonly description: string;
   readonly epicID: string;
+  readonly operationID?: string;
 }): Record<string, unknown> {
   return {
     title: input.title,
     type: "task",
     description: input.description,
     parent_id: input.epicID,
+    ...(input.operationID === undefined ? {} : { operation_id: input.operationID }),
+  };
+}
+
+export function consolidationCellSpecInput(input: {
+  readonly cellID: string;
+  readonly missionPk: string;
+  readonly title: string;
+  readonly description: string;
+  readonly files: readonly string[];
+  readonly agent: string;
+  readonly prompt: string;
+  readonly protocolMode: ReturnType<typeof protocolModeForAgent>;
+  readonly createdAt: number;
+}): CellSpecInput {
+  return {
+    cellId: input.cellID,
+    missionPk: input.missionPk,
+    specKey: "consolidation",
+    spec: {
+      key: "consolidation",
+      title: input.title,
+      description: input.description,
+      files: [...input.files],
+      depends_on: [],
+      agent: input.agent,
+      kind: "work",
+    },
+    renderedPrompt: input.prompt,
+    protocolMode: input.protocolMode,
+    waived: [],
+    createdAt: input.createdAt,
   };
 }
 
@@ -60,6 +100,9 @@ async function prepareConsolidationCell(
     readonly sessionID: string;
     readonly epicID: string;
     readonly files: readonly string[];
+    readonly missionPk: string;
+    readonly missionID: string;
+    readonly db: Parameters<typeof saveCellSpec>[0];
   },
   cells: readonly EpicChildCell[],
 ): Promise<{ readonly cellID: string; readonly prompt: string }> {
@@ -80,7 +123,12 @@ async function prepareConsolidationCell(
   const created = await runToolForSession(
     runtime,
     "hive_create",
-    consolidationCreateArgs({ title, description, epicID: scope.epicID }),
+    consolidationCreateArgs({
+      title,
+      description,
+      epicID: scope.epicID,
+      operationID: `swarmx:${scope.missionID}:consolidation`,
+    }),
     scope.sessionID,
     60_000,
   );
@@ -92,6 +140,37 @@ async function prepareConsolidationCell(
       "hive_create returned no consolidation cell id",
     );
   }
+  const roster = await loadProtocolRoster(runtime);
+  const agent = canonicalAgentID(roster ?? [], SWARM_WORKER_AGENT_ID) ?? SWARM_WORKER_AGENT_ID;
+  const protocolMode = roster === undefined ? "native" : protocolModeForAgent(roster, agent);
+  if (protocolMode === "refused") {
+    // The deterministic operation_id lets a retry reuse a cell hive_create may already have created.
+    throw new LocalToolError(
+      "swarm_review_feedback",
+      "runtime_unavailable",
+      `agent ${agent} cannot receive the consolidation cell`,
+    );
+  }
+  const prompt = renderSubtaskPrompt({
+    cellID,
+    epicID: scope.epicID,
+    agent,
+    title,
+    description,
+    files,
+    ...(runtime.workerProtocol === undefined ? {} : { protocol: runtime.workerProtocol }),
+  });
+  await saveCellSpec(scope.db, consolidationCellSpecInput({
+    cellID,
+    missionPk: scope.missionPk,
+    title,
+    description,
+    files,
+    agent,
+    prompt,
+    protocolMode,
+    createdAt: Date.now(),
+  }));
   await assign(cellID);
   try {
     await runToolForSession(runtime, "hive_start", { id: cellID }, scope.sessionID, 60_000);
@@ -99,15 +178,6 @@ async function prepareConsolidationCell(
     // Best effort: the coordinator can start the cell before dispatching it. swarmx: intentional-swallow optional hive_start
   }
 
-  const prompt = renderSubtaskPrompt({
-    cellID,
-    epicID: scope.epicID,
-    agent: SWARM_WORKER_AGENT_ID,
-    title,
-    description,
-    files,
-    ...(runtime.workerProtocol === undefined ? {} : { protocol: runtime.workerProtocol }),
-  });
   return { cellID, prompt };
 }
 
@@ -135,7 +205,15 @@ export async function nativeConsolidation(
   const prepared = await prepareConsolidationCell(
     runtime,
     (cellID) => scope.runtime.commands.assignCell(actor, { missionPk: mission.id, cellId: cellID, agent: input.agentID }),
-    { projectID: scope.projectID, sessionID: scope.sessionID, epicID: input.epicID, files: input.files },
+    {
+      projectID: scope.projectID,
+      sessionID: scope.sessionID,
+      epicID: input.epicID,
+      files: input.files,
+      missionPk: mission.id,
+      missionID: mission.mission_id,
+      db: scope.runtime.db,
+    },
     cells,
   );
   const consolidation: ConsolidationState = {

@@ -1,4 +1,5 @@
 import {
+  canonicalAgentID,
   listRoster,
   resolveAgent,
   SWARM_WORKER_AGENT_ID,
@@ -44,21 +45,6 @@ function canonicalAgent(agent: RosterAgent): RosterAgent {
     mode: agent.mode,
     hidden: agent.hidden,
   };
-}
-
-function findRosterAgent(roster: readonly RosterAgent[], raw: string): RosterAgent | undefined {
-  const target = raw.trim().toLowerCase();
-  const targetSegment = target.split("/").pop() ?? target;
-  return roster.find((agent) => {
-    const id = agent.id.toLowerCase();
-    const name = agent.name.toLowerCase();
-    return (
-      id === target ||
-      name === target ||
-      (id.split("/").pop() ?? id) === targetSegment ||
-      (name.split("/").pop() ?? name) === targetSegment
-    );
-  });
 }
 
 function rosterContent(roster: readonly RosterAgent[]): string {
@@ -168,7 +154,8 @@ export async function runSetAgent(
   const requested = requireStringInput("swarm_set_agent", input, "agent");
   const rationale = optionalStringInput("swarm_set_agent", input, "rationale") ?? "";
   const roster = await loadRosterEntries("swarm_set_agent", runtime, context);
-  const entry = findRosterAgent(roster, requested);
+  const agentID = canonicalAgentID(roster, requested);
+  const entry = agentID === undefined ? undefined : roster.find((agent) => agent.id === agentID);
   if (entry === undefined) {
     throw new LocalToolError(
       "swarm_set_agent",

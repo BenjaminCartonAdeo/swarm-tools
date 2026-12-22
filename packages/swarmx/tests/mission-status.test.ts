@@ -101,6 +101,11 @@ interface MissionRow {
   sessionID: string;
   attempts: number;
   counts: unknown;
+  state: string;
+  outcome: string | null;
+  closeIntent: string | null;
+  reason?: string;
+  consolidation?: { status: string; cell_id: string };
   cells?: Array<{
     cell_id: string;
     derived_status: string;
@@ -120,6 +125,70 @@ function missionRow(output: unknown, sessionID = SESSION): MissionRow {
 }
 
 describe("swarm_mission_status cells", () => {
+  test("exposes mission close details and persisted consolidation", async () => {
+    const rig = await createRig();
+    const first = await createMission(rig.db, {
+      project: PROJECT,
+      sessionId: SESSION,
+      missionId: "m1",
+      allowNonCanonicalId: true,
+      mode: "dev",
+      budgetPolicy: { total: 10, perCellIterations: 2, workerShare: null, version: 1 },
+    });
+    await rig.db.query(
+      `UPDATE swarmx_missions SET state = ?, outcome = ?, close_intent = ?, meta_json = ? WHERE id = ?`,
+      [
+        "CANCELLED",
+        "cancelled",
+        "cancel",
+        JSON.stringify({ cancel: { reason: `Mission de facto réussie${"x".repeat(600)}` } }),
+        first.id,
+      ],
+    );
+
+    const second = await createMission(rig.db, {
+      project: PROJECT,
+      sessionId: "ses-consolidation",
+      missionId: "m2",
+      allowNonCanonicalId: true,
+      mode: "dev",
+      budgetPolicy: { total: 10, perCellIterations: 2, workerShare: null, version: 1 },
+    });
+    await rig.db.query(
+      `UPDATE swarmx_missions SET consolidation_json = ? WHERE id = ?`,
+      [JSON.stringify({ epicID: "e", cellID: "c", status: "ready", createdAt: 1 }), second.id],
+    );
+
+    const output = (await rig.tool.execute({}, context())).output;
+    const canceled = missionRow(output, SESSION);
+    expect(canceled.reason).toHaveLength(500);
+    expect(canceled).toMatchObject({
+      state: "CANCELLED",
+      outcome: "cancelled",
+      closeIntent: "cancel",
+      reason: expect.stringContaining("Mission de facto réussie"),
+    });
+    expect(canceled.consolidation).toBeUndefined();
+    expect(missionRow(output, "ses-consolidation").consolidation).toEqual({ status: "ready", cell_id: "c" });
+  });
+
+  test("ignores malformed mission metadata and keeps missing close fields null", async () => {
+    const rig = await createRig();
+    const mission = await createMission(rig.db, {
+      project: PROJECT,
+      sessionId: SESSION,
+      missionId: "m1",
+      allowNonCanonicalId: true,
+      mode: "dev",
+      budgetPolicy: { total: 10, perCellIterations: 2, workerShare: null, version: 1 },
+    });
+    await rig.db.query(`UPDATE swarmx_missions SET meta_json = ? WHERE id = ?`, ["{invalid", mission.id]);
+
+    const row = missionRow((await rig.tool.execute({}, context())).output);
+    expect(row).toMatchObject({ outcome: null, closeIntent: null });
+    expect(row.reason).toBeUndefined();
+  });
+
   test("derives each cell status, lists blockers and next actions", async () => {
     const rig = await createRig();
     const hive = hiveFor(rig.db, asProjectPath(rig.projectPath)!);

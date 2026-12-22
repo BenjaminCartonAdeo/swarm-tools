@@ -9,6 +9,7 @@ import { realpath } from "node:fs/promises";
 import { describe, expect, test } from "bun:test";
 
 import { consolidationCreateArgs, findToolSpec, registerTools } from "../src/catalog";
+import { consolidationCellSpecInput } from "../src/tools/consolidation";
 import {
   BROKER_COMPLETION_CONTRACT,
   countOccurrences,
@@ -417,6 +418,27 @@ describe("consolidation detection", () => {
       description: "Merge and verify.",
       parent_id: EPIC,
     });
+  });
+
+  test("consolidationCreateArgs carries a deterministic operation id", () => {
+    const args = consolidationCreateArgs({
+      title: "Consolidate epic-1", description: "d", epicID: "epic-1",
+      operationID: "swarmx:swarmx-abc:consolidation",
+    });
+    expect(args).toMatchObject({ parent_id: "epic-1", operation_id: "swarmx:swarmx-abc:consolidation" });
+  });
+
+  test("consolidationCellSpecInput freezes the prompt, agent and empty dependencies", () => {
+    const row = consolidationCellSpecInput({
+      cellID: "cell-cons", missionPk: "mission-1", title: "Consolidate epic-1",
+      description: "d", files: ["src/a.ts"], agent: "swarm/swarm-worker",
+      prompt: "<!-- swarmx:cell=cell-cons; epic=epic-1 -->", protocolMode: "native", createdAt: 7,
+    });
+    expect(row).toMatchObject({
+      cellId: "cell-cons", missionPk: "mission-1", specKey: "consolidation",
+      renderedPrompt: "<!-- swarmx:cell=cell-cons; epic=epic-1 -->", protocolMode: "native", waived: [], createdAt: 7,
+    });
+    expect(row.spec).toMatchObject({ key: "consolidation", depends_on: [], agent: "swarm/swarm-worker", files: ["src/a.ts"] });
   });
 
   test("hive_create and hive_cells advertise the parent_id filter", () => {

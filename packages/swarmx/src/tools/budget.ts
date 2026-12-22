@@ -166,14 +166,17 @@ async function assertConsolidationComplete(
     // Nothing landed: an unsuccessful mission may close without a consolidation.
     if (completed.length === 0) continue;
     const remaining = workCells.filter((cell) => !completed.includes(cell));
+    const abandonAction = consolidation?.status === "ready"
+      ? 'Repair the consolidation dispatch first (freeze its spec / fix its agent); abandon only if the mission is a no-go: '
+      : "close the mission as unsuccessful: ";
     const action =
       remaining.length === 0
         ? `All ${workCells.length} work cells are complete; the only remaining action is to complete the epic consolidation` +
-          `${consolidation === undefined ? "" : ` cell (${consolidation.cellID})`}, or close the mission as unsuccessful: ` +
-          `swarm_finish({ abandon: true, reason: "<why the mission is a no-go>" })`
+          `${consolidation === undefined ? "" : ` cell (${consolidation.cellID})`}; ${abandonAction}` +
+          `swarm_finish({ abandon: true, reason_code: "blocked", reason: "<why the mission is a no-go>" })`
         : `Either complete the remaining cells (${remaining.map((cell) => cell.id).join(", ")}) ` +
-          `and their consolidation, or close the mission as unsuccessful: ` +
-          `swarm_finish({ abandon: true, reason: "<why the mission is a no-go>" })`;
+          `and their consolidation, or ${abandonAction}` +
+          `swarm_finish({ abandon: true, reason_code: "blocked", reason: "<why the mission is a no-go>" })`;
     throw new LocalToolError(
       "swarm_finish",
       "conflict",
@@ -192,6 +195,11 @@ export async function runFinish(
   const abandon = input.abandon === true;
   requireWorkUnitRuntime("swarm_finish", runtime);
   return runNativeFinish(runtime, context, input, reason, abandon);
+}
+
+export function closeIntentForFinish(abandon: boolean, reasonCode?: string): "finish" | "cancel" | "abandon" {
+  if (!abandon) return "finish";
+  return reasonCode === "blocked" ? "abandon" : "cancel";
 }
 const reviewDecisionLocks = new Map<string, Promise<void>>();
 const reviewLockContext = new AsyncLocalStorage<ReadonlySet<string>>();
@@ -271,6 +279,7 @@ async function runNativeFinish(
 ): Promise<ToolExecuteResult> {
   const tool = "swarm_finish";
   const targetSessionID = optionalStringInput(tool, input, "session_id");
+  const reasonCode = optionalStringInput(tool, input, "reason_code");
   const sessionID = resolveSessionID(runtime, context);
   if (input.all_sessions === true || (targetSessionID !== undefined && targetSessionID !== sessionID)) {
     throw new LocalToolError(tool, "conflict", "native missions can only be closed by their owner session");
@@ -305,12 +314,18 @@ async function runNativeFinish(
     const actor = { kind: "coordinator" as const, sessionId: scope.sessionID };
     let mission: Mission;
     try {
-      mission = abandon
-        ? await scope.runtime.commands.cancel(actor, {
+      const intent = closeIntentForFinish(abandon, reasonCode);
+      mission = intent === "finish"
+        ? await scope.runtime.commands.finish(actor, {
             missionPk: scope.mission.id,
             ...(reason.length === 0 ? {} : { reason }),
           })
-        : await scope.runtime.commands.finish(actor, {
+        : intent === "abandon"
+          ? await scope.runtime.commands.abandon(actor, {
+            missionPk: scope.mission.id,
+            ...(reason.length === 0 ? {} : { reason }),
+          })
+          : await scope.runtime.commands.cancel(actor, {
             missionPk: scope.mission.id,
             ...(reason.length === 0 ? {} : { reason }),
           });

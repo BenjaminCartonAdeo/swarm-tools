@@ -137,7 +137,7 @@ export function createMissionCommands(db: DatabaseAdapter, opts: MissionCommands
     return { unit: (await getWorkUnit(db, unit.id)) ?? current, effects: await listEffects(unit.id) };
   }
 
-  async function close(actor: MissionActor, missionPk: string, intent: "finish" | "cancel", reason?: string): Promise<Mission> {
+  async function close(actor: MissionActor, missionPk: string, intent: "finish" | "cancel" | "abandon", reason?: string): Promise<Mission> {
     let mission = await ownedMission(actor, missionPk);
     if (mission.state === "OPEN") {
       mission = await beginMissionClose(db, {
@@ -146,14 +146,14 @@ export function createMissionCommands(db: DatabaseAdapter, opts: MissionCommands
       });
     }
     if (mission.state !== "CLOSING") return mission;
-    if (intent === "cancel" && mission.close_intent === "finish") {
+    if (intent !== "finish" && mission.close_intent === "finish") {
       mission = await escalateMissionCloseIntent(db, {
         missionPk, expectedFence: Number(mission.fence), ownerSessionId: actor.sessionId, intent,
         ...(reason === undefined ? {} : { reason }), actor: actor.sessionId,
       });
     }
     const fence = { missionPk, expectedFence: Number(mission.fence), ownerSessionId: actor.sessionId };
-    if (intent !== "cancel") return finishMissionClose(db, fence);
+    if (intent === "finish") return finishMissionClose(db, fence);
     await cascadeMissionClose(db, { ...fence, intent });
     try {
       return await finishMissionClose(db, fence);
@@ -234,6 +234,7 @@ export function createMissionCommands(db: DatabaseAdapter, opts: MissionCommands
     reconcile,
     reconcileMission,
     cancel: (actor, input) => close(actor, input.missionPk, "cancel", input.reason),
+    abandon: (actor, input) => close(actor, input.missionPk, "abandon", input.reason),
     finish: (actor, input) => close(actor, input.missionPk, "finish", input.reason),
     async retry(actor, input) {
       const { unit } = await ownedUnit(actor, input.priorUnitId);

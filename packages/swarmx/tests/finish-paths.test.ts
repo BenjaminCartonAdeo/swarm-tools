@@ -16,6 +16,8 @@ import { createSwarmxPlugin } from "../src/index";
 import { hiveFor } from "../src/hive-access";
 import { asProjectPath } from "../src/project-path";
 import { createMission } from "../src/workunit/mission";
+import { beginMissionClose } from "../src/workunit/store";
+import { closeIntentForFinish } from "../src/tools/budget";
 import type { WorkUnitState } from "../src/workunit/schema";
 import { createFakeContext } from "./helpers";
 
@@ -121,6 +123,13 @@ async function missionRow(db: DatabaseAdapter, missionPk: string): Promise<{ sta
 }
 
 describe("swarm_finish on an unsuccessful mission", () => {
+  test("a technical abandon maps to abandon, a voluntary one to cancel", () => {
+    expect(closeIntentForFinish(false)).toBe("finish");
+    expect(closeIntentForFinish(true)).toBe("cancel");
+    expect(closeIntentForFinish(true, "user")).toBe("cancel");
+    expect(closeIntentForFinish(true, "blocked")).toBe("abandon");
+  });
+
   test("a mission with no completed work may finish without consolidation", async () => {
     const rig = await createRig();
     const epicID = await seedEpic(rig);
@@ -155,7 +164,8 @@ describe("swarm_finish on an unsuccessful mission", () => {
     const message = (error as Error).message;
     expect(message).toContain("consolidation required");
     expect(message).toContain("complete the remaining cells");
-    expect(message).toContain("swarm_finish({ abandon: true, reason:");
+    expect(message).toContain('Repair the consolidation dispatch first (freeze its spec / fix its agent)');
+    expect(message).toContain('swarm_finish({ abandon: true, reason_code: "blocked", reason:');
     expect((await missionRow(rig.db, mission.id)).state).toBe("OPEN");
   });
 
@@ -193,7 +203,8 @@ describe("swarm_finish on an unsuccessful mission", () => {
     expect(message).toContain("All 5 work cells are complete");
     expect(message).toContain(`complete the epic consolidation cell (${CONSOLIDATION_CELL})`);
     expect(message).not.toContain("complete the remaining cells ()");
-    expect(message).toContain("swarm_finish({ abandon: true, reason:");
+    expect(message).toContain('Repair the consolidation dispatch first (freeze its spec / fix its agent)');
+    expect(message).toContain('swarm_finish({ abandon: true, reason_code: "blocked", reason:');
     expect((await missionRow(rig.db, mission.id)).state).toBe("OPEN");
   });
 
@@ -208,8 +219,10 @@ describe("swarm_finish on an unsuccessful mission", () => {
     const live = await seedHiveCell(rig, { title: "live", parentID: epicID });
     await seedUnit(rig, { id: "unit-live", missionPk: mission.id, cellID: live, state: "RESERVED" });
 
-    const result = await rig.tool.execute({ abandon: true, reason: "NO-GO: 12 blockers" }, context());
-    expect(result.output).toMatchObject({ finished: true, state: "CANCELLED" });
+    const result = await rig.tool.execute({ abandon: true, reason_code: "blocked", reason: "NO-GO: 12 blockers" }, context());
+    expect(result.output).toMatchObject({ finished: true, state: "ABANDONED", outcome: "abandoned" });
+    const unitResult = await rig.db.query("SELECT state FROM swarmx_work_units WHERE id = ?", ["unit-live"]);
+    expect((unitResult.rows[0] as { state: string }).state).toBe("ABANDONED");
 
     const row = await missionRow(rig.db, mission.id);
     expect(JSON.parse(String(row.meta_json))).toMatchObject({
@@ -217,6 +230,42 @@ describe("swarm_finish on an unsuccessful mission", () => {
       jira_key: "SPOM-1",
       cancel: { reason: "NO-GO: 12 blockers", actor: SESSION, at: expect.any(Number) },
     });
+  });
+
+  test("abandon escalates a closing finish and cascades its live units", async () => {
+    const rig = await createRig();
+    const epicID = await seedEpic(rig);
+    const mission = await seedMission(rig, epicID);
+    const live = await seedHiveCell(rig, { title: "live", parentID: epicID });
+    await seedUnit(rig, { id: "unit-live", missionPk: mission.id, cellID: live, state: "RESERVED" });
+
+    await beginMissionClose(rig.db, {
+      missionPk: mission.id,
+      expectedFence: Number(mission.fence),
+      ownerSessionId: SESSION,
+      intent: "finish",
+      actor: SESSION,
+    });
+    expect((await missionRow(rig.db, mission.id)).state).toBe("CLOSING");
+
+    const result = await rig.tool.execute(
+      { abandon: true, reason_code: "blocked", reason: "blocked by a live unit" },
+      context(),
+    );
+    expect(result.output).toMatchObject({ finished: true, state: "ABANDONED", outcome: "abandoned" });
+    const unitResult = await rig.db.query("SELECT state FROM swarmx_work_units WHERE id = ?", ["unit-live"]);
+    expect((unitResult.rows[0] as { state: string }).state).toBe("ABANDONED");
+  });
+
+  test("an abandon without a technical reason remains a voluntary cancellation", async () => {
+    for (const reasonCode of [undefined, "user"]) {
+      const rig = await createRig();
+      const epicID = await seedEpic(rig);
+      const mission = await seedMission(rig, epicID);
+      const result = await rig.tool.execute({ abandon: true, ...(reasonCode === undefined ? {} : { reason_code: reasonCode }) }, context());
+      expect(result.output).toMatchObject({ finished: true, state: "CANCELLED", outcome: "cancelled" });
+      expect((await missionRow(rig.db, mission.id)).state).toBe("CANCELLED");
+    }
   });
 
   test("finish leaves no cancel key behind", async () => {

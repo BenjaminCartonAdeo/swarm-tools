@@ -99,6 +99,7 @@ export type DispatchOutcome =
   | { ok: false; error: unknown };
 
 export interface MissionCommands {
+  abandon: MissionCommands["cancel"];
   reserve(actor: MissionActor, input: Omit<ReserveWorkUnitInput, "sessionId">): Promise<WorkUnit>;
   settleDispatch(actor: MissionActor, input: { unitId: string; unitFence: number; outcome: DispatchOutcome }): Promise<WorkUnit>;
   bindWorker(actor: MissionActor, input: { unitId: string; unitFence: number; workerSessionId: string; workerAgent: string }): Promise<WorkUnit>;

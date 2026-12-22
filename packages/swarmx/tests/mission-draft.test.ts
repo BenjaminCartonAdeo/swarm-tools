@@ -13,6 +13,7 @@ import { createInMemorySwarmMailLibSQL } from "swarm-mail";
 
 import { hiveFor } from "../src/hive-access";
 import { asProjectPath } from "../src/project-path";
+import type { SessionEvent } from "../src/session-events";
 import type { MissionToolDeps } from "../src/start/mission-create";
 import { buildDraft, type DraftBuild, type DraftRefusal, type DraftToolDeps } from "../src/start/mission-draft";
 import { handleStartMission, type StartMissionInput } from "../src/start/mission-tool";
@@ -59,7 +60,7 @@ afterAll(async () => {
   await swarmMail.close();
 });
 
-function runtime(): SwarmxRuntime {
+function runtime(events?: SessionEvent[]): SwarmxRuntime {
   return {
     runTool: async () => {
       throw new Error("the draft path must not spawn a process");
@@ -68,6 +69,7 @@ function runtime(): SwarmxRuntime {
     projectID: PROJECT,
     projectPath: PROJECT_PATH,
     workUnit,
+    ...(events === undefined ? {} : { sessionEvents: (event: SessionEvent) => events.push(event) }),
   };
 }
 
@@ -120,9 +122,14 @@ function input(overrides: Partial<StartMissionInput> = {}): StartMissionInput {
   return { raw_args: "--max-spawns 20", task: "Ship the mission", cells: [cell()], ...overrides };
 }
 
-async function run(session: string, overrides: Partial<StartMissionInput> = {}, ports = PORTS) {
+async function run(
+  session: string,
+  overrides: Partial<StartMissionInput> = {},
+  ports = PORTS,
+  events?: SessionEvent[],
+) {
   return handleStartMission(
-    runtime(),
+    runtime(events),
     { sessionID: session, agent: "build", messageID: "msg", id: "call" },
     input(overrides),
     { preflightPorts: ports },
@@ -161,12 +168,25 @@ describe("buildDraft precedence", () => {
   test("--auto with an unresolved agent needs decisions and stores the draft exactly once", async () => {
     const session = nextSession();
     const counted = countingDeps(session);
-    const built = await buildRefusal(counted.deps, input({ raw_args: "--auto --max-spawns 20", cells: [zebra()] }));
+    const captured: SessionEvent[] = [];
+    const built = await buildRefusal(
+      { ...counted.deps, runtime: runtime(captured) },
+      input({ raw_args: "--auto --max-spawns 20", cells: [zebra(), cell()] }),
+    );
 
     expect(built.status).toBe("needs_decisions");
     expect(counted.saves()).toBe(1);
     expect(await loadDraft(db, PROJECT, session)).not.toBeNull();
     expect(await getMission(db, PROJECT, session)).toBeNull();
+    expect(captured).toContainEqual(expect.objectContaining({
+      decision_type: "mission_drafted",
+      payload: expect.objectContaining({
+        cells: 2,
+        unresolved: 1,
+        unresolved_cells: ["zebra"],
+        cell_keys: ["zebra", "api"],
+      }),
+    }));
   });
 
   test("--auto over budget without --accept-risk is invalid and stores nothing", async () => {
@@ -263,11 +283,17 @@ describe("persistDraft", () => {
 
   test("--fast alone saves the draft and asks for confirmation", async () => {
     const session = nextSession();
-    const result = await run(session, { raw_args: "--fast --max-spawns 20" });
+    const captured: SessionEvent[] = [];
+    const result = await run(session, { raw_args: "--fast --max-spawns 20" }, PORTS, captured);
 
     expect(result.status).toBe("needs_confirmation");
     expect(await loadDraft(db, PROJECT, session)).not.toBeNull();
     expect(await getMission(db, PROJECT, session)).toBeNull();
+    expect(captured).toContainEqual(expect.objectContaining({
+      decision_type: "mission_drafted",
+      payload: expect.objectContaining({ cells: 1, cell_keys: ["api"] }),
+    }));
+    expect(captured.find((event) => event.decision_type === "mission_drafted")?.payload).not.toHaveProperty("unresolved_cells");
   });
 
   test("--confirm-only stays a no-op: it drafts like a plain call", async () => {
