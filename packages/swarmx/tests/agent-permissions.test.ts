@@ -272,6 +272,35 @@ describe("swarm_start_mission broker-mode acceptance", () => {
     await expect(creation).rejects.toThrow(AgentNotDispatchableError);
   });
 
+  test("mission creation fails for an unknown agent when a roster is available", async () => {
+    const draft: MissionDraft = {
+      task: "Ship the mission",
+      mode: "dev",
+      flags: { fast: false, auto: false, confirmOnly: false, grill: false, acceptRisk: false },
+      cells: [
+        {
+          key: "api",
+          title: "Build the API",
+          description: "Serve the endpoint",
+          files: ["src/api.ts"],
+          depends_on: [],
+          kind: "work",
+        },
+      ],
+      maxSpawns: 10,
+      perCellIterations: 2,
+    };
+    const creation = createMissionFromDraft(runtimeWith([allowedAgent]), {
+      project: PROJECT,
+      sessionId: "session-unknown-agent-refused",
+      projectPath: PROJECT_PATH,
+      draft,
+      agents: { api: "unknown-agent" },
+    });
+
+    await expect(creation).rejects.toThrow(AgentNotDispatchableError);
+  });
+
   test("renderCellPrompt refuses a refused protocol mode", () => {
     expect(() =>
       renderCellPrompt({
