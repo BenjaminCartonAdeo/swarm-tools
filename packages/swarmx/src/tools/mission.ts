@@ -283,6 +283,16 @@ async function runNativeMissionStatus(
       );
   const rows = [...bySession.values()].map((entry) => {
     const state = projectMission({ mission: entry.mission, units: entry.units, assignments: [] });
+    const consolidation = parseNativeConsolidation(entry.mission.consolidation_json);
+    let cancelReason: string | undefined;
+    try {
+      const meta = typeof entry.mission.meta_json === "string"
+        ? JSON.parse(entry.mission.meta_json) as { cancel?: { reason?: unknown } }
+        : null;
+      if (typeof meta?.cancel?.reason === "string") cancelReason = meta.cancel.reason;
+    } catch {
+      // Malformed persisted metadata must not hide the rest of the mission status.
+    }
     return {
       sessionID: state.sessionID,
       active: state.active,
@@ -290,6 +300,11 @@ async function runNativeMissionStatus(
       createdAt: state.createdAt,
       updatedAt: state.updatedAt,
       counts: state.counts,
+      state: entry.mission.state,
+      outcome: entry.mission.outcome ?? null,
+      closeIntent: entry.mission.close_intent ?? null,
+      ...(cancelReason === undefined ? {} : { reason: cancelReason.slice(0, 500) }),
+      ...(consolidation === undefined ? {} : { consolidation: { status: consolidation.status, cell_id: consolidation.cellID } }),
       attempts: entry.units.length,
       unrevokedAttempts: entry.units.filter(
         (unit) => unit.state !== "REVOKED" && (LIVE_UNIT_STATES.has(unit.state) || unit.state === "DONE"),
