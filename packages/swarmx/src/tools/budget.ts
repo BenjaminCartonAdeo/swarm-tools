@@ -284,7 +284,14 @@ async function runNativeFinish(
         throw new LocalToolError(tool, "conflict", "the mission has pending completion reviews");
       }
       if (units.some((unit) => !NATIVE_TERMINAL_STATES.has(unit.state))) {
-        throw new LocalToolError(tool, "conflict", "mission has unrevoked worker attempts");
+        // RESERVED/BOUND attempts are drained by the close itself (grace window,
+        // plan §3.2); every other live state still refuses the finish.
+        const undrainable = units.filter(
+          (unit) => !NATIVE_TERMINAL_STATES.has(unit.state) && unit.state !== "RESERVED" && unit.state !== "BOUND",
+        );
+        if (undrainable.length > 0) {
+          throw new LocalToolError(tool, "conflict", "mission has unrevoked worker attempts");
+        }
       }
       if (scope.mission.state === "OPEN") {
         await assertConsolidationComplete(
@@ -322,6 +329,7 @@ async function runNativeFinish(
         mission_id: mission.mission_id,
         mission_pk: mission.id,
         state: mission.state,
+        outcome: mission.outcome,
         mode: mission.mode,
         reason,
         abandon,
@@ -340,11 +348,14 @@ async function runNativeFinish(
         finished: true,
         active: mission.state === "OPEN" || mission.state === "CLOSING",
         state: mission.state,
+        outcome: mission.outcome,
         mode: mission.mode,
         reason,
         ...(warnings.length === 0 ? {} : { warnings }),
       },
-      content: `Mission ${scope.sessionID} ${mission.state.toLowerCase()} (mode=${String(mission.mode)}).`,
+      content: mission.state === "CLOSED_INCOMPLETE"
+        ? `Mission ${scope.sessionID} closed incomplete (outcome=${String(mission.outcome)}, mode=${String(mission.mode)}).`
+        : `Mission ${scope.sessionID} ${mission.state.toLowerCase()} (mode=${String(mission.mode)}).`,
     };
   });
 }

@@ -12,7 +12,7 @@ import type {
   ToolExecuteResult,
 } from "../../types";
 import { listUnits } from "../../workunit/mission";
-import { effectiveCompletionFiles } from "../../workunit/store";
+import { blockReview, effectiveCompletionFiles, recordWaiver } from "../../workunit/store";
 import { withReviewDecisionLock } from "../budget";
 import { nativeConsolidation } from "../consolidation";
 import { nativeConflict, requireStringInput } from "../errors";
@@ -27,6 +27,30 @@ import {
 } from "../runtime";
 import { checkScopedReviewDiff, EMPTY_DIFF_HASH, isDocOnlyPath, scopedDiffFailureMessage } from "./diff";
 import { decisionTypeFor, resolveReviewVerdict } from "./verdict";
+
+/**
+ * Honest `review_unavailable` failure detail.
+ *
+ * States only what was actually persisted: the recorded waiver (or its
+ * absence) and the real outcome of the REVIEW_BLOCKED transition. It never
+ * claims the unit is blocked when that write failed.
+ */
+export function formatReviewUnavailableMessage(input: {
+  /** Error message from the failed review backend call. */
+  message: string;
+  /** Recorded waiver id, or null when the waiver write failed. */
+  waiverId: string | null;
+  /** Error message from the failed REVIEW_BLOCKED transition, or null when it succeeded. */
+  blockError: string | null;
+}): string {
+  const waiver = input.waiverId === null
+    ? "no waiver could be recorded"
+    : `waiver ${input.waiverId} recorded`;
+  const block = input.blockError === null
+    ? "the unit is REVIEW_BLOCKED"
+    : `the unit could NOT be marked REVIEW_BLOCKED (${input.blockError}) and remains IN_REVIEW - run reconcile`;
+  return `review_unavailable: the review backend is unavailable (${input.message}); ${waiver}; ${block}`;
+}
 
 export async function executeReviewFeedback(
   runtime: SwarmxRuntime,
@@ -138,6 +162,46 @@ export async function executeNativeReviewFeedback(
       },
     });
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // A review backend that cannot record the decision must not leave the
+    // review silently open: block it as REVIEW_UNAVAILABLE and trace an
+    // explicit waiver. The waiver documents the outage; it never approves.
+    const current = latestCellUnit(await listUnits(scope.runtime.db, scope.mission.id), taskID);
+    if (current !== undefined && current.state === "IN_REVIEW") {
+      // The waiver is the trace of the outage; if even that write fails, the
+      // REVIEW_BLOCKED transition below still bounds the review.
+      let waiverId: string | null = null;
+      try {
+        waiverId = (await recordWaiver(scope.runtime.db, {
+          missionPk: scope.mission.id,
+          unitId: current.id,
+          cellId: taskID,
+          kind: "review_unavailable",
+          reason: message,
+          actor: scope.sessionID,
+        })).waiver_id;
+      } catch {
+        waiverId = null;
+      }
+      let blockError: string | null = null;
+      try {
+        await blockReview(scope.runtime.db, {
+          unitId: current.id,
+          expectedFence: current.fence,
+          reasonCode: "review_unavailable",
+          reason: message.slice(0, 500),
+        });
+      } catch (error) {
+        // Not swallowed: the message below reports that the unit stayed in
+        // review instead of claiming it is REVIEW_BLOCKED.
+        blockError = error instanceof Error ? error.message : String(error);
+      }
+      throw new LocalToolError(
+        tool,
+        "runtime_unavailable",
+        formatReviewUnavailableMessage({ message, waiverId, blockError }),
+      );
+    }
     throw nativeConflict(tool, error);
   }
   const effect = result.effects.find((candidate) =>

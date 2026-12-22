@@ -62,7 +62,13 @@ export type {
   MissionCommands,
   MissionCommandsOptions,
   ReconcileEffectReport,
+  ReconcileLeaseReport,
+  ReconcileMissionReport,
+  ReconcileMode,
   ReconcileOutcome,
+  ReconcileProjectionDrift,
+  ReconcileProjectionReport,
+  ReconcileReport,
   ReconcileUnitReport,
   ReviewInput,
   ReviewResult,
@@ -77,7 +83,7 @@ export function createMissionCommands(db: DatabaseAdapter, opts: MissionCommands
     if (ports !== undefined) await drainWorkUnitEffects(db, { unitId, host: opts.host, ports });
   }
 
-  const { settleEffects, reconcile, listEffects } = createReconciler({ db, drain, ownedMission });
+  const { settleEffects, reconcile, reconcileMission, listEffects } = createReconciler({ db, drain, ownedMission });
 
   async function bindWorker(actor: MissionActor, input: { unitId: string; unitFence: number; workerSessionId: string; workerAgent: string }) {
     await ownedUnit(actor, input.unitId);
@@ -226,6 +232,7 @@ export function createMissionCommands(db: DatabaseAdapter, opts: MissionCommands
     beginReview,
     review,
     reconcile,
+    reconcileMission,
     cancel: (actor, input) => close(actor, input.missionPk, "cancel", input.reason),
     finish: (actor, input) => close(actor, input.missionPk, "finish", input.reason),
     async retry(actor, input) {

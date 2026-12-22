@@ -2289,7 +2289,7 @@ describe("Contract Validation", () => {
   });
 
   describe("swarm_complete review gate UX", () => {
-    it("returns success: true with status: pending_review when review not attempted", async () => {
+    it("returns success: true with status: awaiting_review when review not attempted", async () => {
       const testProjectPath = "/tmp/swarm-review-gate-test-" + Date.now();
       const { getHiveAdapter } = await import("./hive");
       const adapter = await getHiveAdapter(testProjectPath);
@@ -2325,7 +2325,8 @@ describe("Contract Validation", () => {
 
       // Should be success: true with workflow status
       expect(parsed.success).toBe(true);
-      expect(parsed.status).toBe("pending_review");
+      expect(parsed.status).toBe("awaiting_review");
+      expect(parsed.resume_token).toBeString();
       expect(parsed.message).toContain("awaiting coordinator review");
       expect(parsed.next_steps).toBeInstanceOf(Array);
       expect(parsed.next_steps.length).toBeGreaterThan(0);

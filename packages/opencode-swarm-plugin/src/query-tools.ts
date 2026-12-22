@@ -9,6 +9,7 @@
 
 import type { DatabaseAdapter } from "swarm-mail";
 import { createLibSQLAdapter, getGlobalDbPath } from "swarm-mail";
+import type { ReplayEvent } from "./replay-tools.js";
 
 // ============================================================================
 // TYPES
@@ -27,7 +28,11 @@ export type PresetQueryName =
 	| "compaction_stats"
 	| "decision_quality"
 	| "strategy_success_rates"
-	| "decisions_by_pattern";
+	| "decisions_by_pattern"
+	| "swarmx_ledger"
+	| "swarmx_attempt"
+	| "swarmx_correlation"
+	| "swarmx_metrics";
 
 export interface QueryResult {
 	columns: string[];
@@ -200,6 +205,93 @@ export const presetQueries: Record<PresetQueryName, string> = {
 		ORDER BY times_cited DESC
 		LIMIT 20
 	`,
+
+	// ---------------------------------------------------------------------
+	// P6: swarmx_events ledger presets (mission / attempt / dispatch token)
+	// ---------------------------------------------------------------------
+
+	swarmx_ledger: `
+		SELECT
+			datetime(e.at / 1000, 'unixepoch') as at_iso,
+			e.mission_pk,
+			e.unit_id,
+			u.attempt_no,
+			e.cell_id,
+			e.type,
+			e.code,
+			e.actor,
+			e.correlation_id,
+			json_extract(e.payload_json, '$.from') as from_state,
+			json_extract(e.payload_json, '$.to') as to_state
+		FROM swarmx_events e
+		LEFT JOIN swarmx_work_units u ON u.id = e.unit_id
+		ORDER BY e.mission_pk, e.at, e.event_id
+	`,
+
+	swarmx_attempt: `
+		SELECT
+			e.unit_id,
+			u.attempt_no,
+			e.correlation_id,
+			datetime(e.at / 1000, 'unixepoch') as at_iso,
+			e.code,
+			e.actor,
+			json_extract(e.payload_json, '$.from') as from_state,
+			json_extract(e.payload_json, '$.to') as to_state,
+			json_extract(e.payload_json, '$.reason') as reason
+		FROM swarmx_events e
+		JOIN swarmx_work_units u ON u.id = e.unit_id
+		ORDER BY e.unit_id, u.attempt_no, e.at
+	`,
+
+	swarmx_correlation: `
+		SELECT
+			e.correlation_id,
+			e.mission_pk,
+			e.unit_id,
+			u.attempt_no,
+			datetime(e.at / 1000, 'unixepoch') as at_iso,
+			e.type,
+			e.code,
+			e.actor
+		FROM swarmx_events e
+		LEFT JOIN swarmx_work_units u ON u.id = e.unit_id
+		WHERE e.correlation_id IS NOT NULL
+		ORDER BY e.correlation_id, e.at
+	`,
+
+	swarmx_metrics: `
+		WITH review AS (
+			SELECT
+				unit_id,
+				MIN(CASE WHEN code = 'review_started' THEN at END) as started_at,
+				MIN(CASE WHEN code IN ('review_approved', 'review_changes_requested', 'review_rejected') THEN at END) as decided_at
+			FROM swarmx_events
+			WHERE code LIKE 'review_%'
+			GROUP BY unit_id
+		),
+		latency AS (
+			SELECT
+				u.mission_pk,
+				AVG(r.decided_at - r.started_at) as avg_review_latency_ms
+			FROM review r
+			JOIN swarmx_work_units u ON u.id = r.unit_id
+			WHERE r.started_at IS NOT NULL AND r.decided_at IS NOT NULL
+			GROUP BY u.mission_pk
+		)
+		SELECT
+			e.mission_pk,
+			COUNT(DISTINCT e.unit_id) as units,
+			COUNT(*) as events,
+			SUM(CASE WHEN e.code IN ('unit_cancelled', 'unit_abandoned', 'unit_revoked') THEN 1 ELSE 0 END) as cancellations,
+			SUM(CASE WHEN e.code = 'lease_expired' THEN 1 ELSE 0 END) as orphan_reaps,
+			MIN(CASE WHEN e.code = 'worker_bound' THEN e.at END) - MIN(e.at) as time_to_first_dispatch_ms,
+			CAST(l.avg_review_latency_ms AS INTEGER) as avg_review_latency_ms
+		FROM swarmx_events e
+		LEFT JOIN latency l ON l.mission_pk = e.mission_pk
+		GROUP BY e.mission_pk
+		ORDER BY events DESC
+	`,
 };
 
 // ============================================================================
@@ -309,6 +401,128 @@ export async function executePreset(
 ): Promise<QueryResult> {
 	const db = await createDbAdapter();
 	return executePresetQuery(db, presetName);
+}
+
+// ============================================================================
+// P6: swarmx_events ledger replay
+// ============================================================================
+
+/** Correlation dimensions of a ledger replay (plan §3.6). */
+export interface SwarmxLedgerFilter {
+	/** Mission key (`swarmx_events.mission_pk`). */
+	mission?: string;
+	/** Attempt number of the WorkUnit. */
+	attempt?: number;
+	/** Dispatch token (`swarmx_events.correlation_id`, the WorkUnit call id). */
+	correlation?: string;
+	/** Restrict to one WorkUnit. */
+	unit?: string;
+	/** Lower time bound (inclusive). */
+	since?: Date;
+	/** Upper time bound (inclusive). */
+	until?: Date;
+}
+
+/**
+ * Reads the `swarmx_events` ledger as replay events.
+ *
+ * Every ledger row becomes exactly one replay event, correlated by mission,
+ * attempt and dispatch token; `delta_ms` is the gap to the previous row so the
+ * replay reconstructs the observed mission timeline.
+ */
+export async function readSwarmxLedgerFromDb(
+	db: DatabaseAdapter,
+	filter: SwarmxLedgerFilter = {},
+): Promise<ReplayEvent[]> {
+	const where: string[] = [];
+	const params: unknown[] = [];
+	if (filter.mission !== undefined) {
+		where.push("e.mission_pk = ?");
+		params.push(filter.mission);
+	}
+	if (filter.correlation !== undefined) {
+		where.push("e.correlation_id = ?");
+		params.push(filter.correlation);
+	}
+	if (filter.unit !== undefined) {
+		where.push("e.unit_id = ?");
+		params.push(filter.unit);
+	}
+	if (filter.attempt !== undefined) {
+		where.push("u.attempt_no = ?");
+		params.push(filter.attempt);
+	}
+	if (filter.since !== undefined) {
+		where.push("e.at >= ?");
+		params.push(filter.since.getTime());
+	}
+	if (filter.until !== undefined) {
+		where.push("e.at <= ?");
+		params.push(filter.until.getTime());
+	}
+	const result = await db.query<{
+		event_id: string;
+		mission_pk: string;
+		unit_id: string | null;
+		cell_id: string | null;
+		type: string;
+		code: string | null;
+		actor: string | null;
+		payload_json: string | null;
+		at: number;
+		correlation_id: string | null;
+		attempt_no: number | null;
+	}>(
+		`SELECT e.event_id, e.mission_pk, e.unit_id, e.cell_id, e.type, e.code, e.actor,
+		        e.payload_json, e.at, e.correlation_id, u.attempt_no
+		   FROM swarmx_events e
+		   LEFT JOIN swarmx_work_units u ON u.id = e.unit_id
+		  ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
+		  ORDER BY e.at, e.event_id`,
+		params,
+	);
+	let previousAt: number | undefined;
+	return result.rows.map((row) => {
+		let payload: Record<string, unknown> = {};
+		try {
+			const parsed: unknown = row.payload_json === null ? {} : JSON.parse(row.payload_json);
+			if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+				payload = parsed as Record<string, unknown>;
+			}
+		} catch {
+			payload = {};
+		}
+		const delta = previousAt === undefined ? 0 : row.at - previousAt;
+		previousAt = row.at;
+		return {
+			session_id: typeof payload.session_id === "string" ? payload.session_id : "",
+			epic_id: row.cell_id ?? "",
+			timestamp: new Date(row.at).toISOString(),
+			event_type: row.type === "session_violation" ? "VIOLATION" : "DECISION",
+			decision_type: row.code ?? row.type,
+			payload: {
+				...payload,
+				ledger: {
+					event_id: row.event_id,
+					mission_pk: row.mission_pk,
+					unit_id: row.unit_id,
+					attempt_no: row.attempt_no,
+					correlation_id: row.correlation_id,
+					code: row.code,
+					actor: row.actor,
+				},
+			},
+			delta_ms: delta,
+		};
+	});
+}
+
+/**
+ * CLI wrapper around {@link readSwarmxLedgerFromDb} on the global database.
+ */
+export async function readSwarmxLedger(filter: SwarmxLedgerFilter = {}): Promise<ReplayEvent[]> {
+	const db = await createDbAdapter();
+	return readSwarmxLedgerFromDb(db, filter);
 }
 
 // ============================================================================

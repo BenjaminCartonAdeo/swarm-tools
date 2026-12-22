@@ -51,6 +51,9 @@ export function compareAttempts(left: DispatchAttempt, right: DispatchAttempt): 
  * Lists ledger entries, optionally restricted to one session and mission generation.
  *
  * Sorted by timestamp then call id so audits and recovery are deterministic.
+ *
+ * @deprecated The WorkUnit ledger (`swarmx_work_units`) owns dispatch state.
+ * Kept as a read-only migration shim for the legacy KV import.
  */
 export async function listAttempts(
   store: LegacyMissionStateStore,
@@ -147,6 +150,9 @@ export function selectReadyCells(cells: readonly MissionCellSnapshot[]): Mission
 /**
  * `pending` ledger entries: attempts reserved by `execute.before` that no
  * `execute.after` settled (recoverable orphans). Sorted deterministically.
+ *
+ * @deprecated WorkUnit owns live attempt state; orphan detection now reads the
+ * unit ledger (`selectMissionOrphanCandidates`). Migration shim only.
  */
 export function selectPendingOrphans(attempts: readonly DispatchAttempt[]): DispatchAttempt[] {
   return attempts

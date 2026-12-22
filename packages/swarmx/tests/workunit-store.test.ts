@@ -174,15 +174,20 @@ describe("WorkUnit schema", () => {
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'swarmx_%' ORDER BY name",
       );
       expect(tables.rows.map((row) => rowValue(row, "name"))).toEqual([
+        "swarmx_cell_projection",
         "swarmx_cell_specs",
+        "swarmx_checkpoints",
         "swarmx_downgrade_requests",
         "swarmx_effects",
+        "swarmx_events",
         "swarmx_host_identities",
         "swarmx_legacy_assignments",
         "swarmx_locks",
         "swarmx_mission_drafts",
         "swarmx_missions",
+        "swarmx_waivers",
         "swarmx_work_units",
+        "swarmx_workspace_paths",
       ]);
 
       const indexes = await db.query(
@@ -190,8 +195,12 @@ describe("WorkUnit schema", () => {
       );
       expect(indexes.rows.map((row) => rowValue(row, "name"))).toEqual([
         "swarmx_effects_unit_kind_uq",
+        "swarmx_events_mission_at",
+        "swarmx_events_unit_at",
+        "swarmx_missions_live_repo_session_uq",
         "swarmx_missions_live_session_uq",
         "swarmx_units_live_cell_uq",
+        "swarmx_workspace_paths_repo_idx",
       ]);
 
       await db.query(

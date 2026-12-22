@@ -44,6 +44,7 @@ export type ViolationCode =
   | "budget_exceeded"
   | "acceptance_command_not_allowed"
   | "agent_swarm_tools_denied"
+  | "agent_not_dispatchable"
   | "plan_import";
 
 export interface Violation {

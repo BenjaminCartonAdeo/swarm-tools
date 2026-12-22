@@ -15,7 +15,13 @@ import type { BudgetPlan } from "./rules.js";
 import type { CellKind, CellSpec, Violation } from "./types.js";
 import { renderCellTable } from "./mission-cells.js";
 import type { ProjectPath } from "../project-path.js";
-import { resolveAgent, type RosterAgent } from "../roster.js";
+import {
+  findRosterAgentByIdentity,
+  protocolModeForAgent,
+  resolveAgent,
+  type AgentProtocolMode,
+  type RosterAgent,
+} from "../roster.js";
 import type { DispatchAgentInfo, SwarmxRuntime } from "../types.js";
 import { deleteDraft } from "../workunit/drafts.js";
 import { MissionConflictError } from "../workunit/mission.js";
@@ -214,24 +220,52 @@ export async function loadRoster(runtime: SwarmxRuntime): Promise<readonly Roste
 }
 
 /**
- * Broker mode allows every resolvable roster agent to execute a cell without
- * swarm worker tools: the coordinator captures the worker's result through
- * `swarm_worker_result` and reviews the scoped diff. No tool-permission
- * refusal applies; agent resolution validation stays in {@link resolveAgents}.
+ * Refuses worker agents that can never receive a subtask.
+ *
+ * A tool-denied agent is not a violation: it runs in broker mode and the
+ * coordinator captures its result through `swarm_worker_result`. A hidden,
+ * primary or unknown agent is `refused` and blocks mission creation. An empty
+ * roster means the host exposes no agent list at all: dispatchability cannot be
+ * verified, so the backwards-compatible native default applies.
  */
 export function workerPermissionViolations(
-  _agents: Readonly<Record<string, string>>,
-  _roster: readonly RosterAgent[],
+  agents: Readonly<Record<string, string>>,
+  roster: readonly RosterAgent[],
 ): Violation[] {
-  return [];
+  if (roster.length === 0) return [];
+  const violations: Violation[] = [];
+  for (const [cellKey, agentID] of Object.entries(agents)) {
+    const entry = findRosterAgentByIdentity(roster, agentID);
+    if (entry === undefined) {
+      violations.push({
+        code: "agent_not_dispatchable",
+        cells: [cellKey],
+        message: `agent ${agentID} is not in the roster; register it or assign a dispatchable agent`,
+      });
+      continue;
+    }
+    if (entry.hidden || entry.mode === "primary") {
+      violations.push({
+        code: "agent_not_dispatchable",
+        cells: [cellKey],
+        message: `agent ${agentID} is ${entry.hidden ? "hidden" : "primary"} and cannot receive subtasks; assign a subagent instead`,
+      });
+    }
+  }
+  return violations;
 }
 
 export function resolveAgents(
   cells: readonly CellSpec[],
   roster: readonly RosterAgent[],
   decisions: Readonly<Record<string, { agent: string; reason: string }>> | undefined,
-): { agents: Record<string, string>; unresolved: string[] } {
+): {
+  agents: Record<string, string>;
+  protocolModes: Record<string, AgentProtocolMode>;
+  unresolved: string[];
+} {
   const agents: Record<string, string> = {};
+  const protocolModes: Record<string, AgentProtocolMode> = {};
   const unresolved: string[] = [];
   for (const cell of cells) {
     const decided = decisions?.[cell.key]?.agent.trim();
@@ -242,10 +276,15 @@ export function resolveAgents(
         : explicit !== undefined && explicit.length > 0
           ? explicit
           : resolveAgent({ title: cell.title, files: cell.files }, roster).agent;
-    if (resolved === null || resolved.length === 0) unresolved.push(cell.key);
-    else agents[cell.key] = resolved;
+    if (resolved === null || resolved.length === 0) {
+      unresolved.push(cell.key);
+      continue;
+    }
+    agents[cell.key] = resolved;
+    protocolModes[cell.key] =
+      roster.length === 0 ? "native" : protocolModeForAgent(roster, resolved);
   }
-  return { agents, unresolved };
+  return { agents, protocolModes, unresolved };
 }
 
 export function words(text: string, limit = 5): string {

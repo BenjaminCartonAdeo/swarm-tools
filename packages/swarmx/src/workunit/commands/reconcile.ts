@@ -1,18 +1,45 @@
 import type { DatabaseAdapter } from "swarm-mail";
 import {
+  activeWaivers,
+  ensureReviewDeadline,
+  expireReview,
   finalizePublish,
   finalizeReturn,
+  finishMissionClose,
   FenceConflictError,
   getWorkUnit,
+  MissionFenceConflictError,
+  MissionNotDrainedError,
+  resumeReview,
+  startPublishing,
 } from "../store.js";
+import { getMissionByPk } from "../store/mission.js";
+import { reapExpiredLeases } from "../store/unit.js";
+import { orphanUnitEffects } from "../effects/runner.js";
+import {
+  cellProjectionStateFromUnit,
+  listMissionCellProjection,
+  projectMissionCellProjection,
+} from "../projection/cells.js";
 import { listUnits } from "../mission.js";
 import { nextActionsForUnit } from "../next-actions.js";
 import { listEffects } from "../effects/drain.js";
-import type { Mission, WorkUnit, WorkUnitEffect } from "../schema.js";
+import {
+  TERMINAL_CELL_PROJECTION_STATES,
+  type Mission,
+  type WorkUnit,
+  type WorkUnitEffect,
+} from "../schema.js";
 import type {
   MissionActor,
   ReconcileEffectReport,
+  ReconcileLeaseReport,
+  ReconcileMissionReport,
+  ReconcileMode,
   ReconcileOutcome,
+  ReconcileProjectionDrift,
+  ReconcileProjectionReport,
+  ReconcileReport,
   ReconcileUnitReport,
 } from "./types.js";
 
@@ -28,6 +55,10 @@ export interface Reconciler {
     actor: MissionActor,
     input: { missionPk: string; cellId?: string; maxAttempts?: number },
   ): Promise<ReconcileUnitReport[]>;
+  reconcileMission(
+    actor: MissionActor,
+    input: { missionPk: string; cellId?: string; maxAttempts?: number; mode?: ReconcileMode },
+  ): Promise<ReconcileReport>;
   listEffects(unitId: string): Promise<WorkUnitEffect[]>;
 }
 
@@ -59,6 +90,142 @@ function effectError(effect: WorkUnitEffect): unknown {
   } catch {
     return effect.error_json;
   }
+}
+
+function compareUnitRecency(left: WorkUnit, right: WorkUnit): number {
+  return left.updated_at === right.updated_at ? left.id.localeCompare(right.id) : left.updated_at - right.updated_at;
+}
+
+function isTerminalProjection(state: string): boolean {
+  return (TERMINAL_CELL_PROJECTION_STATES as readonly string[]).includes(state);
+}
+
+/** Structural cells (epic, consolidation) are owned by the mission lifecycle, never projected. */
+async function structuralCells(db: DatabaseAdapter, missionPk: string): Promise<Set<string>> {
+  const structural = new Set<string>();
+  const result = await db.query("SELECT epic_id, consolidation_json FROM swarmx_missions WHERE id = ?", [missionPk]);
+  const row: unknown = result.rows[0];
+  if (typeof row !== "object" || row === null) return structural;
+  const epicId = Reflect.get(row, "epic_id");
+  if (typeof epicId === "string" && epicId.length > 0) structural.add(epicId);
+  const consolidationJson = Reflect.get(row, "consolidation_json");
+  if (typeof consolidationJson === "string") {
+    try {
+      const parsed: unknown = JSON.parse(consolidationJson);
+      const cellId = typeof parsed === "object" && parsed !== null ? Reflect.get(parsed, "cellID") : undefined;
+      if (typeof cellId === "string" && cellId.length > 0) structural.add(cellId);
+    } catch {
+      // swarmx: intentional-swallow malformed stored state
+    }
+  }
+  return structural;
+}
+
+/** Cell ids the mission owns, read from its own database only (never Hive). */
+async function ownedCellIds(db: DatabaseAdapter, missionPk: string): Promise<Set<string>> {
+  const ids = new Set<string>();
+  const sources = [
+    "SELECT cell_id FROM swarmx_cell_specs WHERE mission_pk = ?",
+    "SELECT cell_id FROM swarmx_legacy_assignments WHERE mission_pk = ? AND cell_id IS NOT NULL",
+    "SELECT DISTINCT cell_id FROM swarmx_work_units WHERE mission_pk = ? AND cell_id IS NOT NULL",
+  ];
+  for (const sql of sources) {
+    const result = await db.query(sql, [missionPk]);
+    for (const row of result.rows) {
+      if (typeof row !== "object" || row === null) continue;
+      const cellId = Reflect.get(row, "cell_id");
+      if (typeof cellId === "string" && cellId.length > 0) ids.add(cellId);
+    }
+  }
+  return ids;
+}
+
+interface ExpectedProjection {
+  state: string;
+  reasonCode: string | null;
+}
+
+/** What `swarmx_cell_projection` should hold for this mission right now. */
+async function expectedProjection(
+  db: DatabaseAdapter,
+  missionPk: string,
+  closing: boolean,
+): Promise<Map<string, ExpectedProjection>> {
+  const unitsResult = await db.query(
+    "SELECT * FROM swarmx_work_units WHERE mission_pk = ? ORDER BY updated_at, id",
+    [missionPk],
+  );
+  const latestByCell = new Map<string, WorkUnit>();
+  for (const row of unitsResult.rows) {
+    if (typeof row !== "object" || row === null) continue;
+    const unit = row as unknown as WorkUnit;
+    if (unit.cell_id === null) continue;
+    const previous = latestByCell.get(unit.cell_id);
+    if (previous === undefined || compareUnitRecency(previous, unit) < 0) latestByCell.set(unit.cell_id, unit);
+  }
+  const structural = await structuralCells(db, missionPk);
+  const expected = new Map<string, ExpectedProjection>();
+  for (const cellId of await ownedCellIds(db, missionPk)) {
+    if (structural.has(cellId)) continue;
+    const latest = latestByCell.get(cellId);
+    const derived = latest === undefined ? "not_started" : cellProjectionStateFromUnit(latest.state);
+    const state = closing && !isTerminalProjection(derived) ? "cancelled" : derived;
+    expected.set(cellId, {
+      state,
+      reasonCode: state === "cancelled" && derived !== "cancelled" ? "mission_closed" : null,
+    });
+  }
+  return expected;
+}
+
+/** Divergence between the stored projection and a fresh projection of the units. */
+async function projectionDrift(
+  db: DatabaseAdapter,
+  missionPk: string,
+  closing: boolean,
+): Promise<ReconcileProjectionDrift[]> {
+  const expected = await expectedProjection(db, missionPk, closing);
+  const stored = new Map((await listMissionCellProjection(db, missionPk)).map((row) => [row.cell_id, row]));
+  const drift: ReconcileProjectionDrift[] = [];
+  for (const [cellId, want] of expected) {
+    const have = stored.get(cellId);
+    if (have === undefined) {
+      drift.push({ cellId, kind: "missing", stored: null, expected: { state: want.state, reasonCode: want.reasonCode } });
+      continue;
+    }
+    const observed = { state: have.state, reasonCode: have.reason_code ?? null };
+    if (have.state !== want.state) {
+      drift.push({ cellId, kind: "state_mismatch", stored: observed, expected: { state: want.state, reasonCode: want.reasonCode } });
+    } else if ((have.reason_code ?? null) !== want.reasonCode) {
+      drift.push({ cellId, kind: "reason_mismatch", stored: observed, expected: { state: want.state, reasonCode: want.reasonCode } });
+    }
+  }
+  for (const row of stored.values()) {
+    if (!expected.has(row.cell_id)) {
+      drift.push({
+        cellId: row.cell_id,
+        kind: "orphan",
+        stored: { state: row.state, reasonCode: row.reason_code ?? null },
+        expected: null,
+      });
+    }
+  }
+  return drift.sort((left, right) => left.cellId.localeCompare(right.cellId));
+}
+
+/** Rewrites the projection from the units: drops foreign rows then re-projects every owned cell. */
+async function repairProjection(
+  db: DatabaseAdapter,
+  missionPk: string,
+  closing: boolean,
+  now: number,
+): Promise<void> {
+  const expected = await expectedProjection(db, missionPk, closing);
+  for (const row of await listMissionCellProjection(db, missionPk)) {
+    if (expected.has(row.cell_id)) continue;
+    await db.query("DELETE FROM swarmx_cell_projection WHERE mission_pk = ? AND cell_id = ?", [missionPk, row.cell_id]);
+  }
+  await projectMissionCellProjection(db, missionPk, { now, closing });
 }
 
 export function createReconciler(deps: ReconcilerDeps): Reconciler {
@@ -113,14 +280,13 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
   }
 
   /** Settles every unit the mission parked in PUBLISHING or RETURNING (latest attempt per cell). */
-  async function reconcile(
-    actor: MissionActor,
-    input: { missionPk: string; cellId?: string; maxAttempts?: number },
+  async function settleStuckUnits(
+    mission: Mission,
+    input: { cellId?: string; maxAttempts?: number },
   ): Promise<ReconcileUnitReport[]> {
-    const mission = await ownedMission(actor, input.missionPk);
     const maxAttempts = input.maxAttempts ?? DEFAULT_RECONCILE_MAX_ATTEMPTS;
     const units = (await listUnits(db, mission.id)).filter((unit) =>
-      (unit.state === "PUBLISHING" || unit.state === "RETURNING") &&
+      (unit.state === "PUBLISHING" || unit.state === "RETURNING" || unit.state === "APPROVED") &&
       (input.cellId === undefined || unit.cell_id === input.cellId));
     const latest = new Map<string, WorkUnit>();
     for (const unit of units) {
@@ -133,6 +299,11 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
     const reports: ReconcileUnitReport[] = [];
     for (const unit of [...latest.values()].sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id))) {
       const stateBefore = unit.state;
+      // An APPROVED unit has effects planned but no publish in flight: promote it so the
+      // settle below can drain them instead of reporting a no-op forever.
+      if (unit.state === "APPROVED") {
+        await startPublishing(db, { unitId: unit.id, unitFence: Number(unit.fence) });
+      }
       const settled = await settleEffects(unit.id, { maxAttempts, waitForPeers: true });
       const stateAfter = settled.unit.state;
       const effects: ReconcileEffectReport[] = settled.effects.map((effect) => ({
@@ -159,9 +330,147 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
     return reports;
   }
 
+  /**
+   * Bounds every open review and reverses blocked ones that carry a waiver.
+   *
+   * An IN_REVIEW unit gets a deadline if it has none and is blocked as
+   * REVIEW_TIMEOUT once it elapses. A REVIEW_BLOCKED unit is resumed only in
+   * repair mode and only when an active waiver traces the decision: the waiver
+   * documents why the block is lifted and is never an approval.
+   */
+  async function boundReviews(
+    missionPk: string,
+    input: { cellId?: string; mode: ReconcileMode },
+    now: number,
+  ): Promise<ReconcileUnitReport[]> {
+    const reports: ReconcileUnitReport[] = [];
+    for (const unit of await listUnits(db, missionPk)) {
+      if (input.cellId !== undefined && unit.cell_id !== input.cellId) continue;
+      if (unit.state === "IN_REVIEW") {
+        const bounded = await ensureReviewDeadline(db, unit);
+        const timedOut = await expireReview(db, { unitId: bounded.id, now });
+        if (timedOut !== null) {
+          reports.push({
+            unitId: unit.id,
+            cellId: unit.cell_id,
+            stateBefore: "IN_REVIEW",
+            stateAfter: timedOut.state,
+            effects: [],
+            outcome: "retry_later",
+            nextActions: nextActionsForUnit(timedOut, []),
+          });
+        }
+        continue;
+      }
+      if (unit.state !== "REVIEW_BLOCKED" || input.mode !== "repair") continue;
+      const waived = (await activeWaivers(db, { missionPk, unitId: unit.id })).some(
+        (waiver) => waiver.kind === (unit.reason_code ?? "review_blocked") || waiver.kind === "review_blocked",
+      );
+      if (!waived) continue;
+      const resumed = await resumeReview(db, { unitId: unit.id, expectedFence: unit.fence });
+      reports.push({
+        unitId: unit.id,
+        cellId: unit.cell_id,
+        stateBefore: "REVIEW_BLOCKED",
+        stateAfter: resumed.state,
+        effects: [],
+        outcome: "retry_later",
+        nextActions: nextActionsForUnit(resumed, []),
+      });
+    }
+    return reports;
+  }
+
+  async function reconcile(
+    actor: MissionActor,
+    input: { missionPk: string; cellId?: string; maxAttempts?: number },
+  ): Promise<ReconcileUnitReport[]> {
+    const mission = await ownedMission(actor, input.missionPk);
+    return settleStuckUnits(mission, input);
+  }
+
+  /**
+   * Mission-level reconcile (plan §3.2, idempotent):
+   * 1. expires overdue leases to `FAILED(lease_expired)` and orphans their effects;
+   * 2. replays a blocked `CLOSING` mission through the close drain/barrier;
+   * 3. bounds reviews: stamps deadlines, times out elapsed ones and reverses a
+   *    blocked review only when an active waiver traces the decision;
+   * 4. settles PUBLISHING/RETURNING units;
+   * 5. reports projection drift, and repairs it when `mode=repair`.
+   */
+  async function reconcileMission(
+    actor: MissionActor,
+    input: { missionPk: string; cellId?: string; maxAttempts?: number; mode?: ReconcileMode },
+  ): Promise<ReconcileReport> {
+    const owned = await ownedMission(actor, input.missionPk);
+    // Report is the safe default: repair drops foreign projection rows before
+    // re-projecting, so a destructive pass must be requested explicitly.
+    const mode: ReconcileMode = input.mode ?? "report";
+    const now = Date.now();
+    const leases = await reapExpiredLeases(db, { missionPk: owned.id });
+    for (const lease of leases) {
+      try {
+        await orphanUnitEffects(db, lease.unitId, "lease_expired");
+      } catch {
+        // swarmx: intentional-swallow an effect table that cannot be reached; the unit is already FAILED
+      }
+    }
+    const before = (await getMissionByPk(db, owned.id)) ?? owned;
+    const missionReport: ReconcileMissionReport = {
+      missionId: before.mission_id,
+      stateBefore: before.state,
+      stateAfter: before.state,
+      replayed: false,
+      blocked: false,
+    };
+    if (before.state === "CLOSING") {
+      missionReport.replayed = true;
+      try {
+        const finished = await finishMissionClose(db, {
+          missionPk: before.id,
+          expectedFence: Number(before.fence),
+          ownerSessionId: actor.sessionId,
+          now,
+          drainEffects: drain,
+        });
+        missionReport.stateAfter = finished.state;
+      } catch (error) {
+        if (error instanceof MissionNotDrainedError) {
+          missionReport.blocked = true;
+          missionReport.reason = "not_drained";
+        } else if (error instanceof MissionFenceConflictError) {
+          missionReport.blocked = true;
+          missionReport.reason = "fence_conflict";
+        } else {
+          throw error;
+        }
+      }
+    }
+    const reviews = await boundReviews(before.id, { cellId: input.cellId, mode }, now);
+    const units = [...reviews, ...(await settleStuckUnits(before, input))];
+    const after = (await getMissionByPk(db, owned.id)) ?? before;
+    const closing = after.state === "CLOSING";
+    let drift = await projectionDrift(db, owned.id, closing);
+    let repaired = false;
+    if (mode === "repair" && drift.length > 0) {
+      await repairProjection(db, owned.id, closing, now);
+      drift = await projectionDrift(db, owned.id, closing);
+      repaired = true;
+    }
+    const projection: ReconcileProjectionReport = { mode, drift, repaired };
+    const leaseReports: ReconcileLeaseReport[] = leases.map(({ unitId, cellId, stateBefore, fence, }) => ({
+      unitId,
+      cellId,
+      stateBefore,
+      fence,
+    }));
+    return { units, leases: leaseReports, mission: missionReport, projection };
+  }
+
   return {
     settleEffects,
     reconcile,
+    reconcileMission,
     listEffects: (unitId: string) => listEffects(db, unitId),
   };
 }

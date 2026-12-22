@@ -238,11 +238,32 @@ describe("swarm_reconcile tool", () => {
     expect(effects[0]).toMatchObject({ kind: "backend_complete", state: "unknown", attempt: 1 });
   });
 
-  test("returns an empty unit list when nothing is stuck", async () => {
+  test("returns an empty unit list when nothing is stuck, and repairs only on request", async () => {
     const db = await seedUnit([], { project: "proj", sessionId: "ses_test", unitState: "PUBLISHING", fence: 4 });
     await db.query("UPDATE swarmx_work_units SET state = 'DONE' WHERE id = 'unit-1'");
     const call = await toolHarness(db, fakePorts());
 
-    expect(await call({})).toEqual({ units: [] });
+    const reported = (await call({})) as {
+      units: unknown[];
+      leases: unknown[];
+      mission: Record<string, unknown>;
+      projection: { mode: string; repaired: boolean; drift: unknown[] };
+    };
+    expect(reported.units).toEqual([]);
+    expect(reported.leases).toEqual([]);
+    expect(reported.mission).toEqual({
+      mission_id: "mission",
+      state_before: "OPEN",
+      state_after: "OPEN",
+      replayed: false,
+      blocked: false,
+    });
+    // Repair is destructive, so a bare call only reports the drift.
+    expect(reported.projection.mode).toBe("report");
+    expect(reported.projection.repaired).toBe(false);
+    expect(reported.projection.drift.length).toBeGreaterThan(0);
+
+    const repaired = (await call({ mode: "repair" })) as { projection: typeof reported.projection };
+    expect(repaired.projection).toMatchObject({ mode: "repair", repaired: true, drift: [] });
   });
 });

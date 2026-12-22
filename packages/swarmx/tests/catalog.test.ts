@@ -257,6 +257,7 @@ const LOCAL_TOOL_NAMES = [
   "swarm_subtask_prompt",
   "swarm_preflight",
   "swarm_probe",
+  "swarm_doctor",
   "swarm_cancel_completion",
   "swarm_amend_completion",
   "swarm_mission_status",
@@ -402,12 +403,16 @@ describe("JSON Schemas", () => {
     });
     expect(String(feedback?.description)).toContain("verdict overrides status");
     expect(feedback?.inputSchema.required).not.toContain("verdict");
+    // P7: project_key is optional (the session project is the default).
+    expect(feedback?.inputSchema.required).not.toContain("project_key");
   });
 
   test("swarm_review accepts an optional (possibly empty) path list for scoped diff generation", () => {
     const review = findToolSpec("swarm_review");
     expect(review).toBeDefined();
     expect(review?.inputSchema.required).not.toContain("files_touched");
+    // P7: project_key is optional (the session project is the default).
+    expect(review?.inputSchema.required).not.toContain("project_key");
     expect(schemaProperties(review as ToolSpec).files_touched).toMatchObject({
       type: "array",
       minItems: 0,

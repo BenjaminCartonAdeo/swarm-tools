@@ -6,7 +6,21 @@
  */
 import type { HiveAdapter } from "swarm-mail";
 import { getHiveAdapter } from "../hive.js";
+import { getSwarmMailProjectDirectory } from "../swarm-mail.js";
 import type { DependencyInfo, DownstreamTask } from "./types.js";
+
+/**
+ * Resolve the project key for the review tools.
+ *
+ * `project_key` is optional on the tool surface: an explicit value wins,
+ * otherwise the project directory bound to the plugin session is used, and
+ * finally the process working directory.
+ */
+export function resolveReviewProjectKey(projectKey?: string): string {
+  const explicit = projectKey?.trim();
+  if (explicit !== undefined && explicit.length > 0) return explicit;
+  return getSwarmMailProjectDirectory() ?? process.cwd();
+}
 
 /**
  * Get or create a HiveAdapter for a project (safe wrapper)

@@ -6,6 +6,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -14,7 +15,9 @@ import {
   closeAllSwarmMailLibSQL,
   closeSwarmMailLibSQL,
   createInMemorySwarmMailLibSQL,
+  getProjectTempDirName,
   getSwarmMailLibSQL,
+  hashProjectPath,
 } from "./libsql.convenience.js";
 
 /**
@@ -250,6 +253,67 @@ describe("libSQL convenience layer", () => {
       expect(caughtError).toBe(true);
 
       await adapter.close();
+    });
+  });
+
+  describe("project identity hashing", () => {
+    const identity = "/repo/main";
+
+    test("two worktree paths with the same identity map to one hash", () => {
+      const worktreeA = "/repo/feature-a";
+      const worktreeB = "/repo/feature-b";
+
+      expect(hashProjectPath(worktreeA, identity)).toBe(
+        hashProjectPath(worktreeB, identity),
+      );
+    });
+
+    test("unrelated identities do not collide", () => {
+      const projectPath = "/repo/feature-a";
+
+      expect(hashProjectPath(projectPath, identity)).not.toBe(
+        hashProjectPath(projectPath, "/repo/other"),
+      );
+    });
+
+    test("worktree paths without identity keep distinct hashes (fallback)", () => {
+      expect(hashProjectPath("/repo/feature-a")).not.toBe(
+        hashProjectPath("/repo/feature-b"),
+      );
+    });
+
+    test("path-only fallback preserves the legacy hash", () => {
+      const projectPath = "/repo/legacy-project";
+      const legacyHash = createHash("sha256")
+        .update(projectPath)
+        .digest("hex")
+        .slice(0, 8);
+
+      // Existing databases live under this hash - it must never change.
+      expect(hashProjectPath(projectPath)).toBe(legacyHash);
+      expect(hashProjectPath(projectPath, undefined)).toBe(legacyHash);
+      expect(hashProjectPath(projectPath, "   ")).toBe(legacyHash);
+    });
+
+    test("identity is trimmed before hashing", () => {
+      expect(hashProjectPath("/repo/feature-a", "  /repo/main  ")).toBe(
+        hashProjectPath("/repo/feature-a", identity),
+      );
+    });
+
+    test("getProjectTempDirName shares one directory across worktrees", () => {
+      const dirA = getProjectTempDirName("/repo/feature-a", identity);
+      const dirB = getProjectTempDirName("/repo/feature-b", identity);
+
+      expect(dirA).toBe(dirB);
+      expect(dirA.startsWith("opencode-main-")).toBe(true);
+    });
+
+    test("getProjectTempDirName keeps the legacy path-keyed name", () => {
+      const dir = getProjectTempDirName("/repo/my-project");
+
+      expect(dir.startsWith("opencode-my-project-")).toBe(true);
+      expect(dir.endsWith(hashProjectPath("/repo/my-project"))).toBe(true);
     });
   });
 });

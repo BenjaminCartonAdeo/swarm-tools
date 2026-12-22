@@ -13,6 +13,9 @@ export interface AssignmentOwner {
  * Lists every cell assignment recorded for a project, sorted by cell id.
  *
  * Read-only: this never falls back to Hive and never writes.
+ *
+ * @deprecated WorkUnit owns cell assignments; kept as a read-only migration
+ * shim for the legacy KV import.
  */
 export async function listAssignments(
   store: LegacyMissionStateStore,

@@ -5,13 +5,23 @@
  * Dependency rule: may import `./errors` and the domain modules, never
  * `catalog.ts`, so the module graph stays acyclic.
  */
-import { lstat, realpath, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { realpath, stat } from "node:fs/promises";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 
 import { emitViolation } from "../session-events";
+import {
+  isPortableRepoRelativePath,
+  isWellFormedFileEntry,
+  isWithinProject,
+  normalizeRepoFilePath,
+  resolveMissingFileEntry,
+} from "../repo-paths";
+import type { WorkspaceIdentity } from "../workspace";
+import { assertProjectKeyShape, resolveCanonicalProjectKeyForIdentity, stripTrailingSeparators } from "./project-identity";
 import { getMission, listMissions, listUnits } from "../workunit/mission";
 import { selectMissionOrphanCandidates } from "../workunit/projection";
 import type { Mission, WorkUnit } from "../workunit/schema";
+import { reapExpiredLeases, renewWorkerLease } from "../workunit/store/unit";
 import { LocalToolError, dispatchAgentList } from "../types";
 import type {
   CellMarker,
@@ -45,22 +55,71 @@ async function loadRosterEntries(
 }
 
 /**
- * Refreshes `runtime.projectPath` from the session's current location.
+ * Resolves the workspace identity of a session and records it in the
+ * per-session runtime scope.
  *
- * A session can be moved to another worktree after plugin setup; resolving the
- * active directory per call keeps project validation and CLI cwd aligned with
- * the session instead of the checkout captured at setup. Absent resolver or
- * unresolved session leaves the previous value untouched.
+ * A session can be moved to another worktree after plugin setup; the resolver
+ * re-runs when the session directory changes, so project validation and CLI cwd
+ * follow the session instead of the checkout captured at setup. Every seen
+ * worktree is registered in `swarmx_workspace_paths` (best effort). Absent or
+ * failing wiring leaves the previous scope untouched.
  */
-export async function syncRuntimeProjectPath(
+export async function syncWorkspace(
   runtime: SwarmxRuntime,
   sessionID?: string,
-): Promise<void> {
-  if (runtime.resolveProjectPath === undefined) return;
-  const resolved = await runtime.resolveProjectPath(sessionID);
-  if (typeof resolved === "string" && resolved.trim().length > 0) {
-    runtime.projectPath = resolved;
+): Promise<WorkspaceIdentity | undefined> {
+  const resolver = runtime.resolveWorkspace;
+  if (resolver === undefined) return undefined;
+  let identity: WorkspaceIdentity | undefined;
+  try {
+    identity = await resolver(sessionID);
+  } catch {
+    // swarmx: intentional-swallow identity resolution never fails a tool call
+    return undefined;
   }
+  if (identity === undefined) return undefined;
+  const previous = runtime.workspaceScope?.workspace();
+  runtime.workspaceScope?.setWorkspace(identity);
+  const unchanged =
+    previous?.repoIdentity === identity.repoIdentity && previous.repoRoot === identity.repoRoot;
+  if (unchanged) return identity;
+  if (runtime.recordWorkspacePath !== undefined) {
+    try {
+      await runtime.recordWorkspacePath(identity);
+    } catch {
+      // swarmx: intentional-swallow path registration is audit-only
+    }
+  }
+  return identity;
+}
+
+/**
+ * Renews the lease of the caller's live WorkUnit before a tool runs (plan §3.2).
+ *
+ * Every tool call from a worker session is activity: without this renewal a
+ * worker that legitimately runs longer than the lease TTL would be reaped to
+ * `FAILED(lease_expired)` while it is still working. Best effort by design: a
+ * runtime without WorkUnit, or a session with no live unit, changes nothing,
+ * and a worker that really stopped is still bounded by the reaper.
+ */
+export async function renewWorkerLeaseForSession(
+  runtime: SwarmxRuntime,
+  sessionID: string,
+): Promise<void> {
+  const workUnit = runtime.workUnit;
+  if (workUnit === undefined) return;
+  try {
+    await renewWorkerLease(workUnit.db, { workerSessionId: sessionID });
+  } catch {
+    // swarmx: intentional-swallow; renewal is best effort and the reaper still bounds a dead worker
+  }
+}
+
+/** Canonical root of the current call: per-session scope wins over setup. */
+function activeProjectPath(runtime: SwarmxRuntime): string | undefined {
+  const scoped = runtime.workspaceScope?.projectPath();
+  if (scoped !== undefined) return scoped;
+  return runtime.projectPath;
 }
 
 function resolveProjectID(runtime: SwarmxRuntime): string | undefined {
@@ -100,9 +159,21 @@ async function requireWorkUnitMissionScope(
   if (workUnit === undefined || projectID === undefined || sessionID === undefined) {
     throw new LocalToolError(tool, "runtime_unavailable", "WorkUnit mission runtime or session is not wired");
   }
-  const mission = await getMission(workUnit.db, projectID, sessionID);
+  const mission = await getMission(
+    workUnit.db,
+    projectID,
+    sessionID,
+    runtime.workspaceScope?.workspace()?.repoIdentity,
+  );
   if (mission === null) {
     throw new LocalToolError(tool, "runtime_unavailable", "native mission is not available for this session");
+  }
+  // Reaper before every coordinator tool: an overdue lease is a dead worker,
+  // never a live unit (plan §3.2, invariant I-6).
+  try {
+    await reapExpiredLeases(workUnit.db, { missionPk: mission.id });
+  } catch {
+    // swarmx: intentional-swallow; the tool runs anyway and swarm_reconcile repairs later
   }
   return { runtime: workUnit, mission, projectID, sessionID };
 }
@@ -141,40 +212,6 @@ function requireWorkUnitRuntime(tool: string, runtime: SwarmxRuntime): NonNullab
   return runtime.workUnit;
 }
 
-function isWithinProject(root: string, target: string): boolean {
-  const relativePath = relative(root, target);
-  return (
-    relativePath.length > 0 &&
-    relativePath !== ".." &&
-    !relativePath.startsWith(`..${sep}`) &&
-    !isAbsolute(relativePath)
-  );
-}
-
-/** Stale plugin copy: `.opencode1/...` must never be treated as the active project. */
-const STALE_PLUGIN_COPY_PREFIX = ".opencode1";
-
-/**
- * Rejects ambiguous project-key shapes before any filesystem resolution.
- *
- * Mixed separators (`/` and `\`) and stale `.opencode1` copies are refused so a
- * mission can never be scoped to a half-copied plugin tree.
- */
-function assertProjectKeyShape(tool: string, projectKey: string): void {
-  if (projectKey.includes("/") && projectKey.includes("\\")) {
-    throw new LocalToolError(tool, "invalid_input", "project_key must not mix path separators");
-  }
-  const segments = projectKey.split(/[\\/]+/).filter((segment) => segment.length > 0);
-  if (segments.some((segment) => segment.toLowerCase().startsWith(STALE_PLUGIN_COPY_PREFIX))) {
-    throw new LocalToolError(tool, "conflict", "project_key must not point at a stale .opencode1 copy");
-  }
-}
-
-function stripTrailingSeparators(value: string): string {
-  const stripped = value.replace(/[\\/]+$/, "");
-  return stripped.length === 0 ? value : stripped;
-}
-
 /**
  * Resolves the active project root to its real path.
  *
@@ -184,10 +221,11 @@ function stripTrailingSeparators(value: string): string {
  * rejected shapes still throw.
  */
 async function resolveProjectRoot(tool: string, runtime: SwarmxRuntime): Promise<string | undefined> {
-  if (typeof runtime.projectPath !== "string" || runtime.projectPath.trim().length === 0) {
+  const declaredPath = activeProjectPath(runtime);
+  if (typeof declaredPath !== "string" || declaredPath.trim().length === 0) {
     return undefined;
   }
-  const declared = runtime.projectPath.trim();
+  const declared = declaredPath.trim();
   assertProjectKeyShape(tool, declared);
   const projectRoot = await realpath(declared).catch(() => undefined); // swarmx: intentional-swallow absence is the expected probe result
   if (projectRoot === undefined) return undefined;
@@ -229,15 +267,34 @@ async function validateProjectRoot(
   }
 }
 
+/**
+ * Resolves the caller's `project_key` against the active project.
+ *
+ * With a workspace identity, `project_key` is optional and non-authoritative:
+ * absent derives from the session, and same-repository locations (worktree,
+ * subdirectory, bare name, parent checkout) are accepted aliases. Only a
+ * different `repoIdentity` is an `identity_conflict`. Without an identity the
+ * historical path comparison is kept.
+ */
 async function resolveCanonicalProjectKey(
   runtime: SwarmxRuntime,
   tool: string,
   projectKey: unknown,
 ): Promise<string> {
-  const projectRoot = await canonicalProjectRoot(tool, runtime);
-  if (typeof projectKey !== "string" || projectKey.trim().length === 0) {
-    throw new LocalToolError(tool, "invalid_input", "project_key must identify the active project root");
+  const identity = runtime.workspaceScope?.workspace();
+  if (identity !== undefined) {
+    return await resolveCanonicalProjectKeyForIdentity(runtime, identity, tool, projectKey, runtimeSessionID(runtime));
   }
+  return resolveCanonicalProjectKeyByPath(runtime, tool, projectKey);
+}
+
+async function resolveCanonicalProjectKeyByPath(
+  runtime: SwarmxRuntime,
+  tool: string,
+  projectKey: unknown,
+): Promise<string> {
+  const projectRoot = await canonicalProjectRoot(tool, runtime);
+  if (typeof projectKey !== "string" || projectKey.trim().length === 0) return projectRoot;
   const requested = projectKey.trim();
   // Normalize benign variants (bare project name) to the canonical root instead
   // of rejecting them. Only genuinely different roots (or malformed shapes such
@@ -285,59 +342,6 @@ async function resolveCanonicalProjectKey(
     return requestedRoot;
   }
   return projectRoot;
-}
-
-const FILE_PATHSPEC_CHARACTERS = ["*", "?", "[", "]", ":", "!", "^"] as const;
-
-function isWellFormedFileEntry(entry: unknown): entry is string {
-  return typeof entry === "string" && entry.trim().length > 0 && entry === entry.trim();
-}
-
-function normalizeRepoFilePath(entry: string): string {
-  return entry.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "");
-}
-
-function isPortableRepoRelativePath(file: string, segments: readonly string[]): boolean {
-  return (
-    file.length > 0 &&
-    !file.startsWith("/") &&
-    !/^[a-z]:/i.test(file) &&
-    !/[\u0000-\u001f\u007f]/.test(file) &&
-    /^[A-Za-z0-9._/@+-]+$/.test(file) &&
-    !FILE_PATHSPEC_CHARACTERS.some((character) => file.includes(character)) &&
-    !segments.some((segment) => segment.length === 0 || segment === "." || segment === "..")
-  );
-}
-
-function isEnoentError(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
-}
-
-function isAllowedMissingParent(projectRoot: string, parent: string | undefined): boolean {
-  if (parent === undefined) return false;
-  return parent === projectRoot || isWithinProject(projectRoot, parent);
-}
-
-async function resolveMissingFileEntry(
-  tool: string,
-  projectRoot: string,
-  targetPath: string,
-  segments: readonly string[],
-  error: unknown,
-): Promise<string> {
-  const directoryEntry = await lstat(targetPath).catch(() => undefined); // swarmx: intentional-swallow absence is the expected probe result
-  if (directoryEntry !== undefined || !isEnoentError(error)) {
-    throw new LocalToolError(
-      tool,
-      "invalid_input",
-      "files_touched must not resolve through symlinks or outside the active project",
-    );
-  }
-  const parent = await realpath(dirname(targetPath)).catch(() => undefined); // swarmx: intentional-swallow absence is the expected probe result
-  if (!isAllowedMissingParent(projectRoot, parent)) {
-    throw new LocalToolError(tool, "not_found", "files_touched entries must stay inside the active project");
-  }
-  return segments.join("/");
 }
 
 async function resolveFilesTouchedEntry(
@@ -402,8 +406,9 @@ function runToolForSession(
   timeoutMs?: number,
   cwd?: string,
 ): Promise<unknown> {
+  const projectPath = activeProjectPath(runtime);
   return runtime.runTool(name, args, {
-    ...(cwd === undefined && runtime.projectPath === undefined ? {} : { cwd: cwd ?? runtime.projectPath }),
+    ...(cwd === undefined && projectPath === undefined ? {} : { cwd: cwd ?? projectPath }),
     env: { OPENCODE_SESSION_ID: sessionID },
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
   });
@@ -711,16 +716,34 @@ async function requireNoActiveScan(
   }
 }
 
+/**
+ * Coordinator = the primary agent that owns the mission session.
+ *
+ * Ownership is the criterion: any primary agent that opened the live mission
+ * for this session coordinates it, whatever its name. The legacy role names
+ * stay accepted only for a primary session with no mission yet (a coordinator
+ * must be able to sync/read the hive before it starts one). Subagents never
+ * coordinate.
+ */
 async function requireCoordinator(
   runtime: SwarmxRuntime,
   context: ToolExecuteContextLike,
   tool: string,
 ): Promise<void> {
-  const coordinatorAgents = new Set(["build", "plan", "swarm/swarm-coordinator"]);
-  if (
-    !coordinatorAgents.has(context.agent ?? "") ||
-    (await resolveCallerMode(runtime, context, tool)) !== "primary"
-  ) {
+  const isPrimary = (await resolveCallerMode(runtime, context, tool)) === "primary";
+  const projectID = resolveProjectID(runtime);
+  const sessionID = resolveSessionID(runtime, context);
+  const mission =
+    runtime.workUnit === undefined || projectID === undefined || sessionID === undefined
+      ? null
+      : await getMission(runtime.workUnit.db, projectID, sessionID);
+  const ownsLiveMission = mission !== null && isLiveMission(mission);
+  // A closed mission row is not an owner: after `swarm_reset` the legacy role
+  // must still be able to recreate the mission, so the fallback keys on "no
+  // live mission", not "no mission row".
+  const legacyRoleWithoutMission =
+    !ownsLiveMission && new Set(["build", "plan", "swarm/swarm-coordinator"]).has(context.agent ?? "");
+  if (!isPrimary || (!ownsLiveMission && !legacyRoleWithoutMission)) {
     throw new LocalToolError(tool, "conflict", "only the canonical swarm coordinator may use this tool");
   }
 }

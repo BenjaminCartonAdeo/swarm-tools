@@ -5,6 +5,8 @@ export type WorkUnitPatch =
   | { kind: "approve"; reviewVerdict: string }
   | { kind: "request_changes"; reviewVerdict: string; reviewFeedbackJson: string }
   | { kind: "reject"; reviewVerdict: string; reason: string }
+  | { kind: "review_blocked"; reasonCode: "review_blocked" | "review_timeout" | "review_unavailable"; reason: string }
+  | { kind: "review_resume"; deadlineAt: number }
   | { kind: "start_publish" }
   | { kind: "finalize" }
   | { kind: "finalize_return" }

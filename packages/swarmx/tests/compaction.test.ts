@@ -363,8 +363,9 @@ describe("compaction hook wiring", () => {
     expect(event.result).toBeUndefined();
   });
 
-  test("the hook reflects ledger cells recorded through the mission store", async () => {
-    // Read-only legacy fallback: KV fixtures are seeded raw (the store never writes).
+  test("the superseded legacy KV lifecycle never feeds the hook", async () => {
+    // The WorkUnit ledger replaced these readers: raw KV fixtures seeded without
+    // a WorkUnit runtime must be ignored (migration-only storage).
     const { ctx } = setup();
     const mission = createMissionState({
       projectID: PROJECT,
@@ -381,17 +382,14 @@ describe("compaction hook wiring", () => {
       status: "pending",
     }));
 
-    const swarmx = createSwarmxPlugin({ runtime: { workUnit: undefined } }); // CLI-only runtime: read-only KV fallback
+    const swarmx = createSwarmxPlugin({ runtime: { workUnit: undefined } }); // CLI-only runtime: no ledger, no legacy reads
     await swarmx.setup(ctx as unknown as Plugin.Context);
 
     const [hook] = ctx.captures.sessionHooks.get(COMPACTION_HOOK_NAME) ?? [];
     const event = ctx.createCompactionEvent({ sessionID: SESSION });
+    const before = event.system.length;
     await hook(event);
 
-    const appended = event.system.at(-1)!;
-    expect(appended.text).toContain("mode=audit");
-    expect(appended.text).toContain("id=cell-z");
-    expect(appended.text).toContain("agent=tr-pro");
-    expect(appended.text).toContain("pendingOrphans=1");
+    expect(event.system).toHaveLength(before);
   });
 });

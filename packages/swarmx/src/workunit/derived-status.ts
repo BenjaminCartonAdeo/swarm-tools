@@ -23,6 +23,7 @@ const UNIT_STATUS: Record<WorkUnitState, DerivedStatus> = {
   BOUND: "running",
   SUBMITTED: "in_review",
   IN_REVIEW: "in_review",
+  REVIEW_BLOCKED: "in_review",
   APPROVED: "finalizing",
   PUBLISHING: "finalizing",
   RETURNING: "finalizing",

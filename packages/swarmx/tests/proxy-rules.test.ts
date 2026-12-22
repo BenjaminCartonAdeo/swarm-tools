@@ -108,7 +108,11 @@ describe("executeSpec refusal order", () => {
   });
 
   test("a coordinator-only tool called by a worker throws before any backend run", async () => {
-    const runtime = createRuntime();
+    const runtime = createRuntime({
+      listAgents: async () => [
+        { id: "swarm/swarm-worker", name: "swarm-worker", mode: "subagent", hidden: false },
+      ],
+    });
 
     const error = await executeSpec(
       specOf("hive_sync"),

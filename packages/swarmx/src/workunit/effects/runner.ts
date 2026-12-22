@@ -169,6 +169,23 @@ async function orphanEffect(db: DatabaseAdapter, effect: WorkUnitEffect): Promis
   return effectFromRow(result.rows[0]) ?? (await getEffect(db, effect.effect_id)) ?? effect;
 }
 
+/**
+ * Orphans every unsettled effect of a unit that can no longer settle them
+ * (e.g. its lease expired and the unit went `FAILED`).
+ *
+ * Returns the number of effects orphaned. Idempotent: settled effects keep
+ * their state and a second call finds nothing left to orphan.
+ */
+export async function orphanUnitEffects(db: DatabaseAdapter, unitId: string, reason: string): Promise<number> {
+  const result = await db.query(
+    `UPDATE swarmx_effects
+     SET state = 'orphaned', error_json = COALESCE(error_json, ?), updated_at = ?
+     WHERE unit_id = ? AND state IN ('pending', 'unknown', 'in_flight') RETURNING effect_id`,
+    [JSON.stringify({ code: reason }), Date.now(), unitId],
+  );
+  return result.rows.length;
+}
+
 export async function runWorkUnitEffect(
   db: DatabaseAdapter,
   input: { effectId: string; host: EffectHostIdentity; ports: WorkUnitEffectPorts },

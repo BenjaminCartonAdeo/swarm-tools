@@ -70,6 +70,7 @@ import {
   formatAsTable,
   formatAsCSV,
   formatAsJSON,
+  readSwarmxLedger,
 } from "../src/query-tools.js";
 import type { QueryResult } from "../src/query-tools.js";
 import {
@@ -1014,6 +1015,10 @@ function parseReplayArgs(args: string[]): {
   agent?: string;
   since?: Date;
   until?: Date;
+  mission?: string;
+  attempt?: number;
+  correlation?: string;
+  unit?: string;
 } {
   let epicId: string | undefined;
   let speed = 1;
@@ -1021,6 +1026,10 @@ function parseReplayArgs(args: string[]): {
   let agent: string | undefined;
   let since: Date | undefined;
   let until: Date | undefined;
+  let mission: string | undefined;
+  let attempt: number | undefined;
+  let correlation: string | undefined;
+  let unit: string | undefined;
 
   // First positional arg is epic ID
   if (args.length > 0 && !args[0].startsWith("--")) {
@@ -1057,36 +1066,66 @@ function parseReplayArgs(args: string[]): {
         until = new Date(dateStr);
       }
       i++;
+    } else if (args[i] === "--mission") {
+      mission = args[i + 1];
+      i++;
+    } else if (args[i] === "--attempt") {
+      const parsed = Number.parseInt(args[i + 1] ?? "", 10);
+      if (!Number.isNaN(parsed)) attempt = parsed;
+      i++;
+    } else if (args[i] === "--correlation") {
+      correlation = args[i + 1];
+      i++;
+    } else if (args[i] === "--unit") {
+      unit = args[i + 1];
+      i++;
     }
   }
 
-  return { epicId, speed, types, agent, since, until };
+  return { epicId, speed, types, agent, since, until, mission, attempt, correlation, unit };
 }
 
 async function replay() {
   const args = process.argv.slice(3);
   const parsed = parseReplayArgs(args);
+  const ledgerFilter = {
+    mission: parsed.mission,
+    attempt: parsed.attempt,
+    correlation: parsed.correlation,
+    unit: parsed.unit,
+    since: parsed.since,
+    until: parsed.until,
+  };
+  const readsLedger =
+    parsed.mission !== undefined ||
+    parsed.attempt !== undefined ||
+    parsed.correlation !== undefined ||
+    parsed.unit !== undefined;
 
-  if (!parsed.epicId) {
+  if (!parsed.epicId && !readsLedger) {
     p.log.error("Epic ID required");
     p.log.message("Usage: swarm replay <epic-id> [options]");
+    p.log.message("       swarm replay --correlation <dispatch-token> [--mission <id>] [--attempt <n>]");
     process.exit(1);
   }
 
   // Static import at top of file
 
-  p.intro(`swarm replay ${parsed.epicId}`);
+  p.intro(`swarm replay ${parsed.epicId ?? parsed.correlation ?? parsed.mission ?? "ledger"}`);
 
   const projectPath = process.cwd();
 
   try {
-    // Fetch events
-    p.log.step("Fetching events...");
-    let events = await fetchEpicEvents(projectPath, parsed.epicId);
+    // Fetch events: the swarmx_events ledger when a correlation dimension is
+    // given, otherwise the legacy epic event stream.
+    p.log.step(readsLedger ? "Fetching ledger events..." : "Fetching events...");
+    let events = readsLedger
+      ? await readSwarmxLedger(ledgerFilter)
+      : await fetchEpicEvents(projectPath, parsed.epicId as string);
 
     // Apply filters
     events = filterEvents(events, {
-      types: parsed.types,
+      types: parsed.types as Array<"DECISION" | "VIOLATION" | "OUTCOME" | "COMPACTION">,
       agent: parsed.agent,
       since: parsed.since,
       until: parsed.until,
@@ -1298,6 +1337,8 @@ ${cyan("Observability Commands:")}
   swarm replay <epic-id> --agent <name>  Filter by agent name
   swarm replay <epic-id> --since <time>  Events after this time
   swarm replay <epic-id> --until <time>  Events before this time
+  swarm replay --correlation <token>  Replay the swarmx_events ledger by dispatch token
+  swarm replay --mission <id> --attempt <n>  Replay one mission attempt from the ledger
   swarm export                         Export events to stdout (JSON)
   swarm export --format otlp           Export as OpenTelemetry (OTLP)
   swarm export --format csv            Export as CSV

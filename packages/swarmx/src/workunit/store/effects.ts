@@ -2,7 +2,8 @@ import type { DatabaseAdapter } from "swarm-mail";
 import type { WorkUnit } from "../schema.js";
 import { EffectReplayConflictError, EffectsNotSettledError, FenceConflictError } from "./errors.js";
 import { isRecord } from "./shared.js";
-import type { ReviewEffectSpec } from "./types.js";
+import { recordReplayedTransition, transitionWorkUnit } from "./transitions.js";
+import type { ReviewEffectSpec, WorkUnitPatch } from "./types.js";
 import { getWorkUnit } from "./unit.js";
 
 /**
@@ -32,29 +33,38 @@ export async function insertReviewEffects(
   }
 }
 
-async function finalizeAfterEffect(
+export async function finalizeAfterEffect(
   db: DatabaseAdapter,
   input: { unitId: string; unitFence: number },
   from: "PUBLISHING" | "RETURNING",
   to: "DONE" | "CHANGES_REQUESTED",
   kind: "backend_complete" | "backend_feedback",
 ): Promise<WorkUnit> {
-  const result = await db.query(
-    `UPDATE swarmx_work_units SET state = ?, fence = fence + 1, updated_at = ?
-     WHERE id = ? AND state = ? AND fence = ?
-       AND EXISTS (SELECT 1 FROM swarmx_effects e WHERE e.unit_id = swarmx_work_units.id
-         AND e.kind = ? AND e.state = 'succeeded' AND e.unit_fence = ?)
-     RETURNING *`,
-    [to, Date.now(), input.unitId, from, input.unitFence, kind, input.unitFence],
-  );
-  const row: unknown = result.rows[0];
-  if (isRecord(row)) return row as unknown as WorkUnit;
-  const current = await getWorkUnit(db, input.unitId);
-  if (current !== null && current.state === to && current.fence === input.unitFence + 1) return current;
-  if (current !== null && current.state === from && current.fence === input.unitFence) {
-    throw new EffectsNotSettledError(input.unitId);
+  const patch: WorkUnitPatch = kind === "backend_complete" ? { kind: "finalize" } : { kind: "finalize_return" };
+  try {
+    return await transitionWorkUnit(db, {
+      unitId: input.unitId,
+      expectedState: from,
+      unitFence: input.unitFence,
+      nextState: to,
+      patch,
+      guard: {
+        sql: "EXISTS (SELECT 1 FROM swarmx_effects e WHERE e.unit_id = swarmx_work_units.id AND e.kind = ? AND e.state = 'succeeded' AND e.unit_fence = ?)",
+        params: [kind, input.unitFence],
+      },
+    });
+  } catch (error) {
+    if (!(error instanceof FenceConflictError)) throw error;
+    const current = await getWorkUnit(db, input.unitId);
+    if (current !== null && current.state === to && current.fence === input.unitFence + 1) {
+      await recordReplayedTransition(db, { unit: current, from, patch });
+      return current;
+    }
+    if (current !== null && current.state === from && current.fence === input.unitFence) {
+      throw new EffectsNotSettledError(input.unitId);
+    }
+    throw error;
   }
-  throw new FenceConflictError(input.unitId, from, input.unitFence);
 }
 
 /** Fenced PUBLISHING -> DONE, only after the completion effect succeeded. */

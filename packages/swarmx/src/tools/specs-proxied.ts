@@ -487,7 +487,7 @@ const WORKTREE_REVIEW_SPECS: readonly ToolSpec[] = [
     "swarm_review",
     "Coordinator-only: generate a review prompt with the epic context and a complete diff limited to files_touched paths in the active project. files_touched may be empty for no-file tasks.",
     {
-      project_key: str("Canonical active project root"),
+      project_key: str("Canonical active project root (optional; defaults to the session project)"),
       epic_id: str("Epic bead ID"),
       task_id: str("Subtask bead ID to review"),
       files_touched: withDescription(
@@ -495,13 +495,13 @@ const WORKTREE_REVIEW_SPECS: readonly ToolSpec[] = [
         "List of changed paths (may be empty for no-file tasks); defaults to the submitted evidence files; review output includes only these files' diff",
       ),
     },
-    ["project_key", "epic_id", "task_id"],
+    ["epic_id", "task_id"],
   ),
   backend(
     "swarm_review_feedback",
     "Coordinator-only: approve or request changes after swarmx records a complete scoped review diff. Requires a one-use receipt from swarm_review and tracks attempts (max 3). An explicit verdict overrides status; a bare unverifiable status (no verdict) is never approval and resolves to needs_changes.",
     {
-      project_key: str("Project path"),
+      project_key: str("Project path (optional; defaults to the session project)"),
       task_id: str("Subtask bead ID"),
       worker_id: str("Worker agent name (defaults to the bound worker)"),
       status: enumOf(["approved", "needs_changes", "unverifiable"], "Review status (compatibility; verdict wins)"),
@@ -509,7 +509,7 @@ const WORKTREE_REVIEW_SPECS: readonly ToolSpec[] = [
       summary: str("Review summary"),
       issues: str("JSON array of ReviewIssue objects (for needs_changes)"),
     },
-    ["project_key", "task_id", "status"],
+    ["task_id", "status"],
   ),
   backend(
     "swarm_adversarial_review",

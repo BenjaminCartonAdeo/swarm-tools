@@ -492,33 +492,55 @@ export async function runReconcile(
   const scope = await requireWorkUnitMissionScope("swarm_reconcile", runtime, context);
   const rawCell = args.cell_id;
   const cellId = typeof rawCell === "string" && rawCell.length > 0 ? rawCell : undefined;
+  // Repair rewrites the projection: only an explicit mode=repair may do it.
+  const mode = args.mode === "repair" ? "repair" : "report";
   scope.runtime.createEffectPorts({
     runTool: (name, toolArgs) => runToolForSession(runtime, name, toolArgs, scope.sessionID, 120_000),
   } as Pick<SwarmxRuntime, "runTool">);
-  let reports;
+  let report;
   try {
-    reports = await scope.runtime.commands.reconcile(
+    report = await scope.runtime.commands.reconcileMission(
       { kind: "coordinator", sessionId: scope.sessionID },
-      { missionPk: scope.mission.id, ...(cellId === undefined ? {} : { cellId }) },
+      { missionPk: scope.mission.id, mode, ...(cellId === undefined ? {} : { cellId }) },
     );
   } catch (error) {
     throw nativeConflict("swarm_reconcile", error);
   }
-  const units = reports.map((report) => ({
-    unit_id: report.unitId,
-    cell_id: report.cellId,
-    state_before: report.stateBefore,
-    state_after: report.stateAfter,
-    effects: report.effects,
-    outcome: report.outcome,
-    next_actions: report.nextActions,
+  const units = report.units.map((unit) => ({
+    unit_id: unit.unitId,
+    cell_id: unit.cellId,
+    state_before: unit.stateBefore,
+    state_after: unit.stateAfter,
+    effects: unit.effects,
+    outcome: unit.outcome,
+    next_actions: unit.nextActions,
   }));
-  return {
-    output: { units },
-    content: units.length === 0
-      ? "No unit stuck in PUBLISHING or RETURNING."
-      : units.map((unit) => `${unit.unit_id} (${unit.cell_id ?? "no cell"}): ${unit.state_before} -> ${unit.state_after} [${unit.outcome}]`).join("\n"),
+  const leases = report.leases.map((lease) => ({
+    unit_id: lease.unitId,
+    cell_id: lease.cellId,
+    state_before: lease.stateBefore,
+    fence: lease.fence,
+  }));
+  const mission = {
+    mission_id: report.mission.missionId,
+    state_before: report.mission.stateBefore,
+    state_after: report.mission.stateAfter,
+    replayed: report.mission.replayed,
+    blocked: report.mission.blocked,
+    ...(report.mission.reason === undefined ? {} : { reason: report.mission.reason }),
   };
+  const projection = {
+    mode: report.projection.mode,
+    repaired: report.projection.repaired,
+    drift: report.projection.drift,
+  };
+  const lines = [
+    ...units.map((unit) => `${unit.unit_id} (${unit.cell_id ?? "no cell"}): ${unit.state_before} -> ${unit.state_after} [${unit.outcome}]`),
+    ...leases.map((lease) => `lease expired: ${lease.unit_id} (${lease.cell_id ?? "no cell"}) ${lease.state_before} -> FAILED @fence ${lease.fence}`),
+    `mission ${mission.mission_id}: ${mission.state_before} -> ${mission.state_after}${mission.blocked ? ` [blocked: ${mission.reason ?? "unknown"}]` : ""}`,
+    `projection (${projection.mode}): ${projection.drift.length} drift(s)${projection.repaired ? ", repaired" : ""}`,
+  ];
+  return { output: { units, leases, mission, projection }, content: lines.join("\n") };
 }
 async function runNativeCancelCompletion(
   runtime: SwarmxRuntime,

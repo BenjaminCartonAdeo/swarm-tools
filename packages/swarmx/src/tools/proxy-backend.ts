@@ -14,6 +14,7 @@ import {
   type ToolExecuteResult,
   type ToolSpec,
 } from "../types";
+import { recordCompletionSource } from "../workunit/store";
 import { nativeConflict } from "./errors";
 import { runWorktreeCleanup } from "./inspect";
 import { executeReviewFeedback, parseWorkerVerification, runReviewBackend } from "./review";
@@ -65,6 +66,9 @@ async function submitNativeCompletion(
   } catch (error) {
     throw nativeConflict("swarm_complete", error);
   }
+  // Persist where the completion came from (first writer wins): a worker's own
+  // submission is distinguishable from a broker-captured result at review time.
+  await recordCompletionSource(workUnit.db, unit.id, "worker");
   return {
     output: {
       success: true,

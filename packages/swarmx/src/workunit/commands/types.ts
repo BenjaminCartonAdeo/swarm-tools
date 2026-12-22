@@ -40,6 +40,49 @@ export interface ReconcileEffectReport {
 
 export type ReconcileOutcome = "completed" | "retry_later" | "needs_human";
 
+/** `report` computes drift and changes nothing; `repair` rewrites the projection. */
+export type ReconcileMode = "report" | "repair";
+
+/** One lease the reaper expired during reconcile. */
+export interface ReconcileLeaseReport {
+  unitId: string;
+  cellId: string | null;
+  stateBefore: "RESERVED" | "BOUND";
+  fence: number;
+}
+
+/** CLOSING replay: did the close drain advance the mission or stay blocked? */
+export interface ReconcileMissionReport {
+  missionId: string;
+  stateBefore: Mission["state"];
+  stateAfter: Mission["state"];
+  replayed: boolean;
+  blocked: boolean;
+  reason?: string;
+}
+
+/** One divergence between `swarmx_cell_projection` and a fresh projection of the units. */
+export interface ReconcileProjectionDrift {
+  cellId: string;
+  kind: "missing" | "orphan" | "state_mismatch" | "reason_mismatch";
+  stored: { state: string; reasonCode: string | null } | null;
+  expected: { state: string; reasonCode: string | null } | null;
+}
+
+export interface ReconcileProjectionReport {
+  mode: ReconcileMode;
+  drift: ReconcileProjectionDrift[];
+  repaired: boolean;
+}
+
+/** Full mission-level reconcile report returned by `reconcileMission`. */
+export interface ReconcileReport {
+  units: ReconcileUnitReport[];
+  leases: ReconcileLeaseReport[];
+  mission: ReconcileMissionReport;
+  projection: ReconcileProjectionReport;
+}
+
 /** Result of settling one stuck publish/return unit. */
 export interface ReconcileUnitReport {
   unitId: string;
@@ -65,6 +108,11 @@ export interface MissionCommands {
   beginReview(actor: MissionActor, input: { unitId: string; reviewDiffHash?: string }): Promise<WorkUnit>;
   review(actor: MissionActor, input: ReviewInput): Promise<ReviewResult>;
   reconcile(actor: MissionActor, input: { missionPk: string; cellId?: string; maxAttempts?: number }): Promise<ReconcileUnitReport[]>;
+  /** Reaps leases, replays a blocked CLOSING mission and reports/repairs projection drift. */
+  reconcileMission(
+    actor: MissionActor,
+    input: { missionPk: string; cellId?: string; maxAttempts?: number; mode?: ReconcileMode },
+  ): Promise<ReconcileReport>;
   cancel(actor: MissionActor, input: { missionPk: string; reason?: string }): Promise<Mission>;
   finish(actor: MissionActor, input: { missionPk: string; reason?: string }): Promise<Mission>;
   retry(actor: MissionActor, input: { priorUnitId: string; workerAgent: string; callId: string; dispatchToken: string; budgetCharge: number }): Promise<WorkUnit>;

@@ -199,6 +199,7 @@ describe("swarm_worker_result", () => {
     const unit = await getWorkUnit(db, unitId);
     expect(unit?.state).toBe("SUBMITTED");
     expect(unit?.mission_pk).toBe(missionPk);
+    expect(unit?.completion_source).toBe("broker");
     const evidence = JSON.parse(unit?.evidence_json ?? "{}") as Record<string, unknown>;
     expect(evidence.filesTouched).toEqual(["src/handler.ts", "tests/handler.test.ts"]);
     expect(evidence.summary).toBe("Added the handler and its tests.");
@@ -286,5 +287,23 @@ describe("swarm_worker_result", () => {
     await expect(
       callToolInput({ bead_id: "cell-missing", summary: "No unit here." }),
     ).rejects.toThrow(/no work unit exists/);
+  });
+
+  test("refuses when the unit has no bound worker session", async () => {
+    const cellId = "cell-no-session";
+    const unitId = await seedBoundUnit(cellId);
+    await db.query("UPDATE swarmx_work_units SET worker_session = NULL WHERE id = ?", [unitId]);
+    await expect(
+      callToolInput({ bead_id: cellId, summary: "Orphan broker result.", result: "raw output" }),
+    ).rejects.toThrow(/no bound worker session/);
+    expect((await getWorkUnit(db, unitId))?.state).toBe("BOUND");
+  });
+
+  test("refuses a result with no provenance (no raw result, receipt, files or spec)", async () => {
+    const cellId = "cell-no-provenance";
+    await seedBoundUnit(cellId);
+    await expect(
+      callToolInput({ bead_id: cellId, summary: "Nothing to check the review against." }),
+    ).rejects.toThrow(/requires the raw result, a verification receipt, or summary \+ files_touched/);
   });
 });

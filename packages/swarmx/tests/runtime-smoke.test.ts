@@ -25,6 +25,7 @@ import type { Plugin } from "@opencode/plugin";
 import { createLibSQLAdapter, type DatabaseAdapter } from "swarm-mail";
 
 import swarmx, { createSwarmxPlugin, setupWorkUnitRuntime, type WorkUnitRuntime } from "../src/index";
+import { resolveWorkspaceIdentity } from "../src/workspace";
 import type { WorkUnitEffectPorts } from "../src/workunit/effects";
 import { catalogToolNames, findToolSpec, listToolNames } from "../src/catalog";
 
@@ -41,7 +42,7 @@ import {
 } from "../src/state";
 import { UnsupportedToolError, type CellMarker } from "../src/types";
 import { createMission, getMission, listUnits } from "../src/workunit/mission";
-import type { MissionActor } from "../src/workunit/commands";
+import { listCellSpecs, saveCellSpec } from "../src/workunit/specs";import type { MissionActor } from "../src/workunit/commands";
 import { AssignmentMismatchError, BudgetGateError, getWorkUnit, MissionNotDrainedError } from "../src/workunit/store";
 import { acquireWorkUnitLock, CLEANUP_LOCK_STALE_MS, cleanupLockName } from "../src/workunit/locks";
 import {
@@ -206,6 +207,20 @@ async function createRig(options: RigOptions = {}): Promise<Rig> {
     runEnvironments,
     runWorkingDirectories,
     before: async (event) => {
+      // The dispatch gate refuses a cell without a frozen spec (P5). Older
+      // tests dispatch straight through the hook, so freeze the spec the same
+      // way mission creation does: only when the cell has none yet.
+      if (options.workUnit !== undefined && event.tool === "subagent") {
+        const marker = extractCellMarker(event.input);
+        const prompt = (event.input as { prompt?: unknown }).prompt;
+        const mission = await getMission(options.workUnit.db, PROJECT, SESSION);
+        if (mission !== null && typeof prompt === "string") {
+          const specs = await listCellSpecs(options.workUnit.db, mission.id);
+          if (!specs.some((spec) => spec.cellId === marker.cellID)) {
+            await saveDispatchSpec(options.workUnit.db, mission.id, marker.cellID, prompt);
+          }
+        }
+      }
       await beforeHook?.(event);
     },
     after: async (event) => {
@@ -304,6 +319,24 @@ function missionStore(ctx: FakeContext) {
   });
 }
 
+/** Freezes the cell spec the dispatch gate compares the prompt against. */
+async function saveDispatchSpec(
+  db: Parameters<typeof saveCellSpec>[0],
+  missionPk: string,
+  cellID: string,
+  renderedPrompt: string,
+): Promise<void> {
+  await saveCellSpec(db, {
+    cellId: cellID,
+    missionPk,
+    specKey: cellID,
+    spec: { key: cellID, title: cellID, description: `Do ${cellID}.`, files: [], depends_on: [], kind: "work" },
+    renderedPrompt,
+    waived: [],
+    createdAt: 1,
+  });
+}
+
 async function dispatchWorker(
   rig: Rig,
   cellID = "cell-a",
@@ -316,6 +349,7 @@ async function dispatchWorker(
   if (mission === null) throw new Error("native mission missing");
   await native.commands.assignCell(nativeCoordinator, { missionPk: mission.id, cellId: cellID, agent: "swarm/swarm-worker" });
   const payload = workerDispatchPayload(cellID, callID);
+  await saveDispatchSpec(native.db, mission.id, cellID, (payload.input as { prompt: string }).prompt);
   await rig.before(payload);
   const prompt = (payload.input as { prompt: string }).prompt;
   const marker = extractCellMarker({ prompt });
@@ -1041,7 +1075,8 @@ describe("mission gate → settle sequence", () => {
   });
 
   test("swarmmail_init accepts a caller name that differs only in case or separators", async () => {
-    const projectPath = await realpath(process.cwd());
+    // Project scope is the repository root (git toplevel), not the package subdirectory.
+    const projectPath = (await resolveWorkspaceIdentity({ directory: process.cwd() })).repoRoot;
     const rig = await createLifecycleRig({
       agents: GATE_AGENTS,
       projectPath,
@@ -2020,6 +2055,7 @@ async function nativeDispatch(n: NativeRig, cellID: string, callID: string, work
     missionPk: n.native.missionPk, cellId: cellID, agent: "swarm/swarm-worker",
   });
   const payload = workerDispatchPayload(cellID, callID);
+  await saveDispatchSpec(n.native.runtime.db, n.native.missionPk, cellID, (payload.input as { prompt: string }).prompt);
   await n.rig.before(payload);
   const marker = extractCellMarker(payload.input);
   await n.rig.after({ ...payload, status: "completed", result: { sessionID: workerSessionID } });
@@ -2725,7 +2761,7 @@ describe("Task 13d3e: CLI-only runtimes never fall back to legacy KV lifecycle",
     });
     const before = snapshot(rig.ctx);
     await expect(rig.tools.get("hive_update")?.execute({ id: "cell-a", status: "closed" }, toolContext()))
-      .rejects.toThrow(/cannot verify active project missions/);
+      .rejects.toThrow(/must contain exactly one swarmx cell marker/);
     await expect(rig.tools.get("swarm_worktree_cleanup")?.execute({ project_path: projectPath, task_id: "cell-a" }, toolContext()))
       .rejects.toThrow(/mission storage is not wired/);
     expect(rig.runCalls).toHaveLength(0);

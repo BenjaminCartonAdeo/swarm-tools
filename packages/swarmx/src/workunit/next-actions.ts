@@ -79,6 +79,7 @@ const STATE_ACTIONS: Record<WorkUnitState, (unit: UnitView) => NextAction[]> = {
       why: "The worker submitted evidence; the coordinator must review the scoped diff.",
     },
   ],
+  REVIEW_BLOCKED: () => [{ tool: "swarm_reconcile", why: "resume the blocked review after the scope issue is fixed" }],
   IN_REVIEW: (unit) => [
     {
       tool: "swarm_review",

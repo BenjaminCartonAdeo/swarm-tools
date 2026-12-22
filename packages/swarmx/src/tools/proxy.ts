@@ -17,7 +17,7 @@ import {
 import { asArguments } from "./errors";
 import { applyToolGuards, assertCallContext } from "./proxy-rules";
 import { dispatchSpecialTool, runBackendSpec } from "./proxy-backend";
-import { syncRuntimeProjectPath } from "./runtime";
+import { renewWorkerLeaseForSession, syncWorkspace } from "./runtime";
 
 /** Local dispatch for `spec.kind === "local"`; injected by `registerTools`. */
 export type LocalDispatcher = (
@@ -46,19 +46,29 @@ export async function executeSpec(
   }
 
   const sessionID = await assertCallContext(runtime, context, spec.name);
-  await syncRuntimeProjectPath(runtime, sessionID);
-  await assertPermission({
-    sessionID,
-    agent: context.agent as string,
-    source: { type: "tool", messageID: context.messageID as string, id: context.id as string },
-    action: spec.name,
-    resources: [spec.name],
-    save: [spec.name],
-  });
+  // Per-session scope: every downstream read of the project root (validation,
+  // CLI cwd, review scope) sees THIS session, never a shared mutable field.
+  const scope = runtime.workspaceScope;
+  const runScoped = <T>(fn: () => Promise<T>): Promise<T> =>
+    scope === undefined ? fn() : scope.run(sessionID, fn);
+  return await runScoped(async () => {
+    await syncWorkspace(runtime, sessionID);
+    // A worker's tool call is proof of life: renew its lease before any guard
+    // so a long legitimate run is never reaped at the TTL (plan §3.2).
+    await renewWorkerLeaseForSession(runtime, sessionID);
+    await assertPermission({
+      sessionID,
+      agent: context.agent as string,
+      source: { type: "tool", messageID: context.messageID as string, id: context.id as string },
+      action: spec.name,
+      resources: [spec.name],
+      save: [spec.name],
+    });
 
-  const args = await applyToolGuards(spec, runtime, context, asArguments(input));
-  const special = await dispatchSpecialTool(spec, runtime, context, args, sessionID);
-  if (special !== null) return special;
-  if (spec.kind === "backend") return runBackendSpec(spec, runtime, args, sessionID);
-  return executeLocal(spec, runtime, args, context);
+    const args = await applyToolGuards(spec, runtime, context, asArguments(input));
+    const special = await dispatchSpecialTool(spec, runtime, context, args, sessionID);
+    if (special !== null) return special;
+    if (spec.kind === "backend") return await runBackendSpec(spec, runtime, args, sessionID);
+    return await executeLocal(spec, runtime, args, context);
+  });
 }

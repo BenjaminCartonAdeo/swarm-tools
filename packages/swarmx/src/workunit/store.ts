@@ -63,12 +63,22 @@ export {
 export { finalizePublish, finalizeReturn, insertReviewEffects } from "./store/effects.js";
 
 export {
+  activeWaivers,
   amendWorkUnitCompletion,
   applyReviewDecision,
+  blockReview,
+  DEFAULT_REVIEW_DEADLINE_MS,
   effectiveCompletionFiles,
+  ensureReviewDeadline,
+  expireReview,
   parseCompletionAmendment,
+  recordCompletionSource,
   recordReviewIntent,
+  recordWaiver,
+  resumeReview,
+  revokeWaiver,
 } from "./store/review.js";
+export type { CompletionSource, ReviewWaiver, ReviewWaiverInput } from "./store/review.js";
 
 export { recordLegacyAssignment, reserveWorkUnit, retryWorkUnit } from "./store/reserve.js";
 
