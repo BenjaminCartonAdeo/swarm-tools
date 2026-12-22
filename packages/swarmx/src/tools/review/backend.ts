@@ -2,8 +2,6 @@
  * `swarm_review` backend path: scope validation, evidence-defaulted file list,
  * backend call, new-file diff enrichment, warnings and native review recording.
  */
-import { spawnSync } from "node:child_process";
-
 import { UnsupportedToolError } from "../../types";
 import type {
   SwarmxRuntime,
@@ -46,19 +44,11 @@ export async function runReviewBackend(
     reviewWarnings = prepared.warnings;
     recordReview = prepared.recordReview;
   }
-  // Resolve the actual git toplevel instead of trusting runtime.projectPath,
-  // which may point at a subdirectory or a non-git path.
-  let projectRoot: string | undefined;
-  if (typeof runtime.projectPath === "string") {
-    const toplevel = spawnSync("git", ["rev-parse", "--show-toplevel"], {
-      cwd: runtime.projectPath,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    projectRoot = toplevel.status === 0 && typeof toplevel.stdout === "string"
-      ? toplevel.stdout.trim()
-      : runtime.projectPath;
-  }
+  // Review scope is the git toplevel (repoRoot) of the session's workspace
+  // identity: a worker in a linked worktree reviews its own checkout, never the
+  // parent project directory.
+  const identity = await runtime.resolveWorkspace?.(sessionID).catch(() => undefined); // swarmx: intentional-swallow identity failure falls back to the scoped root
+  const projectRoot = identity?.repoRoot ?? runtime.projectPath;
   const files = Array.isArray(reviewArgs.files_touched) ? (reviewArgs.files_touched as string[]) : [];
   // No git add here: workers may run in a sandbox where git write is blocked.
   // Untracked files are accepted in checkScopedReviewDiff when they exist on disk.
@@ -74,7 +64,7 @@ export async function runReviewBackend(
   } else {
     output = await runToolForSession(runtime, backendName, reviewArgs, sessionID, 120_000);
   }
-  output = enrichReviewOutputWithNewFiles(output, files, runtime.projectPath ?? projectRoot);
+  output = enrichReviewOutputWithNewFiles(output, files, projectRoot ?? identity?.repoRoot);
   if (reviewWarnings.length > 0) {
     const record = parseBackendObject(output);
     output = typeof record.review_prompt === "string"

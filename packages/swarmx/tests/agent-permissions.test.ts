@@ -6,17 +6,21 @@ import { asProjectPath } from "../src/project-path";
 import {
   agentMissingWorkerTools,
   BROKER_COMPLETION_CONTRACT,
+  RenderPromptError,
   REQUIRED_WORKER_TOOLS,
   WORKER_PROTOCOL_FALLBACK,
 } from "../src/roster";
+import { AgentNotDispatchableError, createMissionFromDraft, type MissionDraft } from "../src/start/create";
 import { confirmDraft } from "../src/start/mission-confirm";
 import {
   workerPermissionViolations,
   type MissionToolDeps,
 } from "../src/start/mission-create";
+import { renderCellPrompt } from "../src/start/prompt";
 import { handleStartMission, type StartMissionInput } from "../src/start/mission-tool";
 import { runSetAgent } from "../src/tools/roster";
 import { setupWorkUnitRuntime, type WorkUnitRuntime } from "../src/workunit/ports";
+import { loadCellSpec } from "../src/workunit/specs";
 import type { AgentPermissionRule, DispatchAgentInfo, SwarmxRuntime } from "../src/types";
 
 const PROJECT_PATH = asProjectPath("/tmp/swarmx-agent-permissions")!;
@@ -191,10 +195,102 @@ describe("swarm_start_mission broker-mode acceptance", () => {
 
     expect(confirmed?.status).toBe("created");
     expect(confirmed?.violations).toEqual([]);
+    const cellId = confirmed?.cells?.[0]?.cell_id ?? "";
+    expect((await loadCellSpec(db, cellId))?.protocolMode).toBe("broker");
     const dispatch = confirmed?.next_actions.find((action) => action.tool === "subagent");
     const prompt = String(dispatch?.args?.["prompt"] ?? "");
     expect(prompt).toContain(BROKER_COMPLETION_CONTRACT);
     expect(prompt).not.toContain(WORKER_PROTOCOL_FALLBACK);
+  });
+
+  test("persists protocol_mode native for an agent with the required swarm tools", async () => {
+    const session = "session-confirm-allowed";
+    const drafted = await handleStartMission(
+      runtimeWith([allowedAgent]),
+      { sessionID: session, agent: "build", messageID: "msg", id: "call" },
+      missionInput("sdp-java-developer"),
+      { preflightPorts: PORTS },
+    );
+    expect(drafted.status).toBe("needs_confirmation");
+    const confirmed = await confirmDraft(
+      {
+        runtime: runtimeWith([allowedAgent]),
+        db,
+        project: PROJECT,
+        sessionId: session,
+        projectPath: PROJECT_PATH,
+        referenceMode: false,
+      },
+      { confirm: drafted.hash },
+    );
+    expect(confirmed?.status).toBe("created");
+    const cellId = confirmed?.cells?.[0]?.cell_id ?? "";
+    expect((await loadCellSpec(db, cellId))?.protocolMode).toBe("native");
+  });
+
+  test("workerPermissionViolations refuses a hidden agent", () => {
+    const violations = workerPermissionViolations(
+      { api: "hidden-agent" },
+      [{ id: "hidden-agent", name: "hidden-agent", mode: "subagent", hidden: true }],
+    );
+    expect(violations.map((violation) => violation.code)).toEqual(["agent_not_dispatchable"]);
+    expect(violations[0]?.cells).toEqual(["api"]);
+  });
+
+  test("mission creation fails for a refused (hidden) agent", async () => {
+    const draft: MissionDraft = {
+      task: "Ship the mission",
+      mode: "dev",
+      flags: { fast: false, auto: false, confirmOnly: false, grill: false, acceptRisk: false },
+      cells: [
+        {
+          key: "api",
+          title: "Build the API",
+          description: "Serve the endpoint",
+          files: ["src/api.ts"],
+          depends_on: [],
+          kind: "work",
+        },
+      ],
+      maxSpawns: 10,
+      perCellIterations: 2,
+    };
+    const hiddenAgent: DispatchAgentInfo = {
+      id: "hidden-agent",
+      name: "hidden-agent",
+      mode: "subagent",
+      hidden: true,
+      permissions: ALLOWED_PERMISSIONS,
+    };
+    const creation = createMissionFromDraft(runtimeWith([hiddenAgent]), {
+      project: PROJECT,
+      sessionId: "session-refused",
+      projectPath: PROJECT_PATH,
+      draft,
+      agents: { api: "hidden-agent" },
+    });
+    await expect(creation).rejects.toThrow(AgentNotDispatchableError);
+  });
+
+  test("renderCellPrompt refuses a refused protocol mode", () => {
+    expect(() =>
+      renderCellPrompt({
+        spec: {
+          key: "api",
+          title: "Build the API",
+          description: "Serve the endpoint",
+          files: ["src/api.ts"],
+          depends_on: [],
+          kind: "work",
+        },
+        cellId: "cell-1",
+        epicId: "epic-1",
+        workerProtocol: WORKER_PROTOCOL_FALLBACK,
+        protocolMode: "refused",
+        perCellIterations: 2,
+        attempt: 1,
+      }),
+    ).toThrow(RenderPromptError);
   });
 
   test("swarm_set_agent assigns a broker agent that lacks the required swarm tools", async () => {

@@ -42,7 +42,7 @@ import { runSubtaskPrompt } from "./tools/prompt";
 import { runFinish, runSetBudget } from "./tools/budget";
 import { runAmendCompletion, runCancelCompletion, runMissionStatus, runReconcile, runReset } from "./tools/mission";
 import { runWorkerResult } from "./tools/worker-result";
-import { runAgentAudit, runPreflight, runProbe, runRepoInventory } from "./tools/inspect";
+import { runAgentAudit, runDoctor, runPreflight, runProbe, runRepoInventory } from "./tools/inspect";
 
 
 const SPEC_BY_NAME: ReadonlyMap<string, ToolSpec> = new Map(
@@ -153,6 +153,8 @@ async function executeLocal(
     }
     case "swarm_probe":
       return runProbe(runtime, args);
+    case "swarm_doctor":
+      return runDoctor(runtime, args);
     case "swarm_worker_result":
       return runWorkerResult(runtime, context, args);
     case "swarm_agent_audit":

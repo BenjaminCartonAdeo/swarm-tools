@@ -9,6 +9,7 @@
 
 import type { SessionEventSink } from "./session-events";
 import type { MissionStore } from "./state";
+import type { SessionWorkspaceScope, WorkspaceIdentity } from "./workspace";
 import type { NextAction } from "./workunit/next-actions";
 import type { WorkUnitRuntime } from "./workunit/ports";
 
@@ -200,14 +201,28 @@ export interface SwarmxRuntime {
   workUnit?: WorkUnitRuntime;
   /** Project id bound to the mission documents (production: `location.project.id`). */
   projectID?: string;
-  /** Canonical project root used to constrain scoped review tools. */
+  /**
+   * Setup-time project root. Read-only fallback for calls outside a session
+   * scope; per-session state lives in {@link workspaceScope}.
+   */
   projectPath?: string;
   /**
-   * Resolves the active directory of a session. When wired, tools refresh
-   * `projectPath` from it so a session moved to a worktree stops targeting the
-   * checkout captured at plugin setup.
+   * Resolves the active directory of a session. Kept for host wiring; the
+   * workspace resolver consumes it to derive the repository identity.
    */
   resolveProjectPath?: (sessionID?: string) => Promise<string | undefined>;
+  /**
+   * Resolves the workspace identity of a session at setup and after a session
+   * move (cached per session by the resolver).
+   */
+  resolveWorkspace?: (sessionID?: string) => Promise<WorkspaceIdentity | undefined>;
+  /** Registers a seen worktree in `swarmx_workspace_paths` (best effort). */
+  recordWorkspacePath?: (identity: WorkspaceIdentity) => Promise<void>;
+  /**
+   * Per-session runtime state (AsyncLocalStorage). Replaces the shared mutable
+   * `projectPath` / `activeSessionID` singleton.
+   */
+  workspaceScope?: SessionWorkspaceScope;
   /**
    * Session id fallback. Handlers prefer the per-call `context.sessionID`; this
    * provider covers hosts that only expose the session through hooks.
@@ -451,7 +466,9 @@ export type GateReason =
   | "prompt_mismatch"
   | "cell_mission_mismatch"
   | "followup_session_mismatch"
-  | "dependency_not_done";
+  | "dependency_not_done"
+  | "no_frozen_prompt"
+  | "protocol_mismatch";
 
 /**
  * Refusal raised by `execute.before`.
@@ -517,6 +534,10 @@ const GATE_REASON_MESSAGES: Readonly<Record<GateReason, string>> = {
     "the follow-up sessionID is not bound to a live worker of this cell; dispatch a new worker or check swarm_status",
   dependency_not_done:
     "a declared dependency has not completed; finish it or record a waiver with swarm_waive_dependency",
+  no_frozen_prompt:
+    "no frozen cell spec exists for this cell, so no work unit can be created; create the mission spec before dispatching",
+  protocol_mismatch:
+    "the dispatched agent's worker protocol mode does not match the persisted cell spec; re-resolve the agent or re-render the cell spec",
 };
 
 function formatGateMessage(reason: GateReason, cellID?: string, detail?: string): string {

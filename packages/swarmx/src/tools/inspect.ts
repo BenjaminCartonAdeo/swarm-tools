@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
 
 import { isSwarmWorkerAgentID } from "../roster";
 import { selectMissionSummary, selectReadyCells } from "../state";
@@ -217,6 +218,262 @@ export async function runProbe(
   return {
     output: { ok, exit_code: result.exitCode, stdout, stderr },
     content: `probe exit=${result.exitCode}\\n${stdout}${stderr ? "\\n" + stderr : ""}`.trim(),
+  };
+}
+
+/**
+ * Version sources inspected by the read-only doctor handshake.
+ *
+ * Pairs are compared only when both sides are known:
+ * `cli` ↔ `cliPackage`, `installed` ↔ `plugin`, `swarmMailResolved` ↔ `swarmMailDeclared`.
+ */
+export interface DoctorVersionSet {
+  /** Version of the swarmx plugin package executing this code. */
+  plugin?: string;
+  /** Version printed by `swarm --version`. */
+  cli?: string;
+  /** Version declared by the package that ships the `swarm` CLI. */
+  cliPackage?: string;
+  /** Version recorded by the installed assets manifest (`.swarmx/manifest.json`). */
+  installed?: string;
+  /** swarm-mail version declared in the workspace. */
+  swarmMailDeclared?: string;
+  /** swarm-mail version resolved by the running process. */
+  swarmMailResolved?: string;
+}
+
+/** One version mismatch found by the doctor handshake. */
+export interface DoctorDrift {
+  component: "cli" | "installed-assets" | "swarm-mail";
+  expected: string;
+  found: string;
+  hint: string;
+}
+
+/** Read-only verdict of the plugin/CLI version handshake. */
+export interface DoctorReport {
+  ok: boolean;
+  drift: DoctorDrift[];
+  unknown: string[];
+  nextSteps: string[];
+}
+
+interface PackageManifest {
+  name?: unknown;
+  version?: unknown;
+}
+
+/** Reads `{ name, version }` from a package.json, or undefined when absent/malformed. */
+function readPackageManifest(path: string): { name: string; version: string } | undefined {
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as PackageManifest;
+    if (
+      typeof parsed.name === "string" &&
+      parsed.name.length > 0 &&
+      typeof parsed.version === "string" &&
+      parsed.version.length > 0
+    ) {
+      return { name: parsed.name, version: parsed.version };
+    }
+  } catch {
+    // swarmx: intentional-swallow an unreadable package.json is simply not a version source
+  }
+  return undefined;
+}
+
+/**
+ * Collects every package version declared in the workspace.
+ *
+ * Reads the root package.json and `packages/<dir>/package.json` only — no
+ * dependency tree walk, no install, no write.
+ *
+ * @param root - canonical workspace root.
+ * @returns Package name → declared version, in filesystem order.
+ */
+export function collectWorkspaceVersions(root: string): Record<string, string> {
+  const versions: Record<string, string> = {};
+  const manifests = [join(root, "package.json")];
+  const packagesDir = join(root, "packages");
+  if (existsSync(packagesDir)) {
+    for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
+      if (entry.isDirectory()) manifests.push(join(packagesDir, entry.name, "package.json"));
+    }
+  }
+  for (const manifest of manifests) {
+    const pkg = readPackageManifest(manifest);
+    if (pkg !== undefined) versions[pkg.name] = pkg.version;
+  }
+  return versions;
+}
+
+/** Version of the package containing this module (installed runtime fallback). */
+function ownPackageVersion(): string | undefined {
+  let dir = import.meta.dir;
+  for (let depth = 0; depth < 5; depth += 1) {
+    const pkg = readPackageManifest(join(dir, "package.json"));
+    if (pkg !== undefined) return pkg.version;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return undefined;
+}
+
+/** Version recorded by the installed assets manifest, when a target is given. */
+function readInstalledVersion(target: string | undefined): string | undefined {
+  if (target === undefined) return undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(join(target, ".swarmx", "manifest.json"), "utf8")) as {
+      version?: unknown;
+    };
+    return typeof parsed.version === "string" && parsed.version.length > 0 ? parsed.version : undefined;
+  } catch {
+    // swarmx: intentional-swallow a missing manifest means "not installed here"
+    return undefined;
+  }
+}
+
+/** Version of a dependency as resolved by the running process (installed runtime). */
+function resolveRuntimePackageVersion(name: string): string | undefined {
+  try {
+    const require = createRequire(import.meta.url);
+    let dir = dirname(require.resolve(name));
+    for (let depth = 0; depth < 6; depth += 1) {
+      const pkg = readPackageManifest(join(dir, "package.json"));
+      if (pkg?.name === name) return pkg.version;
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch {
+    // swarmx: intentional-swallow the dependency is not installed next to this runtime
+  }
+  return undefined;
+}
+
+/** Reads `swarm --version` through the optional CLI runner seam. */
+async function readCliVersion(runtime: SwarmxRuntime): Promise<string | undefined> {
+  const candidate = (runtime as SwarmxRuntime & { version?: unknown }).version;
+  if (typeof candidate !== "function") return undefined;
+  try {
+    const version = await (candidate as () => Promise<unknown>).call(runtime);
+    return typeof version === "string" && version.trim().length > 0 ? version.trim() : undefined;
+  } catch {
+    // swarmx: intentional-swallow a missing/broken CLI is reported as unknown, never fatal
+    return undefined;
+  }
+}
+
+/** Normalizes the `runtime_versions` override map (tests / installed runtime probes). */
+function asVersionOverrides(value: unknown): Record<string, string> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+  const overrides: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry === "string" && entry.length > 0) overrides[key] = entry;
+  }
+  return overrides;
+}
+
+/**
+ * Compares the plugin/CLI/installed/swarm-mail versions.
+ *
+ * Missing pairs land in `unknown` (never in `drift`): a version that cannot be
+ * determined is not evidence of drift. Each mismatch carries an actionable hint.
+ *
+ * @param versions - version sources gathered by {@link runDoctor}.
+ * @returns Drift entries, unknown components and deduplicated next steps.
+ */
+export function assessVersionHandshake(versions: DoctorVersionSet): DoctorReport {
+  const drift: DoctorDrift[] = [];
+  const unknown: string[] = [];
+  const nextSteps: string[] = [];
+  const compare = (
+    component: DoctorDrift["component"],
+    expected: string | undefined,
+    found: string | undefined,
+    hint: string,
+  ): void => {
+    if (expected === undefined || found === undefined) {
+      unknown.push(component);
+      return;
+    }
+    if (expected === found) return;
+    drift.push({ component, expected, found, hint });
+    if (!nextSteps.includes(hint)) nextSteps.push(hint);
+  };
+  compare(
+    "cli",
+    versions.cliPackage,
+    versions.cli,
+    "Reinstall the plugin so the `swarm` CLI matches its package: `swarmx upgrade --target <dir>`.",
+  );
+  compare(
+    "installed-assets",
+    versions.plugin,
+    versions.installed,
+    "Installed swarmx assets are stale: run `swarmx upgrade --target <dir>` and restart the host.",
+  );
+  compare(
+    "swarm-mail",
+    versions.swarmMailDeclared,
+    versions.swarmMailResolved,
+    "The running swarm-mail differs from the workspace package, so DB schema/reason strings may be missing: reinstall dependencies (`bun install`), restart the host, then retry the mission.",
+  );
+  return { ok: drift.length === 0, drift, unknown, nextSteps };
+}
+
+/**
+ * Read-only doctor: reports the plugin/CLI version handshake and flags drift.
+ *
+ * Gathers the workspace package versions, the `swarm --version` output (when
+ * the runtime exposes the CLI runner), the installed assets manifest version
+ * (`args.target`) and the resolved swarm-mail version. Performs no write.
+ *
+ * @param runtime - execution boundary; only `projectPath` and the optional `version` seam are read.
+ * @param args - optional `project_path`, `target` (installed `.opencode` dir) and
+ *   `runtime_versions` (name → version override for the running process).
+ * @returns The {@link DoctorReport} plus the raw versions, and a human summary.
+ */
+export async function runDoctor(
+  runtime: SwarmxRuntime,
+  args: Record<string, unknown> = {},
+): Promise<ToolExecuteResult> {
+  const root =
+    typeof args.project_path === "string"
+      ? await validateProjectRoot(runtime, "swarm_doctor", args.project_path)
+      : await canonicalProjectRoot("swarm_doctor", runtime);
+  const packages = collectWorkspaceVersions(root);
+  const plugin = packages.swarmx ?? packages["@benjamin/swarmx"] ?? ownPackageVersion();
+  const cli = await readCliVersion(runtime);
+  const installed = readInstalledVersion(typeof args.target === "string" ? args.target : undefined);
+  const overrides = asVersionOverrides(args.runtime_versions);
+  const swarmMailResolved = overrides["swarm-mail"] ?? resolveRuntimePackageVersion("swarm-mail");
+  const versions: DoctorVersionSet = {
+    ...(plugin === undefined ? {} : { plugin }),
+    ...(cli === undefined ? {} : { cli }),
+    ...(packages["opencode-swarm-plugin"] === undefined
+      ? {}
+      : { cliPackage: packages["opencode-swarm-plugin"] }),
+    ...(installed === undefined ? {} : { installed }),
+    ...(packages["swarm-mail"] === undefined ? {} : { swarmMailDeclared: packages["swarm-mail"] }),
+    ...(swarmMailResolved === undefined ? {} : { swarmMailResolved }),
+  };
+  const report = assessVersionHandshake(versions);
+  const lines = [
+    `plugin: ${versions.plugin ?? "unknown"}`,
+    `cli: ${versions.cli ?? "unknown"}${versions.cliPackage === undefined ? "" : ` (package ${versions.cliPackage})`}`,
+    `installed assets: ${versions.installed ?? "unknown"}`,
+    `swarm-mail: runtime ${versions.swarmMailResolved ?? "unknown"} / package ${versions.swarmMailDeclared ?? "unknown"}`,
+    report.ok ? "drift: none" : `drift: ${report.drift.length} mismatch(es)`,
+    ...report.drift.map(
+      (entry) => `DRIFT ${entry.component}: found ${entry.found}, expected ${entry.expected}`,
+    ),
+    ...report.unknown.map((component) => `UNKNOWN ${component}: version could not be determined`),
+    ...report.nextSteps.map((step) => `NEXT: ${step}`),
+  ];
+  return {
+    output: { ...report, versions, root },
+    content: lines.join("\n"),
   };
 }
 

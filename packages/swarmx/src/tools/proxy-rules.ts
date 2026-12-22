@@ -341,6 +341,29 @@ export async function requireCoordinatorOrMissionOwner(
   }
 }
 
+/**
+ * True when the caller is the mission's coordinator.
+ *
+ * The coordinator is not a fixed role name: it is the primary agent that owns
+ * the mission session. This replaces the hardcoded `build`/`plan`/
+ * `swarm-coordinator` role list so a renamed or custom primary agent
+ * coordinates the same mission.
+ */
+async function isMissionCoordinator(
+  runtime: SwarmxRuntime,
+  context: ToolExecuteContextLike,
+  tool: string,
+): Promise<boolean> {
+  const projectID = resolveProjectID(runtime);
+  const sessionID = resolveSessionID(runtime, context);
+  if (runtime.workUnit === undefined || projectID === undefined || sessionID === undefined) {
+    return false;
+  }
+  if ((await resolveCallerMode(runtime, context, tool)) !== "primary") return false;
+  const mission = await getMission(runtime.workUnit.db, projectID, sessionID);
+  return mission !== null && isLiveMission(mission);
+}
+
 function matchesAgentIdentity(requested: unknown, expected: string): boolean {
   if (typeof requested !== "string") return false;
   const normalize = (value: string) =>
@@ -391,9 +414,7 @@ async function restrictSwarmMailRelease(
   context: ToolExecuteContextLike,
   input: Record<string, unknown>,
 ): Promise<void> {
-  const isCoordinator =
-    context.agent === "swarm/swarm-coordinator" &&
-    (await resolveCallerMode(runtime, context, "swarmmail_release")) === "primary";
+  const isCoordinator = await isMissionCoordinator(runtime, context, "swarmmail_release");
   if (input.reservation_ids !== undefined && !isCoordinator) {
     throw new LocalToolError(
       "swarmmail_release",
@@ -411,10 +432,7 @@ async function restrictHiveUpdate(
   context: ToolExecuteContextLike,
   input: Record<string, unknown>,
 ): Promise<void> {
-  if (
-    context.agent === "swarm/swarm-coordinator" &&
-    (await resolveCallerMode(runtime, context, "hive_update")) === "primary"
-  ) {
+  if (await isMissionCoordinator(runtime, context, "hive_update")) {
     if (input.status === "closed") {
       await requireNoActiveScan(runtime, "hive_update");
     }
@@ -515,10 +533,28 @@ async function runCompletionFlow(
     }
   }
   rejectCompletionOverrides(runtime, context, args);
-  if (context.agent === "swarm/swarm-coordinator") {
+  if (await isMissionCoordinator(runtime, context, "swarm_complete")) {
     throw new LocalToolError("swarm_complete", "conflict", "the coordinator closes reviewed cells through hive_close");
   }
-  const scope = await requireAssignedWorkerScope(runtime, context, "swarm_complete");
+  let scope: Awaited<ReturnType<typeof requireAssignedWorkerScope>>;
+  try {
+    scope = await requireAssignedWorkerScope(runtime, context, "swarm_complete");
+  } catch (error) {
+    // An agent denied swarm_complete (no bound work unit, typically a broker
+    // worker without swarm tools) is pointed at the broker path instead of a
+    // dead end: the coordinator records the returned result.
+    if (
+      error instanceof LocalToolError &&
+      (await resolveCallerMode(runtime, context, "swarm_complete")) !== "primary"
+    ) {
+      throw new LocalToolError(
+        "swarm_complete",
+        error.code,
+        `${error.message} If this agent cannot complete directly, finish with a final summary and let the coordinator record it through the broker path (swarm_worker_result).`,
+      );
+    }
+    throw error;
+  }
   if (beadID !== scope.marker.cellID) {
     throw new LocalToolError("swarm_complete", "conflict", "bead_id does not match the caller's assigned cell");
   }

@@ -11,6 +11,7 @@ import { logSwallowed } from "../log.js";
 import { emitDecision } from "../session-events.js";
 import { listMissions } from "./mission.js";
 import type { Mission } from "./schema.js";
+import { reapExpiredLeases } from "./store/unit.js";
 
 const DEFAULT_STALE_MISSION_MS = 24 * 60 * 60 * 1000;
 
@@ -56,8 +57,15 @@ export async function drainOpenMissionEffects(
     return;
   }
 
+  // Reaper at boot: an overdue lease is a dead worker, not a live unit (plan §3.2, I-6).
+  try {
+    await reapExpiredLeases(workUnit.db, { project: projectID });
+  } catch (error) {
+    log("startup-drain.reap", error, { project: projectID });
+  }
+
   for (const mission of missions) {
-    if (mission.state !== "OPEN") continue;
+    if (mission.state !== "OPEN" && mission.state !== "CLOSING") continue;
     try {
       await workUnit.commands.reconcile(
         { kind: "coordinator", sessionId: mission.session_id },

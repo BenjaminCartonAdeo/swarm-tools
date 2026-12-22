@@ -800,6 +800,31 @@ export const swarm_broadcast = tool({
   },
 });
 
+/** Poll interval of the bounded review wait inside swarm_complete. */
+const REVIEW_WAIT_POLL_MS = 100;
+
+/**
+ * Budget of the bounded review wait inside swarm_complete.
+ *
+ * Zero by default: the wait is opt-in through `SWARM_COMPLETE_REVIEW_WAIT_MS`
+ * so a missing coordinator can never hang a worker. Any non-positive or
+ * non-numeric value disables the wait.
+ */
+function reviewWaitBudgetMs(): number {
+  const raw = Number(process.env.SWARM_COMPLETE_REVIEW_WAIT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
+/**
+ * Opaque token tying a retried swarm_complete to the completion it resumes:
+ * the bead plus the operation identity, when the caller supplied one.
+ */
+function reviewResumeToken(beadID: string, operationID: string | undefined): string {
+  return Buffer.from(
+    JSON.stringify({ v: 1, bead_id: beadID, operation_id: operationID ?? null }),
+  ).toString("base64url");
+}
+
 /**
  * Mark a subtask as complete
  *
@@ -904,6 +929,12 @@ export const swarm_complete = tool({
       .describe(
         "Completion identity. Persisted on the closed cell; replaying the same identity is idempotent, a different identity on an already-closed cell is a conflict.",
       ),
+    resume_token: tool.schema
+      .string()
+      .optional()
+      .describe(
+        "Opaque token returned with awaiting_review. Pass it back to resume the same completion after the coordinator reviewed it.",
+      ),
   },
   async execute(args, _ctx) {
     // Validate required parameters with helpful error messages
@@ -937,56 +968,85 @@ export const swarm_complete = tool({
 
     // Check review gate (unless skipped) - BEFORE try block so errors are clear
     if (!args.skip_review) {
-      let reviewStatusResult = getReviewStatus(args.bead_id);
-      // A local review decision (approval, rejection or counted needs_changes
-      // attempt) is authoritative; durable keyed feedback is consulted only
-      // when this process has no decision for the task.
-      const hasLocalDecision =
-        reviewStatusResult.reviewed || reviewStatusResult.attempt_count > 0;
-      if (
-        !hasLocalDecision &&
-        (await getDurableReviewApproval(args.project_key, args.bead_id))
-      ) {
-        reviewStatusResult = { ...reviewStatusResult, reviewed: true, approved: true };
-      }
+      const reviewStatusFor = async () => {
+        let current = getReviewStatus(args.bead_id);
+        // A local review decision (approval, rejection or counted needs_changes
+        // attempt) is authoritative; durable keyed feedback is consulted only
+        // when this process has no decision for the task.
+        const hasLocalDecision = current.reviewed || current.attempt_count > 0;
+        if (!hasLocalDecision && (await getDurableReviewApproval(args.project_key, args.bead_id))) {
+          current = { ...current, reviewed: true, approved: true };
+        }
+        return current;
+      };
+      let reviewStatusResult = await reviewStatusFor();
 
       if (!reviewStatusResult.approved) {
-        // Check if review was even attempted
-        if (!reviewStatusResult.reviewed) {
+        // A completion retried after awaiting_review carries the token it was
+        // given; a token from another completion must never resume this one.
+        const resumeToken = reviewResumeToken(args.bead_id, args.operation_id);
+        if (args.resume_token !== undefined && args.resume_token !== resumeToken) {
+          return JSON.stringify(
+            {
+              success: false,
+              status: "invalid_resume_token",
+              error: "resume_token does not match the pending completion for this bead",
+            },
+            null,
+            2,
+          );
+        }
+        // Bounded wait: a fresh call may block briefly for the coordinator's
+        // decision; a resumed call only re-checks, never waits again. The
+        // budget is 0 by default (SWARM_COMPLETE_REVIEW_WAIT_MS opts in), so a
+        // missing coordinator can never hang the worker.
+        if (!reviewStatusResult.reviewed && args.resume_token === undefined) {
+          const deadline = Date.now() + reviewWaitBudgetMs();
+          while (Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, REVIEW_WAIT_POLL_MS));
+            reviewStatusResult = await reviewStatusFor();
+            if (reviewStatusResult.reviewed || reviewStatusResult.approved) break;
+          }
+        }
+        if (!reviewStatusResult.approved) {
+          // Check if review was even attempted
+          if (!reviewStatusResult.reviewed) {
+            return JSON.stringify(
+              {
+                success: true,
+                status: "awaiting_review",
+                resume_token: resumeToken,
+                review_status: reviewStatusResult,
+                message: "Task completed but awaiting coordinator review before finalization.",
+                next_steps: [
+                  `Request review with swarm_review(project_key="${args.project_key}", epic_id="${epicId}", task_id="${args.bead_id}", files_touched=[...])`,
+                  "Wait for coordinator to review and approve with swarm_review_feedback",
+                  `Once reviewed, call swarm_complete again with resume_token="${resumeToken}" to finalize`,
+                ],
+              },
+              null,
+              2,
+            );
+          }
+
+          // Review was attempted but not approved
           return JSON.stringify(
             {
               success: true,
-              status: "pending_review",
+              status: "needs_changes",
+              resume_token: resumeToken,
               review_status: reviewStatusResult,
-              message: "Task completed but awaiting coordinator review before finalization.",
+              message: `Task reviewed but changes requested. ${reviewStatusResult.remaining_attempts} attempt(s) remaining.`,
               next_steps: [
-                `Request review with swarm_review(project_key="${args.project_key}", epic_id="${epicId}", task_id="${args.bead_id}", files_touched=[...])`,
-                "Wait for coordinator to review and approve with swarm_review_feedback",
-                "Once approved, call swarm_complete again to finalize",
-                "Or use skip_review=true to bypass (not recommended for production work)",
+                "Address the feedback from the reviewer",
+                `Request another review with swarm_review(project_key="${args.project_key}", epic_id="${epicId}", task_id="${args.bead_id}", files_touched=[...])`,
+                `Once approved, call swarm_complete again with resume_token="${resumeToken}" to finalize`,
               ],
             },
             null,
             2,
           );
         }
-
-        // Review was attempted but not approved
-        return JSON.stringify(
-          {
-            success: true,
-            status: "needs_changes",
-            review_status: reviewStatusResult,
-            message: `Task reviewed but changes requested. ${reviewStatusResult.remaining_attempts} attempt(s) remaining.`,
-            next_steps: [
-              "Address the feedback from the reviewer",
-              `Request another review with swarm_review(project_key="${args.project_key}", epic_id="${epicId}", task_id="${args.bead_id}", files_touched=[...])`,
-              "Once approved, call swarm_complete again to finalize",
-            ],
-          },
-          null,
-          2,
-        );
       }
     }
 

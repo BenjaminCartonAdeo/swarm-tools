@@ -7,6 +7,7 @@
  */
 import type { DatabaseAdapter } from "swarm-mail";
 
+import type { AgentProtocolMode } from "../roster.js";
 import type { CellSpec } from "../start/types.js";
 
 export interface CellSpecWaiver {
@@ -21,6 +22,11 @@ export interface CellSpecRow {
   specKey: string;
   spec: CellSpec;
   renderedPrompt: string;
+  /**
+   * Worker protocol resolved once at mission creation and frozen with the
+   * prompt. Legacy rows (column null) were all native, per the plan backfill.
+   */
+  protocolMode: AgentProtocolMode;
   waived: CellSpecWaiver[];
   createdAt: number;
 }
@@ -31,8 +37,35 @@ interface CellSpecDbRow {
   spec_key: string;
   spec_json: string;
   rendered_prompt: string;
+  protocol_mode: string | null;
   waived_json: string;
   created_at: number;
+}
+
+/** Save input: `protocolMode` is optional and defaults to `native`. */
+export type CellSpecInput = Omit<CellSpecRow, "protocolMode"> & {
+  protocolMode?: AgentProtocolMode;
+};
+
+/**
+ * Adds the `protocol_mode` column to databases created before it existed.
+ *
+ * The schema migration in `workunit/schema.ts` owns the table, but the column
+ * is only read/written here; the guard makes this idempotent and a no-op once
+ * the schema declares it. Without the column a legacy row means `native`, the
+ * documented backfill.
+ */
+const ensuredProtocolMode = new WeakSet<object>();
+
+async function ensureProtocolModeColumn(db: DatabaseAdapter): Promise<void> {
+  const key = db as unknown as object;
+  if (ensuredProtocolMode.has(key)) return;
+  const info = await db.query<{ name: string }>("PRAGMA table_info(swarmx_cell_specs)");
+  if (info.rows.length === 0) return; // table absent: the caller's INSERT fails as before
+  if (!info.rows.some((column) => column.name === "protocol_mode")) {
+    await db.query("ALTER TABLE swarmx_cell_specs ADD COLUMN protocol_mode TEXT");
+  }
+  ensuredProtocolMode.add(key);
 }
 
 function parseJson(raw: string, what: string): unknown {
@@ -62,6 +95,10 @@ function parseWaivers(raw: string): CellSpecWaiver[] {
   });
 }
 
+function parseProtocolMode(raw: string | null): AgentProtocolMode {
+  return raw === "broker" || raw === "refused" ? raw : "native";
+}
+
 function toRow(row: CellSpecDbRow): CellSpecRow {
   return {
     cellId: row.cell_id,
@@ -69,35 +106,40 @@ function toRow(row: CellSpecDbRow): CellSpecRow {
     specKey: row.spec_key,
     spec: parseSpec(String(row.spec_json)),
     renderedPrompt: String(row.rendered_prompt),
+    protocolMode: parseProtocolMode(row.protocol_mode),
     waived: parseWaivers(String(row.waived_json)),
     createdAt: Number(row.created_at),
   };
 }
 
-/** Upserts by `cell_id`; a re-save replaces spec, prompt, waivers and timestamp. */
-export async function saveCellSpec(db: DatabaseAdapter, row: CellSpecRow): Promise<CellSpecRow> {
+/** Upserts by `cell_id`; a re-save replaces spec, prompt, mode, waivers and timestamp. */
+export async function saveCellSpec(db: DatabaseAdapter, row: CellSpecInput): Promise<CellSpecRow> {
+  await ensureProtocolModeColumn(db);
+  const saved: CellSpecRow = { ...row, protocolMode: row.protocolMode ?? "native" };
   await db.query(
     `INSERT INTO swarmx_cell_specs
-       (cell_id, mission_pk, spec_key, spec_json, rendered_prompt, waived_json, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
+       (cell_id, mission_pk, spec_key, spec_json, rendered_prompt, protocol_mode, waived_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(cell_id) DO UPDATE SET
        mission_pk = excluded.mission_pk,
        spec_key = excluded.spec_key,
        spec_json = excluded.spec_json,
        rendered_prompt = excluded.rendered_prompt,
+       protocol_mode = excluded.protocol_mode,
        waived_json = excluded.waived_json,
        created_at = excluded.created_at`,
     [
-      row.cellId,
-      row.missionPk,
-      row.specKey,
-      JSON.stringify(row.spec),
-      row.renderedPrompt,
-      JSON.stringify(row.waived),
-      row.createdAt,
+      saved.cellId,
+      saved.missionPk,
+      saved.specKey,
+      JSON.stringify(saved.spec),
+      saved.renderedPrompt,
+      saved.protocolMode,
+      JSON.stringify(saved.waived),
+      saved.createdAt,
     ],
   );
-  return row;
+  return saved;
 }
 
 export async function loadCellSpec(db: DatabaseAdapter, cellId: string): Promise<CellSpecRow | null> {

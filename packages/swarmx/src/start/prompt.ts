@@ -186,9 +186,17 @@ export function renderCellPrompt(input: {
     input.perCellIterations,
   );
   // Broker cells do not require swarm tools: render the broker completion
-  // contract instead of the native swarm worker protocol. Defaults to native.
+  // contract instead of the native swarm worker protocol. Native is the default;
+  // a refused agent never gets a prompt (creation fails before rendering).
+  const protocolMode = input.protocolMode ?? "native";
+  if (protocolMode === "refused") {
+    throw new RenderPromptError(
+      "protocolMode",
+      "a refused agent (hidden, primary or absent from the roster) cannot receive a worker prompt; assign a dispatchable subagent",
+    );
+  }
   const protocol =
-    input.protocolMode === "broker" ? BROKER_COMPLETION_CONTRACT : input.workerProtocol;
+    protocolMode === "broker" ? BROKER_COMPLETION_CONTRACT : input.workerProtocol;
 
   const base = renderSubtaskPrompt({
     cellID: input.cellId,

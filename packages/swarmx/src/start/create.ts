@@ -52,6 +52,25 @@ export interface CreatedMission {
   cells: { key: string; cellId: string; agent: string }[];
 }
 
+/**
+ * Creation refusal: the resolved worker agent is hidden, primary or absent
+ * from the roster, so no dispatch could ever complete its cell.
+ */
+export class AgentNotDispatchableError extends Error {
+  readonly cellKey: string;
+  readonly agent: string;
+
+  constructor(cellKey: string, agent: string) {
+    super(
+      `swarmx mission refused [agent_not_dispatchable]: cell ${cellKey} resolved agent ${JSON.stringify(agent)}, ` +
+        "which is hidden, primary or absent from the roster; assign a dispatchable subagent before creating the mission",
+    );
+    this.name = "AgentNotDispatchableError";
+    this.cellKey = cellKey;
+    this.agent = agent;
+  }
+}
+
 /** Stable identity of a draft: sha256 over its canonical JSON. */
 export function missionDraftHash(draft: MissionDraft): string {
   return createHash("sha256").update(canonicalJson(draft)).digest("hex");
@@ -170,10 +189,16 @@ export async function createMissionFromDraft(
     if (cellId === undefined) throw new Error(`missing cell for key ${spec.key}`);
     const agent = input.agents[spec.key] ?? spec.agent ?? "";
     // Without a roster reader the native prompt stays the backwards-compatible
-    // default; a roster agent missing swarm tools (or absent from the roster)
-    // gets the broker completion contract.
+    // default. With a roster, the mode is resolved once here and persisted with
+    // the frozen prompt: a tool-denied agent gets the broker contract, and a
+    // hidden/primary/unknown agent refuses the whole creation (no dispatch).
     const protocolMode =
-      roster === undefined ? "native" : protocolModeForAgent(roster, agent);
+      roster === undefined || agent.trim().length === 0
+        ? "native"
+        : protocolModeForAgent(roster, agent);
+    if (protocolMode === "refused") {
+      throw new AgentNotDispatchableError(spec.key, agent);
+    }
     await saveCellSpec(db, {
       cellId,
       missionPk: mission.id,
@@ -188,6 +213,7 @@ export async function createMissionFromDraft(
         perCellIterations: draft.perCellIterations,
         attempt: 1,
       }),
+      protocolMode,
       waived: [],
       createdAt: Date.now(),
     });

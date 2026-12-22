@@ -15,6 +15,7 @@ import {
 } from "../types";
 import { listUnits } from "../workunit/mission";
 import { loadCellSpec } from "../workunit/specs";
+import { recordCompletionSource } from "../workunit/store";
 import { emitDecision } from "../session-events";
 import { parseWorkerVerification } from "./review/diff";
 import { nativeConflict, requireStringInput } from "./errors";
@@ -90,6 +91,16 @@ export async function runWorkerResult(
       `cell ${beadID} has no bound worker agent to attribute the broker result to`,
     );
   }
+  // A broker result is always the returned output of an assigned worker: with
+  // no worker session there is nobody to attribute it to, and the completion
+  // would bypass the review's worker binding.
+  if (unit.worker_session === null) {
+    throw new LocalToolError(
+      TOOL,
+      "conflict",
+      `cell ${beadID} has no bound worker session; a broker result requires an assigned worker`,
+    );
+  }
 
   const explicitFiles = parseFilesTouchedInput(input);
   const filesTouched =
@@ -100,6 +111,16 @@ export async function runWorkerResult(
   const verification = parseWorkerVerification(input.verification);
   const projectPath = await canonicalProjectRoot(TOOL, runtime);
   const rawResult = parseRawResult(input);
+  // Provenance is mandatory: the raw worker response, a verification receipt,
+  // or summary + files (the broker source). Without one of them the review has
+  // nothing to check the completion against.
+  if (rawResult === undefined && verification === undefined && filesTouched.length === 0) {
+    throw new LocalToolError(
+      TOOL,
+      "invalid_input",
+      "a broker result requires the raw result, a verification receipt, or summary + files_touched",
+    );
+  }
   const evidence = {
     filesTouched,
     summary,
@@ -121,6 +142,10 @@ export async function runWorkerResult(
   } catch (error) {
     throw nativeConflict(TOOL, error);
   }
+  // Completion provenance is persisted with the unit (first writer wins, so a
+  // replay never rewrites it): an audit can tell a broker-captured result from
+  // a worker's own submission.
+  await recordCompletionSource(scope.runtime.db, unit.id, "broker");
 
   emitDecision(runtime.sessionEvents, {
     sessionID: scope.sessionID,

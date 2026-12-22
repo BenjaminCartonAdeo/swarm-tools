@@ -21,6 +21,7 @@ import {
   buildReviewDiff,
   getCellDependencies,
   getHiveAdapterSafe,
+  resolveReviewProjectKey,
 } from "./context.js";
 import { executeKeyedReviewFeedback } from "./feedback.js";
 
@@ -34,7 +35,10 @@ export const swarm_review = tool({
   description:
     "Generate a review prompt for a completed subtask. Includes epic context, dependencies, and diff.",
   args: {
-    project_key: z.string().describe("Project path"),
+    project_key: z
+      .string()
+      .optional()
+      .describe("Project path (defaults to the session project directory)"),
     epic_id: z.string().describe("Epic cell ID"),
     task_id: z.string().describe("Subtask cell ID to review"),
     files_touched: z
@@ -43,6 +47,7 @@ export const swarm_review = tool({
       .describe("Files modified (will get diff for these)"),
   },
   async execute(args): Promise<string> {
+    const projectKey = resolveReviewProjectKey(args.project_key);
     let epicTitle = args.epic_id;
     let epicDescription: string | undefined;
     let taskTitle = args.task_id;
@@ -51,18 +56,18 @@ export const swarm_review = tool({
     let downstreamTasks: DownstreamTask[] = [];
 
     // Try to get cell details from HiveAdapter
-    const adapter = await getHiveAdapterSafe(args.project_key);
+    const adapter = await getHiveAdapterSafe(projectKey);
     if (adapter) {
       try {
         // Get epic details
-        const epic = await adapter.getCell(args.project_key, args.epic_id);
+        const epic = await adapter.getCell(projectKey, args.epic_id);
         if (epic) {
           epicTitle = epic.title || epicTitle;
           epicDescription = epic.description ?? undefined;
         }
 
         // Get task details
-        const task = await adapter.getCell(args.project_key, args.task_id);
+        const task = await adapter.getCell(projectKey, args.task_id);
         if (task) {
           taskTitle = task.title || taskTitle;
           taskDescription = task.description ?? undefined;
@@ -71,7 +76,7 @@ export const swarm_review = tool({
         // Get dependencies
         const deps = await getCellDependencies(
           adapter,
-          args.project_key,
+          projectKey,
           args.task_id,
           args.epic_id
         );
@@ -84,7 +89,7 @@ export const swarm_review = tool({
 
     // Get git diff for files
     const diff = await buildReviewDiff(
-      args.project_key,
+      projectKey,
       args.files_touched || []
     );
 
@@ -119,17 +124,17 @@ export const swarm_review = tool({
            AND json_extract(data, '$.bead_id') = $3
            AND json_extract(data, '$.attempt') = $4
          LIMIT 1`,
-        [args.project_key, args.epic_id, args.task_id, attempt]
+        [projectKey, args.epic_id, args.task_id, attempt]
       );
       if (existing.rows.length === 0) {
         const reviewStartedEvent = createEvent("review_started", {
-          project_key: args.project_key,
+          project_key: projectKey,
           epic_id: args.epic_id,
           bead_id: args.task_id,
           attempt,
           operation_id: `review_started:${args.epic_id}:${args.task_id}:${attempt}`,
         });
-        await appendEvent(reviewStartedEvent, args.project_key);
+        await appendEvent(reviewStartedEvent, projectKey);
       }
     } catch (error) {
       // Non-fatal - log and continue
@@ -165,7 +170,10 @@ export const swarm_review_feedback = tool({
   description:
     "Send review feedback to a worker. Tracks attempts (max 3). Fails task after 3 rejections.",
   args: {
-    project_key: z.string().describe("Project path"),
+    project_key: z
+      .string()
+      .optional()
+      .describe("Project path (defaults to the session project directory)"),
     task_id: z.string().describe("Subtask cell ID"),
     worker_id: z.string().describe("Worker agent name"),
     status: z.enum(["approved", "needs_changes"]).describe("Review status"),
@@ -180,6 +188,7 @@ export const swarm_review_feedback = tool({
       .describe("Optional idempotency key forwarded unchanged"),
   },
   async execute(args, _ctx): Promise<string> {
+    const projectKey = resolveReviewProjectKey(args.project_key);
     // Parse issues if provided
     let parsedIssues: ReviewIssue[] = [];
     if (args.issues) {
@@ -216,7 +225,7 @@ export const swarm_review_feedback = tool({
 
     if (args.operation_id) {
       return executeKeyedReviewFeedback(
-        { ...args, operation_id: args.operation_id },
+        { ...args, project_key: projectKey, operation_id: args.operation_id },
         parsedIssues,
         epicId,
         _ctx.sessionID || "unknown",
@@ -249,7 +258,7 @@ export const swarm_review_feedback = tool({
       // Capture decision trace (new context graph architecture)
       try {
         await traceReviewDecision({
-          projectKey: args.project_key,
+          projectKey: projectKey,
           agentName: "coordinator",
           epicId: epicId,
           beadId: args.task_id,
@@ -270,13 +279,13 @@ export const swarm_review_feedback = tool({
         const { createEvent, appendEvent } = await import("swarm-mail");
         const attempt = getReviewStatus(args.task_id).attempt_count || 1;
         const reviewCompletedEvent = createEvent("review_completed", {
-          project_key: args.project_key,
+          project_key: projectKey,
           epic_id: epicId,
           bead_id: args.task_id,
           status: "approved",
           attempt,
         });
-        await appendEvent(reviewCompletedEvent, args.project_key);
+        await appendEvent(reviewCompletedEvent, projectKey);
       } catch (error) {
         // Non-fatal - log and continue
         console.warn("[swarm_review_feedback] Failed to emit ReviewCompletedEvent:", error);
@@ -284,7 +293,7 @@ export const swarm_review_feedback = tool({
 
       // Send approval message
       await sendSwarmMessage({
-        projectPath: args.project_key,
+        projectPath: projectKey,
         fromAgent: "coordinator",
         toAgents: [args.worker_id],
         subject: `APPROVED: ${args.task_id}`,
@@ -337,7 +346,7 @@ You may now complete the task with \`swarm_complete\`.`,
     // Capture decision trace (new context graph architecture)
     try {
       await traceReviewDecision({
-        projectKey: args.project_key,
+        projectKey: projectKey,
         agentName: "coordinator",
         epicId: epicId,
         beadId: args.task_id,
@@ -359,13 +368,13 @@ You may now complete the task with \`swarm_complete\`.`,
       const { createEvent, appendEvent } = await import("swarm-mail");
       const status = remaining <= 0 ? "blocked" : "needs_changes";
       const reviewCompletedEvent = createEvent("review_completed", {
-        project_key: args.project_key,
+        project_key: projectKey,
         epic_id: epicId,
         bead_id: args.task_id,
         status,
         attempt: attemptNumber,
       });
-      await appendEvent(reviewCompletedEvent, args.project_key);
+      await appendEvent(reviewCompletedEvent, projectKey);
     } catch (error) {
       // Non-fatal - log and continue
       console.warn("[swarm_review_feedback] Failed to emit ReviewCompletedEvent:", error);
@@ -374,10 +383,10 @@ You may now complete the task with \`swarm_complete\`.`,
     // Check if task should fail
     if (remaining <= 0) {
       // Mark task as blocked using HiveAdapter
-      const adapter = await getHiveAdapterSafe(args.project_key);
+      const adapter = await getHiveAdapterSafe(projectKey);
       if (adapter) {
         try {
-          await adapter.changeCellStatus(args.project_key, args.task_id, "blocked");
+          await adapter.changeCellStatus(projectKey, args.task_id, "blocked");
         } catch {
           // Continue even if status update fails
         }

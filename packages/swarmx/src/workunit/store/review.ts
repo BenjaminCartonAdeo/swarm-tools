@@ -1,10 +1,12 @@
+import { randomUUID } from "node:crypto";
+
 import type { DatabaseAdapter } from "swarm-mail";
 import type { WorkUnit, WorkUnitState } from "../schema.js";
 import { AmendmentConflictError, FenceConflictError, ReviewIntentConflictError } from "./errors.js";
 import { isRecord } from "./shared.js";
 import { stringArray } from "../../start/mission-cells.js";
 import type { CompletionAmendment, ReviewDecision, ReviewIntent, WorkUnitPatch } from "./types.js";
-import { transitionWorkUnit } from "./transitions.js";
+import { recordReplayedTransition, transitionWorkUnit } from "./transitions.js";
 import { getWorkUnit } from "./unit.js";
 
 function intentMatches(unit: WorkUnit, intent: ReviewIntent): boolean {
@@ -136,4 +138,209 @@ export async function amendWorkUnitCompletion(
     return current;
   }
   throw new AmendmentConflictError(input.unitId);
+}
+
+/** Default review window: an open review older than this is blocked as timed out. */
+export const DEFAULT_REVIEW_DEADLINE_MS = 15 * 60 * 1000;
+
+/**
+ * Stamps the default deadline on an open review that has none.
+ *
+ * The deadline is what makes a review bounded: `expireReview` can only time
+ * out a review that carries one, so every path opening a review calls this.
+ */
+export async function ensureReviewDeadline(db: DatabaseAdapter, unit: WorkUnit): Promise<WorkUnit> {
+  if (unit.state !== "IN_REVIEW" || unit.review_deadline_at !== null) return unit;
+  await db.query(
+    "UPDATE swarmx_work_units SET review_deadline_at = ? WHERE id = ? AND state = 'IN_REVIEW' AND review_deadline_at IS NULL",
+    [Date.now() + DEFAULT_REVIEW_DEADLINE_MS, unit.id],
+  );
+  return (await getWorkUnit(db, unit.id)) ?? unit;
+}
+
+/** Explicit, traced waiver of one review/dependency obstacle. Never an approval. */
+export interface ReviewWaiverInput {
+  missionPk: string;
+  unitId?: string | null;
+  cellId?: string | null;
+  kind: string;
+  reason: string;
+  actor?: string | null;
+}
+
+export interface ReviewWaiver {
+  waiver_id: string;
+  mission_pk: string;
+  unit_id: string | null;
+  cell_id: string | null;
+  kind: string;
+  reason: string;
+  actor: string | null;
+  created_at: number;
+  revoked_at: number | null;
+}
+
+/**
+ * Records a waiver row in `swarmx_waivers`.
+ *
+ * A waiver documents why a bounded gate was crossed and who decided it; it is
+ * never consulted as an automatic approval. A blank reason is refused so every
+ * waiver stays traceable.
+ */
+export async function recordWaiver(db: DatabaseAdapter, input: ReviewWaiverInput): Promise<ReviewWaiver> {
+  const reason = input.reason.trim();
+  if (reason.length === 0) throw new Error("a waiver needs a non-blank reason");
+  const waiver: ReviewWaiver = {
+    waiver_id: `wv-${randomUUID()}`,
+    mission_pk: input.missionPk,
+    unit_id: input.unitId ?? null,
+    cell_id: input.cellId ?? null,
+    kind: input.kind,
+    reason,
+    actor: input.actor ?? null,
+    created_at: Date.now(),
+    revoked_at: null,
+  };
+  await db.query(
+    `INSERT INTO swarmx_waivers (waiver_id, mission_pk, unit_id, cell_id, kind, reason, actor, created_at, revoked_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+    [waiver.waiver_id, waiver.mission_pk, waiver.unit_id, waiver.cell_id, waiver.kind, waiver.reason, waiver.actor, waiver.created_at],
+  );
+  return waiver;
+}
+
+/** Active (non-revoked) waivers of one mission, optionally narrowed to a unit and/or kind. */
+export async function activeWaivers(
+  db: DatabaseAdapter,
+  filter: { missionPk: string; unitId?: string; kind?: string },
+): Promise<ReviewWaiver[]> {
+  const clauses = ["mission_pk = ?", "revoked_at IS NULL"];
+  const values: unknown[] = [filter.missionPk];
+  if (filter.unitId !== undefined) {
+    clauses.push("unit_id = ?");
+    values.push(filter.unitId);
+  }
+  if (filter.kind !== undefined) {
+    clauses.push("kind = ?");
+    values.push(filter.kind);
+  }
+  const result = await db.query(
+    `SELECT * FROM swarmx_waivers WHERE ${clauses.join(" AND ")} ORDER BY created_at ASC`,
+    values,
+  );
+  return result.rows as unknown as ReviewWaiver[];
+}
+
+/** Revokes a waiver by id; an already revoked or unknown id is a no-op. */
+export async function revokeWaiver(db: DatabaseAdapter, waiverId: string): Promise<void> {
+  await db.query("UPDATE swarmx_waivers SET revoked_at = ? WHERE waiver_id = ? AND revoked_at IS NULL", [Date.now(), waiverId]);
+}
+
+/**
+ * IN_REVIEW -> REVIEW_BLOCKED.
+ *
+ * Used when the review cannot proceed (scope mismatch) or when the review
+ * backend is unavailable. The block is reversible only by `resumeReview`, which
+ * a reconcile/operator flow calls explicitly — never automatically.
+ */
+export async function blockReview(
+  db: DatabaseAdapter,
+  input: { unitId: string; expectedFence: number; reasonCode: "review_blocked" | "review_timeout" | "review_unavailable"; reason: string },
+): Promise<WorkUnit> {
+  try {
+    return await transitionWorkUnit(db, {
+      unitId: input.unitId,
+      expectedState: "IN_REVIEW",
+      unitFence: input.expectedFence,
+      nextState: "REVIEW_BLOCKED",
+      patch: { kind: "review_blocked", reasonCode: input.reasonCode, reason: input.reason },
+    });
+  } catch (error) {
+    const current = await getWorkUnit(db, input.unitId);
+    if (
+      current !== null &&
+      current.state === "REVIEW_BLOCKED" &&
+      current.fence === input.expectedFence + 1 &&
+      current.reason === input.reason &&
+      current.reason_code === input.reasonCode
+    ) {
+      await recordReplayedTransition(db, {
+        unit: current,
+        from: "IN_REVIEW",
+        patch: { kind: "review_blocked", reasonCode: input.reasonCode, reason: input.reason },
+      });
+      return current;
+    }
+    throw error;
+  }
+}
+
+/** REVIEW_BLOCKED -> IN_REVIEW with a fresh deadline. The only reversal path. */
+export async function resumeReview(
+  db: DatabaseAdapter,
+  input: { unitId: string; expectedFence: number; deadlineAt?: number },
+): Promise<WorkUnit> {
+  const deadlineAt = input.deadlineAt ?? Date.now() + DEFAULT_REVIEW_DEADLINE_MS;
+  try {
+    return await transitionWorkUnit(db, {
+      unitId: input.unitId,
+      expectedState: "REVIEW_BLOCKED",
+      unitFence: input.expectedFence,
+      nextState: "IN_REVIEW",
+      patch: { kind: "review_resume", deadlineAt },
+    });
+  } catch (error) {
+    const current = await getWorkUnit(db, input.unitId);
+    if (
+      current !== null &&
+      current.state === "IN_REVIEW" &&
+      current.fence === input.expectedFence + 1 &&
+      current.review_deadline_at === deadlineAt
+    ) {
+      return current;
+    }
+    throw error;
+  }
+}
+
+/** How a completion reached the work unit; persisted for audits. */
+export type CompletionSource = "worker" | "broker" | "review" | "legacy";
+
+/**
+ * Persists the completion provenance on a unit.
+ *
+ * First writer wins: a replay or a later review phase never rewrites how the
+ * completion was originally produced.
+ */
+export async function recordCompletionSource(
+  db: DatabaseAdapter,
+  unitId: string,
+  source: CompletionSource,
+): Promise<void> {
+  await db.query(
+    "UPDATE swarmx_work_units SET completion_source = ? WHERE id = ? AND completion_source IS NULL",
+    [source, unitId],
+  );
+}
+
+/**
+ * Blocks an open review whose deadline elapsed as REVIEW_TIMEOUT.
+ *
+ * Returns `null` while the review is still inside its window (or is not open):
+ * callers can safely run this on every reconcile tick.
+ */
+export async function expireReview(
+  db: DatabaseAdapter,
+  input: { unitId: string; now?: number },
+): Promise<WorkUnit | null> {
+  const unit = await getWorkUnit(db, input.unitId);
+  if (unit === null || unit.state !== "IN_REVIEW" || unit.review_deadline_at === null) return null;
+  const now = input.now ?? Date.now();
+  if (now < unit.review_deadline_at) return null;
+  return blockReview(db, {
+    unitId: unit.id,
+    expectedFence: unit.fence,
+    reasonCode: "review_timeout",
+    reason: `review deadline exceeded (${new Date(unit.review_deadline_at).toISOString()})`,
+  });
 }

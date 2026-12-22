@@ -2,39 +2,60 @@ import { describe, expect, test } from "bun:test";
 
 import { findToolSpec } from "../src/catalog";
 import { executeSpec } from "../src/tools/proxy";
-import { syncRuntimeProjectPath } from "../src/tools/runtime";
+import { syncWorkspace } from "../src/tools/runtime";
 import type { SwarmxRuntime } from "../src/types";
+import { createSessionWorkspaceScope, type WorkspaceIdentity } from "../src/workspace";
 
-describe("syncRuntimeProjectPath", () => {
-  test("adopts the session's active worktree directory and keeps the fallback on unknown sessions", async () => {
+function identity(repoRoot: string): WorkspaceIdentity {
+  return {
+    repoIdentity: "0123456789abcdef",
+    repoRoot,
+    workspaceRoot: repoRoot,
+    source: "filesystem",
+    isPrimary: true,
+  };
+}
+
+describe("syncWorkspace", () => {
+  test("adopts the session's active worktree identity and keeps the fallback on unknown sessions", async () => {
+    const scope = createSessionWorkspaceScope();
     const runtime: SwarmxRuntime = {
       runTool: async () => undefined,
       projectPath: "/repo",
-      resolveProjectPath: async (sessionID) => (sessionID === "ses-moved" ? "/repo-wt" : undefined),
+      workspaceScope: scope,
+      resolveWorkspace: async (sessionID) => (sessionID === "ses-moved" ? identity("/repo-wt") : undefined),
     };
 
-    await syncRuntimeProjectPath(runtime, "ses-moved");
-    expect(runtime.projectPath).toBe("/repo-wt");
+    await scope.run("ses-moved", async () => {
+      await syncWorkspace(runtime, "ses-moved");
+      expect(scope.projectPath()).toBe("/repo-wt");
+    });
 
-    await syncRuntimeProjectPath(runtime, "ses-unknown");
-    expect(runtime.projectPath).toBe("/repo-wt");
-
-    runtime.resolveProjectPath = async () => "   ";
-    await syncRuntimeProjectPath(runtime, "ses-blank");
-    expect(runtime.projectPath).toBe("/repo-wt");
-  });
-
-  test("is a no-op when no resolver is wired", async () => {
-    const runtime: SwarmxRuntime = { runTool: async () => undefined, projectPath: "/repo" };
-    await syncRuntimeProjectPath(runtime, "ses-moved");
+    await scope.run("ses-unknown", async () => {
+      await syncWorkspace(runtime, "ses-unknown");
+      expect(scope.projectPath()).toBeUndefined();
+    });
+    // The setup fallback is read-only and never overwritten by another session.
     expect(runtime.projectPath).toBe("/repo");
   });
 
-  test("refreshes projectPath before a catalogued local tool runs", async () => {
+  test("is a no-op when no workspace resolver is wired", async () => {
+    const scope = createSessionWorkspaceScope();
+    const runtime: SwarmxRuntime = { runTool: async () => undefined, projectPath: "/repo", workspaceScope: scope };
+    await scope.run("ses-moved", async () => {
+      await syncWorkspace(runtime, "ses-moved");
+      expect(scope.projectPath()).toBeUndefined();
+    });
+    expect(runtime.projectPath).toBe("/repo");
+  });
+
+  test("scopes projectPath per session before a catalogued local tool runs", async () => {
+    const scope = createSessionWorkspaceScope();
     const runtime: SwarmxRuntime = {
       runTool: async () => undefined,
       projectPath: "/repo",
-      resolveProjectPath: async () => "/repo-wt",
+      workspaceScope: scope,
+      resolveWorkspace: async () => identity("/repo-wt"),
       listAgents: async () => [{ id: "worker-api", name: "worker-api", mode: "subagent", hidden: false }],
     };
     const spec = findToolSpec("swarm_roster");
@@ -48,11 +69,12 @@ describe("syncRuntimeProjectPath", () => {
       async () => undefined,
       async () => {
         localCalled = true;
-        return { output: { ok: runtime.projectPath } };
+        return { output: { ok: scope.projectPath() } };
       },
     );
     expect(localCalled).toBe(true);
-    expect(runtime.projectPath).toBe("/repo-wt");
     expect(result.output).toEqual({ ok: "/repo-wt" });
+    // Outside the call scope the shared field is untouched.
+    expect(runtime.projectPath).toBe("/repo");
   });
 });

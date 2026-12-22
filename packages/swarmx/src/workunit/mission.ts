@@ -98,6 +98,8 @@ export async function createMission(
     epicId?: string | null;
     mode: MissionMode;
     budgetPolicy: MissionBudgetPolicy;
+    /** Repository identity captured at creation; scopes missions by (repo, session). */
+    repoIdentity?: string | null;
     consolidation?: ConsolidationState | null;
     retryCauses?: RetryCauseRecord[];
     now?: number;
@@ -114,8 +116,8 @@ export async function createMission(
     const result = await db.query(
       `INSERT INTO swarmx_missions
         (id, project, session_id, mission_id, epic_id, state, fence, budget_limit, mode,
-         budget_policy_json, consolidation_json, retry_causes_json, created_at, updated_at)
-       SELECT ?, ?, ?, ?, ?, 'OPEN', 0, ?, ?, ?, ?, ?, ?, ?
+         budget_policy_json, consolidation_json, retry_causes_json, repo_identity, created_at, updated_at)
+       SELECT ?, ?, ?, ?, ?, 'OPEN', 0, ?, ?, ?, ?, ?, ?, ?, ?
        WHERE NOT EXISTS (
          SELECT 1 FROM swarmx_missions WHERE project = ? AND session_id = ? AND state IN ('OPEN', 'CLOSING')
        )
@@ -123,7 +125,8 @@ export async function createMission(
       [
         id, input.project, input.sessionId, missionId, input.epicId ?? null, input.budgetPolicy.total,
         input.mode, JSON.stringify(input.budgetPolicy), input.consolidation == null ? null : JSON.stringify(input.consolidation),
-        input.retryCauses === undefined ? null : JSON.stringify(sortRetryCauses(input.retryCauses)), now, now,
+        input.retryCauses === undefined ? null : JSON.stringify(sortRetryCauses(input.retryCauses)),
+        input.repoIdentity ?? null, now, now,
         input.project, input.sessionId,
       ],
     );
@@ -140,7 +143,25 @@ export async function createMission(
   throw new MissionConflictError(input.project, input.sessionId);
 }
 
-export async function getMission(db: DatabaseAdapter, project: string, session: string): Promise<Mission | null> {
+export async function getMission(
+  db: DatabaseAdapter,
+  project: string,
+  session: string,
+  repoIdentity?: string,
+): Promise<Mission | null> {
+  // Repository identity wins over the opaque host project id: a session may
+  // report a worktree path while the mission was created from the parent
+  // checkout (plan §3.1).
+  if (repoIdentity !== undefined && repoIdentity.length > 0) {
+    const scoped = await db.query(
+      `SELECT * FROM swarmx_missions WHERE session_id = ? AND repo_identity = ?
+       ORDER BY CASE WHEN state IN ('OPEN', 'CLOSING') THEN 0 ELSE 1 END,
+         created_at DESC, updated_at DESC, id DESC LIMIT 1`,
+      [session, repoIdentity],
+    );
+    const scopedMission = asMission(scoped.rows[0]);
+    if (scopedMission !== null) return scopedMission;
+  }
   const result = await db.query(
     `SELECT * FROM swarmx_missions WHERE project = ? AND session_id = ?
      ORDER BY CASE WHEN state IN ('OPEN', 'CLOSING') THEN 0 ELSE 1 END,

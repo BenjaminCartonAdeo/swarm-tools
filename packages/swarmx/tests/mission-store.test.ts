@@ -169,6 +169,7 @@ describe("WorkUnit mission store", () => {
       id: "old", project: "p", session_id: "s", mission_id: "old", epic_id: null, state: "FINISHED",
       close_intent: "finish", fence: 1, budget_limit: null, legacy_source: null,
       mode: "dev", budget_policy_json: JSON.stringify(policy), consolidation_json: null, retry_causes_json: null,
+      repo_identity: null, outcome: null, close_grace_ms: null,
       created_at: 1, updated_at: 2,
     };
     await adapter.query(

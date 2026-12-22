@@ -104,6 +104,13 @@ async function renderPromptResult(
   // no roster reader is wired.
   const roster = await loadProtocolRoster(runtime as ProtocolRosterRuntime);
   const mode = roster === undefined ? "native" : protocolModeForAgent(roster, agentName);
+  if (mode === "refused") {
+    throw new LocalToolError(
+      "swarm_subtask_prompt",
+      "agent_not_dispatchable",
+      `agent ${agentName} is hidden, primary or absent from the roster; assign a dispatchable subagent`,
+    );
+  }
   // Fail closed: a missing or blank protocol resolves to the load-or-stop
   // instruction instead of rendering an unguarded prompt.
   const protocol =

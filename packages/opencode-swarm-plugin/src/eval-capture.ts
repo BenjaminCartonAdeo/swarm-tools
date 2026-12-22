@@ -617,6 +617,66 @@ export function ensureSessionDir(): void {
 }
 
 /**
+ * Structural shape of the coordinator event `appendEvent` persisted.
+ *
+ * It is the stored record (columns + data plus the ledger `id`/`sequence`), not
+ * the caller's in-memory object: the JSONL projection is built from it.
+ */
+export interface PersistedCoordinatorEvent {
+  readonly timestamp: number;
+  readonly session_id: string;
+  readonly epic_id?: string;
+  readonly event_type: CoordinatorEvent["event_type"];
+  readonly payload?: unknown;
+  readonly decision_type?: string;
+  readonly violation_type?: string;
+  readonly outcome_type?: string;
+  readonly compaction_type?: string;
+  readonly type?: string;
+  readonly project_key?: string;
+  readonly id?: number;
+  readonly sequence?: number;
+}
+
+/**
+ * Projects a persisted coordinator event back to its JSONL record.
+ *
+ * This is the single serializer of the session capture: the file only ever
+ * receives what the event store kept. Ledger columns (`id`, `sequence`,
+ * `project_key`, `type`) are dropped, the timestamp is normalized back to the
+ * ISO string consumers already parse, and the discriminator is reattached.
+ * The schema parse rejects a record the store could not have persisted.
+ */
+export function projectPersistedCoordinatorEvent(
+  persisted: PersistedCoordinatorEvent,
+): CoordinatorEvent {
+  const candidate: Record<string, unknown> = {
+    session_id: persisted.session_id,
+    epic_id: persisted.epic_id ?? "",
+    timestamp: new Date(persisted.timestamp).toISOString(),
+    event_type: persisted.event_type,
+    payload: persisted.payload ?? {},
+  };
+  const discriminator =
+    persisted.event_type === "DECISION"
+      ? "decision_type"
+      : persisted.event_type === "VIOLATION"
+        ? "violation_type"
+        : persisted.event_type === "OUTCOME"
+          ? "outcome_type"
+          : "compaction_type";
+  const value = persisted[discriminator as keyof PersistedCoordinatorEvent];
+  if (typeof value === "string") candidate[discriminator] = value;
+  return CoordinatorEventSchema.parse(candidate);
+}
+
+/** Appends one projected record to the session JSONL (best-effort caller). */
+function appendSessionEventLine(event: CoordinatorEvent): void {
+  ensureSessionDir();
+  fs.appendFileSync(getSessionPath(event.session_id), `${JSON.stringify(event)}\n`, "utf-8");
+}
+
+/**
  * Capture a coordinator event to libSQL via appendEvent
  *
  * Stores event in events table with type based on event_type:
@@ -627,6 +687,11 @@ export function ensureSessionDir(): void {
  *
  * The project_key is derived from the session working directory (process.cwd()).
  * Events are queryable via observability-tools.ts.
+ *
+ * The JSONL session capture is a projection of the persisted record: the store
+ * is written first and the line is serialized from what it returned. Only when
+ * the store is unavailable does the raw event fall back to the file, so the
+ * audit trail is never silently lost.
  */
 export async function captureCoordinatorEvent(event: CoordinatorEvent): Promise<void> {
   // Validate event
@@ -665,22 +730,15 @@ export async function captureCoordinatorEvent(event: CoordinatorEvent): Promise<
       eventData.compaction_type = (event as any).compaction_type;
     }
 
-    // Append to libSQL events table
-    await swarmMail.appendEvent(eventData as any);
-
-    // LEGACY: Also write to JSONL for backward compatibility during transition
-    // TODO: Remove after migration to libSQL is complete
-    ensureSessionDir();
-    const sessionPath = getSessionPath(event.session_id);
-    const line = `${JSON.stringify(event)}\n`;
-    fs.appendFileSync(sessionPath, line, "utf-8");
+    // The event store is the source: append, then project the JSONL line from
+    // the persisted record (never from the caller's object).
+    const persisted = await swarmMail.appendEvent(eventData as any);
+    appendSessionEventLine(projectPersistedCoordinatorEvent(persisted as unknown as PersistedCoordinatorEvent));
   } catch (error) {
-    // Fallback to JSONL-only if libSQL fails (e.g., during tests)
+    // Degraded mode only: the store is unavailable (e.g. tests), keep the
+    // audit line so the capture is not lost.
     console.warn("Failed to append event to libSQL, using JSONL fallback:", error);
-    ensureSessionDir();
-    const sessionPath = getSessionPath(event.session_id);
-    const line = `${JSON.stringify(event)}\n`;
-    fs.appendFileSync(sessionPath, line, "utf-8");
+    appendSessionEventLine(event);
   }
 }
 

@@ -394,11 +394,12 @@ describe("swarm_review_feedback operation-keyed path", () => {
 				mockContext,
 			);
 		const control = JSON.parse(await complete("gate-epic.2"));
-		expect(control.status).toBe("pending_review");
+		expect(control.status).toBe("awaiting_review");
+		expect(control.resume_token).toBeDefined();
 
 		await feedback("op-gate", "approved", "gate-epic.1");
 		const gated = JSON.parse(await complete("gate-epic.1"));
-		expect(gated.status).not.toBe("pending_review");
+		expect(gated.status).not.toBe("awaiting_review");
 		expect(gated.status).not.toBe("needs_changes");
 		expect(JSON.stringify(gated)).not.toContain("awaiting coordinator review");
 	});
@@ -432,7 +433,7 @@ describe("swarm_review_feedback operation-keyed path", () => {
 				mockContext,
 			),
 		);
-		expect(["pending_review", "needs_changes"]).toContain(gated.status);
+		expect(["awaiting_review", "needs_changes"]).toContain(gated.status);
 		expect(gated.review_status.approved).toBe(false);
 		await swarm_reset.execute({}, mockContext);
 	});
@@ -453,7 +454,7 @@ describe("swarm_review_feedback operation-keyed path", () => {
 				mockContext,
 			),
 		);
-		expect(gated.status).toBe("pending_review");
+		expect(gated.status).toBe("awaiting_review");
 	});
 
 	test("operationIdReusedWithDifferentRequestIsRejected", async () => {

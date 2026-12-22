@@ -13,6 +13,7 @@ function mission(overrides: Partial<Mission> = {}): Mission {
     id: "mission:p:s:m1", project: "p", session_id: "s", mission_id: "m1", epic_id: "epic-1", state: "OPEN",
     close_intent: null, fence: 2, budget_limit: null, legacy_source: null, mode: "dev",
     budget_policy_json: JSON.stringify(policy), consolidation_json: null, retry_causes_json: null,
+    repo_identity: null, outcome: null, close_grace_ms: null,
     created_at: 100, updated_at: 200, ...overrides,
   };
 }
@@ -23,7 +24,8 @@ function unit(overrides: Partial<WorkUnit> = {}): WorkUnit {
     attempt_no: 1, retry_of: null, state: "DONE", fence: 1, dispatch_token: null, worker_session: null,
     worker_agent: "swarm-worker", budget_charge: 1, evidence_hash: null, diff_hash: null, evidence_json: null,
     review_verdict: null, review_by: null, review_feedback_json: null, verification_receipt_json: null, completion_amendment_json: null, review_diff_hash: null,
-    reason: null, error_json: null, legacy_source: null, created_at: 100, updated_at: 150, ...overrides,
+    reason: null, reason_code: null, lease_expires_at: null, heartbeat_at: null, completion_source: null, protocol_mode: null, review_deadline_at: null,
+    error_json: null, legacy_source: null, created_at: 100, updated_at: 150, ...overrides,
   };
 }
 

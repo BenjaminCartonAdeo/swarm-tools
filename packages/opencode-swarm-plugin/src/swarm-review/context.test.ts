@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { buildReviewDiff } from "./context";
+import { buildReviewDiff, resolveReviewProjectKey } from "./context";
 
 const repos: string[] = [];
 
@@ -30,6 +30,12 @@ function commit(dir: string, run: (...args: string[]) => void, file: string, tex
   run("add", file);
   run("commit", "-q", "-m", message);
 }
+
+describe("resolveReviewProjectKey", () => {
+  test("an explicit project key wins and is trimmed", () => {
+    expect(resolveReviewProjectKey("  /tmp/adeo-project  ")).toBe("/tmp/adeo-project");
+  });
+});
 
 describe("buildReviewDiff", () => {
   test("returns the diff of the last commit that touched a file, not HEAD~1", async () => {

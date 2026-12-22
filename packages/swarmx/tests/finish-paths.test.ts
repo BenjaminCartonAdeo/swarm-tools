@@ -134,8 +134,9 @@ describe("swarm_finish on an unsuccessful mission", () => {
     }
 
     const result = await rig.tool.execute({ reason: "NO-GO" }, context());
-    expect(result.output).toMatchObject({ finished: true, active: false, state: "FINISHED" });
-    expect((await missionRow(rig.db, mission.id)).state).toBe("FINISHED");
+    // P2 (plan §3.2): a finish that delivered nothing is CLOSED_INCOMPLETE, not FINISHED.
+    expect(result.output).toMatchObject({ finished: true, active: false, state: "CLOSED_INCOMPLETE", outcome: "incomplete" });
+    expect((await missionRow(rig.db, mission.id)).state).toBe("CLOSED_INCOMPLETE");
   });
 
   test("a partially completed mission is refused with both actions named", async () => {
@@ -173,7 +174,8 @@ describe("swarm_finish on an unsuccessful mission", () => {
     await seedHiveCell(rig, { title: "idle-2", parentID: epicID });
 
     const result = await rig.tool.execute({ reason: "NO-GO" }, context());
-    expect(result.output).toMatchObject({ finished: true, state: "FINISHED" });
+    // P2 (plan §3.2): no cell was delivered, so the mission closes incomplete.
+    expect(result.output).toMatchObject({ finished: true, state: "CLOSED_INCOMPLETE", outcome: "incomplete" });
   });
 
   test("a fully completed mission is told the consolidation is the remaining action", async () => {

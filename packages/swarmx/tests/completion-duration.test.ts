@@ -18,6 +18,7 @@ import { extractCellMarker } from "../src/dispatch";
 import { createSwarmxPlugin, setupWorkUnitRuntime, type WorkUnitRuntime } from "../src/index";
 import type { CellMarker } from "../src/types";
 import { createMission, listUnits } from "../src/workunit/mission";
+import { saveCellSpec } from "../src/workunit/specs";
 import type { MissionActor } from "../src/workunit/commands";
 import type { WorkUnitEffectPorts } from "../src/workunit/effects";
 import { createFakeContext, type FakeAgentInfo } from "./helpers";
@@ -240,6 +241,15 @@ async function dispatchCell(
     agent: WORKER_AGENT,
   });
   const payload = workerDispatchPayload();
+  await saveCellSpec(native.runtime.db, {
+    cellId: "cell-a",
+    missionPk: native.missionPk,
+    specKey: "cell-a",
+    spec: { key: "cell-a", title: "cell-a", description: "Do cell-a.", files: [], depends_on: [], kind: "work" },
+    renderedPrompt: (payload.input as { prompt: string }).prompt,
+    waived: [],
+    createdAt: 1,
+  });
   await rig.before(payload);
   const marker = extractCellMarker(payload.input);
   await rig.after({ ...payload, status: "completed", result: { sessionID: WORKER_SESSION } });

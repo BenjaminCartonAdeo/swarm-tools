@@ -105,8 +105,11 @@ export const LOCAL_SPECS: readonly ToolSpec[] = [
   ),
   local(
     "swarm_reconcile",
-    "Coordinator-only: finish units stuck in PUBLISHING or RETURNING. Drains their effects, finalizes when every mandatory effect succeeded, and reports the next action. Returns {units: []} when nothing is stuck.",
-    { cell_id: str("Cell ID to reconcile (defaults to every stuck unit of the mission)") },
+    "Coordinator-only, idempotent: expires overdue leases to FAILED(lease_expired), replays a blocked CLOSING mission, settles units stuck in PUBLISHING or RETURNING, and reports projection drift (mode=repair rewrites it). Returns units, leases, mission and projection sections.",
+    {
+      cell_id: str("Cell ID to reconcile (defaults to every stuck unit of the mission)"),
+      mode: enumOf(["report", "repair"], "Projection drift handling: report only, or repair (default: report)"),
+    },
   ),
   local(
     "swarm_waive_dependency",
@@ -133,6 +136,18 @@ export const LOCAL_SPECS: readonly ToolSpec[] = [
     "swarm_probe",
     "Coordinator-only: run a read-only probe (git status, gh pr checks, etc.) without dispatching a worker. Does not consume spawn or iteration budget.",
     { command: str("Read-only command to execute", { minLength: 1 }) },
+  ),
+  local(
+    "swarm_doctor",
+    "Read-only doctor: reports the plugin/CLI/installed-assets/swarm-mail version handshake and flags drift with actionable next steps. Performs no write.",
+    {
+      project_path: str("Project root (defaults to the current project)"),
+      target: str("Installed assets directory to inspect (reads <target>/.swarmx/manifest.json)"),
+      runtime_versions: record(
+        str("Version string"),
+        'Version overrides for the running process, keyed by package name (for example "swarm-mail")',
+      ),
+    },
   ),
   local(
     "swarm_worker_result",

@@ -21,8 +21,9 @@ import { getMission, listUnits } from "./mission";
 import { CLEANUP_LOCK_STALE_MS, cleanupLockName, isWorkUnitLockActive } from "./locks";
 import { loadCellSpec, listCellSpecs, type CellSpecRow } from "./specs";
 import { derivedCellStatus } from "./derived-status";
-import { cellMarker, normalizePrompt, promptReferenceMode } from "../start/prompt";
+import { cellMarker, normalizePrompt } from "../start/prompt";
 import { asRecord } from "../start/mission-cells";
+import { agentMissingWorkerTools } from "../roster";
 
 /** Name of the V2 tool that dispatches a subtask to an agent. */
 export const DISPATCH_TOOL_NAME = "subagent";
@@ -422,24 +423,52 @@ async function assertAssignment(context: GateContext, nativeMission: NativeMissi
 async function assertPromptIntegrity(context: GateContext): Promise<void> {
   const { event, marker, specRow } = context;
   if (context.followUp) return;
-  if (specRow !== null) {
-    enforcePromptIntegrity(event.input, marker, specRow);
-    return;
-  }
-  if (promptReferenceMode() && bareMarker(event.input, marker)) {
-    const record = asRecord(event.input);
-    const got = typeof record?.prompt === "string" ? normalizePrompt(record.prompt) : "";
+  if (specRow === null) {
+    // No frozen spec means no worker prompt and no unit: reserving here would
+    // leave a phantom attempt that only ever gets CANCELLED at close.
     throw new DispatchGateError(
-      "prompt_mismatch",
+      "no_frozen_prompt",
       marker.cellID,
-      `reference mode requires a stored cell spec for this cell. Recovery: copy the stored prompt verbatim from swarmx_cell_specs, or re-render the cell spec and dispatch again. Runbook: ${PROMPT_MISMATCH_RUNBOOK}`,
+      "no frozen cell spec exists for this cell (swarmx_cell_specs), so no work unit was created. Recovery: create the mission specs with swarm_start_mission, or read the live cell ids from swarm_mission_status.",
       {
-        divergence_offset: 0,
-        expected_length: 0,
-        got_length: got.length,
-        recovery: "provide_spec",
-        runbook: PROMPT_MISMATCH_RUNBOOK,
+        reason_code: "no_frozen_prompt",
+        next_actions: [
+          { tool: "swarm_mission_status", why: "Read the live cell ids and their frozen specs." },
+          { tool: "swarm_start_mission", why: "Create the mission specs before dispatching." },
+        ],
       },
+    );
+  }
+  enforcePromptIntegrity(event.input, marker, specRow);
+}
+
+/**
+ * Enforces that the frozen spec's protocol mode still matches the agent.
+ *
+ * The prompt was rendered once at creation from `protocol_mode`, so a later
+ * `swarm_set_agent` must not bind a native prompt to an agent denied its
+ * required tools (it could never call `swarm_complete`), nor dispatch a cell
+ * whose spec was refused.
+ */
+function assertProtocolConsistent(context: GateContext): void {
+  const { marker, specRow, agent } = context;
+  if (specRow === null || agent === undefined) return;
+  if (specRow.protocolMode === "refused") {
+    throw new DispatchGateError(
+      "protocol_mismatch",
+      marker.cellID,
+      "the frozen cell spec refuses every agent (hidden, primary or unresolvable); re-create the mission with a dispatchable agent",
+      { protocol_mode: specRow.protocolMode },
+    );
+  }
+  if (specRow.protocolMode !== "native") return;
+  const missing = agentMissingWorkerTools(agent);
+  if (missing.length > 0) {
+    throw new DispatchGateError(
+      "protocol_mismatch",
+      marker.cellID,
+      `the frozen prompt is native but agent ${agent.id} is denied ${missing.join(", ")}; assign a broker-capable agent with swarm_set_agent or re-create the cell spec`,
+      { protocol_mode: specRow.protocolMode, agent: agent.id, missing_tools: missing },
     );
   }
 }
@@ -562,6 +591,7 @@ export async function assertGate(context: GateContext): Promise<void> {
   const nativeMission = await assertMissionGeneration(context);
   await assertAssignment(context, nativeMission);
   await assertPromptIntegrity(context);
+  assertProtocolConsistent(context);
   await assertDependenciesDone(context, nativeMission.id);
   assertToken(context);
   await reserveOrReplay({ ...context, agent }, nativeMission.mission_id);

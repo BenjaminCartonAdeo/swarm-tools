@@ -22,6 +22,7 @@ import { extractCellMarker } from "../src/dispatch";
 import { createSwarmxPlugin, setupWorkUnitRuntime, type WorkUnitRuntime } from "../src/index";
 import { createLibSQLAdapter } from "swarm-mail";
 import { createMission } from "../src/workunit/mission";
+import { saveCellSpec } from "../src/workunit/specs";
 import { createSessionEventWriter } from "../src/session-events";
 import type { CellMarker } from "../src/types";
 import {
@@ -154,6 +155,15 @@ async function dispatchWorker(rig: Rig): Promise<void> {
       prompt: `Implement the assigned cell.\n\n<!-- swarmx:cell=${CELL}; epic=${EPIC} -->`,
     },
   };
+  await saveCellSpec(rig.workUnit.db, {
+    cellId: CELL,
+    missionPk: rig.missionPk,
+    specKey: CELL,
+    spec: { key: CELL, title: CELL, description: `Do ${CELL}.`, files: [], depends_on: [], kind: "work" },
+    renderedPrompt: (payload.input as { prompt: string }).prompt,
+    waived: [],
+    createdAt: 1,
+  });
   await rig.before(payload);
   // The gate appends the one-use dispatch token to the prompt in place.
   const prompt = (payload.input as { prompt: string }).prompt;
@@ -306,7 +316,9 @@ describe("VIOLATION events", () => {
     await expect(
       rig.tools.get("swarm_review")?.execute(
         {
-          project_key: join(projectPath, "src"),
+          // A genuinely unrelated location: same-workspace subdirectories are
+          // aliases now, so only a different repository identity conflicts.
+          project_key: tmpdir(),
           epic_id: EPIC,
           task_id: CELL,
           files_touched: ["src/a.ts"],

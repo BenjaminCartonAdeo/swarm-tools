@@ -63,8 +63,16 @@ export function agentMissingWorkerTools(
   return tools.filter((tool) => lastPermissionEffect(permissions, tool) === "deny");
 }
 
-/** How a dispatched cell's result is returned to the coordinator. */
-export type AgentProtocolMode = "native" | "broker";
+/**
+ * How a dispatched cell's result is returned to the coordinator.
+ *
+ * - `native`: the agent may call every required swarm worker tool.
+ * - `broker`: at least one required tool is denied; the prompt carries
+ *   {@link BROKER_COMPLETION_CONTRACT} and the coordinator records the result.
+ * - `refused`: the agent is hidden, primary or absent from the roster; it can
+ *   never be dispatched, so mission creation must fail instead.
+ */
+export type AgentProtocolMode = "native" | "broker" | "refused";
 
 /**
  * Deterministic broker completion contract for agents that lack swarm tools.
@@ -81,12 +89,16 @@ export const BROKER_COMPLETION_CONTRACT = [
 ].join("\n");
 
 /**
- * Chooses the worker protocol mode from the agent's permissions.
+ * Chooses the worker protocol mode from the agent's permissions and visibility.
  *
- * An agent denied any required swarm worker tool runs in broker mode; an agent
- * that keeps the required tools runs in native mode.
+ * An agent that is hidden or primary can never receive a subtask (`refused`).
+ * Otherwise an agent denied any required swarm worker tool runs in broker mode,
+ * and an agent that keeps the required tools runs in native mode.
  */
-export function agentProtocolMode(agent: Pick<RosterAgent, "permissions">): AgentProtocolMode {
+export function agentProtocolMode(
+  agent: Pick<RosterAgent, "permissions"> & Partial<Pick<RosterAgent, "mode" | "hidden">>,
+): AgentProtocolMode {
+  if (agent.hidden === true || agent.mode === "primary") return "refused";
   return agentMissingWorkerTools(agent).length > 0 ? "broker" : "native";
 }
 
@@ -111,15 +123,17 @@ export function findRosterAgentByIdentity(
 }
 
 /**
- * Resolves an agent's protocol mode from a roster. An agent absent from the
- * roster is treated as broker: the coordinator can still capture its result.
+ * Resolves an agent's protocol mode from a roster.
+ *
+ * An agent absent from the roster is `refused`: nothing proves it is
+ * dispatchable, and guessing a mode would create a unit no worker can close.
  */
 export function protocolModeForAgent(
   roster: readonly RosterAgent[],
   agentID: string,
 ): AgentProtocolMode {
   const entry = findRosterAgentByIdentity(roster, agentID);
-  return entry === undefined ? "broker" : agentProtocolMode(entry);
+  return entry === undefined ? "refused" : agentProtocolMode(entry);
 }
 
 /** Minimal runtime shape needed to read protocol-mode rosters. */

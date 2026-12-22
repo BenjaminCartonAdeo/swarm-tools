@@ -30,10 +30,15 @@ export { createMissionCommands, type MissionActor, type MissionCommands } from "
 export { isSwarmCliToolCommand } from "./hooks/shell-command";
 
 import { COMPACTION_HOOK_NAME } from "./compaction";
-import { syncRuntimeProjectPath } from "./tools/runtime";
+import { renewWorkerLeaseForSession, syncWorkspace } from "./tools/runtime";
+import {
+  WorkspaceResolver,
+  createSessionWorkspaceScope,
+  recordWorkspacePath as persistWorkspacePath,
+} from "./workspace";
 import { resolveWorkerProtocol } from "./roster";
 import { DEFAULT_WORKER_PROTOCOL } from "./worker-protocol-default";
-import { createSessionEventWriter } from "./session-events";
+import { createDatabaseSessionEventAppend, createLedgerSessionEventSink, createSessionEventWriter } from "./session-events";
 import { TOKEN_PRESSURE_HOOK_NAME, createTokenWatchdog } from "./token-watchdog";
 import { extractCellMarker } from "./dispatch";
 import {
@@ -125,10 +130,27 @@ export function createSwarmxPlugin(overrides: SwarmxPluginOverrides = {}) {
         typeof catalogProtocol === "string" ? catalogProtocol : DEFAULT_WORKER_PROTOCOL,
       );
 
-      // Session id fallback: local tool handlers prefer their per-call context,
-      // but the `execute.before` hook already carries the session for hosts that
-      // only expose it there.
-      let activeSessionID: string | undefined;
+      // Per-session runtime state: parallel coordinators and workers must never
+      // overwrite each other's active project (plan §1.3/§3.1).
+      const workspaceScope = createSessionWorkspaceScope();
+      const resolveSessionDirectory = async (sessionID?: string): Promise<string | undefined> => {
+        if (typeof sessionID !== "string" || sessionID.length === 0) return undefined;
+        try {
+          const session = await ctx.session.get({ sessionID });
+          const record = session as { location?: { directory?: unknown }; directory?: unknown };
+          const directory = record.location?.directory ?? record.directory;
+          return typeof directory === "string" && directory.trim().length > 0 ? directory : undefined;
+        } catch {
+          // swarmx: intentional-swallow a missing session keeps the setup path as fallback
+          return undefined;
+        }
+      };
+      const workspaceResolver = new WorkspaceResolver({
+        resolveDirectory: (sessionID) => resolveSessionDirectory(sessionID),
+        hostProjectID: projectID,
+        fallbackDirectory: ctx.location.project.canonical,
+      });
+
       const runtime: SwarmxRuntime = {
         ...createSwarmCliRunner(),
         listAgents: () => ctx.agent.list() as unknown as Promise<DispatchAgentList>,
@@ -152,22 +174,25 @@ export function createSwarmxPlugin(overrides: SwarmxPluginOverrides = {}) {
         store: workUnit?.store ?? store,
         ...(workUnit === undefined ? {} : { workUnit }),
         projectID,
-        projectPath: ctx.location.project.canonical,
-        resolveProjectPath: async (sessionID?: string) => {
-          if (typeof sessionID !== "string" || sessionID.length === 0) return undefined;
-          try {
-            const session = await ctx.session.get({ sessionID });
-            const record = session as { location?: { directory?: unknown }; directory?: unknown };
-            const directory = record.location?.directory ?? record.directory;
-            return typeof directory === "string" && directory.trim().length > 0 ? directory : undefined;
-          } catch {
-            // swarmx: intentional-swallow a missing session keeps the setup path as fallback
-            return undefined;
-          }
+        get projectPath() {
+          return workspaceScope.projectPath() ?? ctx.location.project.canonical;
         },
-        sessionID: () => activeSessionID,
+        resolveProjectPath: resolveSessionDirectory,
+        resolveWorkspace: async (sessionID) => await workspaceResolver.resolve(sessionID),
+        recordWorkspacePath: async (identity) => {
+          const db = workUnit?.db;
+          if (db === undefined) return;
+          await persistWorkspacePath(db, identity);
+        },
+        workspaceScope,
+        sessionID: () => workspaceScope.sessionID(),
         workerProtocol,
-        sessionEvents: createSessionEventWriter(),
+        sessionEvents:
+          workUnit === undefined
+            ? // Bare runtimes without a database can only keep the file capture.
+              createSessionEventWriter()
+            : // Ledger-first: swarmx_events is the source, the JSONL line is its projection.
+              createLedgerSessionEventSink(createDatabaseSessionEventAppend(workUnit.db)),
         ...overrides.runtime,
       };
 
@@ -186,18 +211,23 @@ export function createSwarmxPlugin(overrides: SwarmxPluginOverrides = {}) {
       // Build/test serialisation: SQL fenced WorkUnit lock only. CLI-only runtimes
       // without WorkUnit do not serialise builds and never write KV lock keys.
       const guards = createBuildLockGuards(projectID, () => runtime.workUnit);
-      const dispatchHooks = createDispatchHooks(store, runtime, guards, (sessionID) => {
-        activeSessionID = sessionID;
-      });
+      // Session state is carried by the AsyncLocalStorage scope around each hook,
+      // so the dispatch hooks need no global "active session" setter.
+      const dispatchHooks = createDispatchHooks(store, runtime, guards, () => {});
 
       await ctx.tool.hook("execute.before", async (event) => {
-        await syncRuntimeProjectPath(runtime, event.sessionID);
-        await dispatchHooks.before(event);
+        await workspaceScope.run(event.sessionID, async () => {
+          await syncWorkspace(runtime, event.sessionID);
+          await renewWorkerLeaseForSession(runtime, event.sessionID);
+          await dispatchHooks.before(event);
+        });
       });
 
       await ctx.tool.hook("execute.after", async (event) => {
-        await syncRuntimeProjectPath(runtime, event.sessionID);
-        await dispatchHooks.after(event);
+        await workspaceScope.run(event.sessionID, async () => {
+          await syncWorkspace(runtime, event.sessionID);
+          await dispatchHooks.after(event);
+        });
       });
 
       // Context-pressure watchdog: before every model request, read the
@@ -210,7 +240,7 @@ export function createSwarmxPlugin(overrides: SwarmxPluginOverrides = {}) {
 
       // Compaction hook: read-only projection of the mission, pushed as facts.
       await ctx.session.hook(COMPACTION_HOOK_NAME, async (event) => {
-        await pushCompactionContribution(event, runtime, store, projectID);
+        await pushCompactionContribution(event, runtime, projectID);
       });
     },
   });

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { LocalToolError } from "../../types";
 import type { SwarmxRuntime, ToolExecuteContextLike } from "../../types";
 import { listUnits } from "../../workunit/mission";
-import { effectiveCompletionFiles } from "../../workunit/store";
+import { blockReview, effectiveCompletionFiles, ensureReviewDeadline } from "../../workunit/store";
 import { nativeConflict, requireStringInput } from "../errors";
 import {
   latestCellUnit,
@@ -47,6 +47,14 @@ export async function prepareReviewArgs(
   if (unit === undefined || samePaths(evidenceFiles, filesTouched)) {
     return { args, warnings: [], recordReview: true };
   }
+  if (unit !== undefined && unit.state === "IN_REVIEW") {
+    await blockReview(scope.runtime.db, {
+      unitId: unit.id,
+      expectedFence: unit.fence,
+      reasonCode: "review_blocked",
+      reason: `files_touched differs from the worker evidence: ${evidenceFiles.join(", ") || "(none)"}`,
+    }).catch(() => undefined); // swarmx: intentional-swallow best-effort review block; the scope error below is the primary failure
+  }
   return {
     args,
     warnings: [
@@ -72,6 +80,15 @@ export async function recordNativeScopedReview(
   const filesTouched = args.files_touched as string[];
   const check = checkScopedReviewDiff("swarm_review", output, filesTouched, projectRoot);
   if (!check.ok) {
+    const blocked = latestCellUnit(await listUnits(scope.runtime.db, scope.mission.id), taskID);
+    if (blocked !== undefined && blocked.state === "IN_REVIEW") {
+      await blockReview(scope.runtime.db, {
+        unitId: blocked.id,
+        expectedFence: blocked.fence,
+        reasonCode: "review_blocked",
+        reason: `scope check failed: ${check.missing}`,
+      }).catch(() => undefined); // swarmx: intentional-swallow best-effort review block; the scope error below is the primary failure
+    }
     throw new LocalToolError("swarm_review", "conflict", `${scopedDiffFailureMessage(check.missing)} (${check.missing})`);
   }
   // An empty diff is recorded so the review can still be concluded as
@@ -86,6 +103,14 @@ export async function recordNativeScopedReview(
     evidence.epicID !== epicID ||
     !samePaths(effectiveCompletionFiles(unit), filesTouched)
   ) {
+    if (unit !== undefined && unit.state === "IN_REVIEW") {
+      await blockReview(scope.runtime.db, {
+        unitId: unit.id,
+        expectedFence: unit.fence,
+        reasonCode: "review_blocked",
+        reason: "review scope does not match the completion submission",
+      }).catch(() => undefined); // swarmx: intentional-swallow best-effort review block; the scope error below is the primary failure
+    }
     throw new LocalToolError(
       "swarm_review",
       "conflict",
@@ -93,10 +118,11 @@ export async function recordNativeScopedReview(
     );
   }
   try {
-    await scope.runtime.commands.beginReview(
+    const opened = await scope.runtime.commands.beginReview(
       { kind: "coordinator", sessionId: scope.sessionID },
       { unitId: unit.id, reviewDiffHash: createHash("sha256").update(check.diff).digest("hex") },
     );
+    await ensureReviewDeadline(scope.runtime.db, opened);
   } catch (error) {
     throw nativeConflict("swarm_review", error);
   }

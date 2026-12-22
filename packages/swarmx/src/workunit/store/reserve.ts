@@ -16,7 +16,7 @@ import {
 } from "./errors.js";
 import { isRecord, valueAsNumber, valueAsString } from "./shared.js";
 import type { ReserveWorkUnitInput, RetryWorkUnitInput } from "./types.js";
-import { getWorkUnit } from "./unit.js";
+import { getWorkUnit, workUnitLeaseMs } from "./unit.js";
 
 interface BudgetPolicyV1 {
   total: number;
@@ -68,11 +68,12 @@ function isTerminal(state: WorkUnitState): boolean {
 
 export async function reserveWorkUnit(db: DatabaseAdapter, input: ReserveWorkUnitInput): Promise<WorkUnit> {
   const now = Date.now();
+  const leaseExpiresAt = now + workUnitLeaseMs();
   const inserted = await db.query(
     `INSERT INTO swarmx_work_units
-      (id, project, mission_pk, call_id, cell_id, idem_key, attempt_no, retry_of, state, fence, dispatch_token, worker_agent, budget_charge, created_at, updated_at)
+      (id, project, mission_pk, call_id, cell_id, idem_key, attempt_no, retry_of, state, fence, dispatch_token, worker_agent, budget_charge, created_at, updated_at, heartbeat_at, lease_expires_at)
      SELECT 'unit:' || m.project || ':' || m.mission_id || ':' || ?,
-        m.project, m.id, ?, ?, ?, ?, ?, 'RESERVED', 1, ?, ?, ?, ?, ?
+        m.project, m.id, ?, ?, ?, ?, ?, 'RESERVED', 1, ?, ?, ?, ?, ?, ?, ?
       FROM swarmx_missions AS m
       WHERE m.project = ? AND m.mission_id = ? AND m.session_id = ? AND m.state = 'OPEN'
         AND NOT EXISTS (
@@ -118,7 +119,8 @@ export async function reserveWorkUnit(db: DatabaseAdapter, input: ReserveWorkUni
       RETURNING *`,
     [
       input.callId, input.callId, input.cellId, input.idemKey, input.attemptNo, input.retryOf ?? null,
-      input.dispatchToken, input.workerAgent, input.budgetCharge, now, now, input.project, input.missionId, input.sessionId,
+      input.dispatchToken, input.workerAgent, input.budgetCharge, now, now, now, leaseExpiresAt,
+      input.project, input.missionId, input.sessionId,
       input.cellId, input.workerAgent, input.budgetCharge, input.budgetCharge, input.budgetCharge,
       input.cellId, input.workerAgent, input.budgetCharge, input.budgetCharge,
     ],

@@ -234,29 +234,34 @@ describe("prompt integrity gate", () => {
     }
   });
 
-  test("reference mode still refuses a marker of another cell without a spec", async () => {
+  test("reference mode refuses a marker of another cell without a spec (no unit)", async () => {
     const rig = await createRig({ cellId: "cell-other", createSpec: false });
     const previous = process.env.SWARMX_PROMPT_REFERENCE;
     process.env.SWARMX_PROMPT_REFERENCE = "1";
     try {
       const error = await refusal(rig, cellMarker("cell-other", EPIC));
-      expect(error.reason).toBe("prompt_mismatch");
-      expect(error.details).toMatchObject({
-        recovery: "provide_spec",
-        runbook: "swarmx-runbooks/references/prompt-mismatch.md",
-      });
+      expect(error.reason).toBe("no_frozen_prompt");
+      expect(error.details).toMatchObject({ reason_code: "no_frozen_prompt" });
       expect(error.message).toContain("swarmx_cell_specs");
-      expect(error.message).toContain("swarmx-runbooks/references/prompt-mismatch.md");
+      const units = await rig.db.query<{ count: number }>(
+        "SELECT COUNT(id) AS count FROM swarmx_work_units",
+      );
+      expect(Number(units.rows[0]?.count ?? 0)).toBe(0);
     } finally {
       if (previous === undefined) delete process.env.SWARMX_PROMPT_REFERENCE;
       else process.env.SWARMX_PROMPT_REFERENCE = previous;
     }
   });
 
-  test("a cell without a spec row behaves exactly as before", async () => {
+  test("a cell without a spec row is refused with no_frozen_prompt and creates no unit", async () => {
     const rig = await createRig({ createSpec: false });
-    const prompt = await dispatch(rig, `Free-form prompt.\n\n${cellMarker(rig.cellId, EPIC)}`);
-    expect(hasToken(prompt)).toBe(true);
+    const error = await refusal(rig, `Free-form prompt.\n\n${cellMarker(rig.cellId, EPIC)}`);
+    expect(error.reason).toBe("no_frozen_prompt");
+    expect(error.details).toMatchObject({ reason_code: "no_frozen_prompt" });
+    const units = await rig.db.query<{ count: number }>(
+      "SELECT COUNT(id) AS count FROM swarmx_work_units",
+    );
+    expect(Number(units.rows[0]?.count ?? 0)).toBe(0);
   });
 
   test("a cell from another mission is refused, not compared against its prompt", async () => {
