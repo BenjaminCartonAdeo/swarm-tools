@@ -4,6 +4,7 @@
  */
 import { gateBefore, settleAfter, type DispatchAfterEvent, type DispatchBeforeEvent } from "../dispatch";
 import { logSwallowed } from "../log";
+import { emitDecision } from "../session-events";
 import type { LegacyMissionStateStore } from "../state";
 import type { SwarmxRuntime } from "../types";
 import type { BuildLockGuards } from "./build-lock";
@@ -37,7 +38,23 @@ export function createDispatchHooks(
           }
         }
       }
-      await gateBefore(store, event, runtime.workUnit);
+      await gateBefore(store, event, runtime.workUnit, (error) => {
+        const input = event.input;
+        const agent = typeof input === "object" && input !== null && "agent" in input
+          ? input.agent
+          : undefined;
+        emitDecision(runtime.sessionEvents, {
+          sessionID: event.sessionID,
+          epicID: "",
+          decisionType: "dispatch_refused",
+          payload: {
+            agent: typeof agent === "string" ? agent.slice(0, 100) : undefined,
+            cell_id: error.cellID,
+            reason_code: error.reason,
+            message: error.message.slice(0, 500),
+          },
+        });
+      });
     },
 
     async after(event) {

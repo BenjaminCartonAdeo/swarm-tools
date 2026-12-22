@@ -22,6 +22,8 @@ import { assignCell, createMission } from "../src/workunit/mission";
 import { saveCellSpec, loadCellSpec, setWaiver } from "../src/workunit/specs";
 import { runWaiveDependency } from "../src/tools/waive";
 import { cellMarker } from "../src/start/prompt";
+import { createDispatchHooks } from "../src/hooks/dispatch-hooks";
+import type { SessionEvent } from "../src/session-events";
 
 const PROJECT = "proj";
 const SESSION = "ses-1";
@@ -168,6 +170,58 @@ function toolContext(agent = COORDINATOR): Record<string, unknown> {
 }
 
 describe("dependency gate", () => {
+  test("a refused dispatch reports the refusal without the prompt", async () => {
+    const rig = await createRig();
+    const refusals: DispatchGateError[] = [];
+    const event = beforeEvent("private prompt");
+    await expect(
+      gateBefore(rig.store, {
+        ...event,
+        input: { agent: "ghost-agent", prompt: `private prompt\n\n${cellMarker(rig.blockedCell, EPIC)}` },
+      }, rig.workUnit,
+        (error) => refusals.push(error)),
+    ).rejects.toBeInstanceOf(DispatchGateError);
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0]?.reason).toBe("agent_unknown");
+    expect(refusals[0]?.cellID).toBeUndefined();
+  });
+
+  test("dispatch refusal emits one bounded ledger decision without the prompt", async () => {
+    const rig = await createRig();
+    const decisions: Array<Record<string, unknown>> = [];
+    const prompt = "never journal this prompt";
+    const longAgent = "ghost-agent".repeat(20);
+    const hooks = createDispatchHooks(rig.store, {
+      workUnit: rig.workUnit,
+      sessionEvents: (decision: SessionEvent) => decisions.push(decision as unknown as Record<string, unknown>),
+    } as unknown as SwarmxRuntime, {
+      acquire: async () => true,
+      release: async () => true,
+    }, () => undefined);
+
+    await expect(hooks.before({
+      ...beforeEvent(prompt),
+      input: { agent: longAgent, prompt: `${prompt}\n\n${cellMarker(rig.blockedCell, EPIC)}` },
+    })).rejects.toBeInstanceOf(DispatchGateError);
+
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]).toMatchObject({
+      session_id: SESSION,
+      epic_id: "",
+      event_type: "DECISION",
+      decision_type: "dispatch_refused",
+    });
+    const payload = decisions[0]?.payload as Record<string, unknown>;
+    expect(payload).toMatchObject({
+      agent: longAgent.slice(0, 100),
+      reason_code: "agent_unknown",
+    });
+    expect((payload.agent as string).length).toBe(100);
+    expect((payload.message as string).length).toBeLessThanOrEqual(500);
+    expect(payload).not.toHaveProperty("prompt");
+    expect(JSON.stringify(decisions)).not.toContain(prompt);
+  });
+
   test("a dependency without a DONE unit blocks the dispatch and names it", async () => {
     const rig = await createRig();
     const error = await refusal(rig);

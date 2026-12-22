@@ -19,6 +19,7 @@ import { getMission } from "./workunit/mission";
 import { listUnits } from "./workunit/mission";
 import { assertGate, DISPATCH_TOOL_NAME, loadGateContext } from "./workunit/gate";
 import { asRecord } from "./start/mission-cells";
+import { DispatchGateError } from "./types";
 
 export { DISPATCH_TOOL_NAME, extractCellMarker } from "./workunit/gate";
 
@@ -56,10 +57,16 @@ export async function gateBefore(
   store: LegacyMissionStateStore,
   event: DispatchBeforeEvent,
   workUnit?: WorkUnitRuntime,
+  onRefusal?: (error: DispatchGateError) => void,
 ): Promise<void> {
   // CLI-only runtimes carry no WorkUnit: no mission can be active, so no gate.
   if (workUnit === undefined) return;
-  await gateBeforeWorkUnit(store, workUnit, event);
+  try {
+    await gateBeforeWorkUnit(store, workUnit, event);
+  } catch (error) {
+    if (onRefusal !== undefined && error instanceof DispatchGateError) onRefusal(error);
+    throw error;
+  }
 }
 
 async function gateBeforeWorkUnit(
