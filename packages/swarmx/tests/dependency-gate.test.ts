@@ -186,6 +186,25 @@ describe("dependency gate", () => {
     expect(refusals[0]?.cellID).toBeUndefined();
   });
 
+  test("a throwing refusal callback does not replace the gate error", async () => {
+    const rig = await createRig();
+    const callbackFailure = new Error("ledger unavailable");
+    let callbackError: DispatchGateError | undefined;
+    const prompt = `private prompt\n\n${cellMarker(rig.blockedCell, EPIC)}`;
+    const event = beforeEvent(prompt);
+    const rejected = await gateBefore(rig.store, {
+      ...event,
+      input: { agent: "ghost-agent", prompt },
+    }, rig.workUnit, (error) => {
+      callbackError = error;
+      throw callbackFailure;
+    }).catch((error: unknown) => error);
+
+    expect(rejected).toBeInstanceOf(DispatchGateError);
+    expect(rejected).toBe(callbackError);
+    expect(rejected).not.toBe(callbackFailure);
+  });
+
   test("dispatch refusal emits one bounded ledger decision without the prompt", async () => {
     const rig = await createRig();
     const decisions: Array<Record<string, unknown>> = [];
