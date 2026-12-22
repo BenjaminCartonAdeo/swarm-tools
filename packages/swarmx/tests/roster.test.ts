@@ -7,7 +7,7 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { listRoster, resolveAgent, type RosterAgent } from "../src/roster";
+import { canonicalAgentID, listRoster, resolveAgent, type RosterAgent } from "../src/roster";
 
 function agent(overrides: Partial<RosterAgent> & Pick<RosterAgent, "id">): RosterAgent {
   return {
@@ -34,6 +34,20 @@ const ROSTER: readonly RosterAgent[] = [
   agent({ id: "build", mode: "primary", description: "TypeScript feature implementation" }),
   agent({ id: "hidden-helper", hidden: true, description: "TypeScript feature implementation" }),
 ];
+
+describe("canonicalAgentID", () => {
+  test("maps a short worker name to its canonical roster id", () => {
+    const roster = [agent({ id: "swarm/swarm-worker" }), agent({ id: "java-pro" })];
+    expect(canonicalAgentID(roster, "swarm-worker")).toBe("swarm/swarm-worker");
+    expect(canonicalAgentID(roster, "swarm/swarm-worker")).toBe("swarm/swarm-worker");
+    expect(canonicalAgentID(roster, "java-pro")).toBe("java-pro");
+  });
+
+  test("returns undefined for an unknown agent", () => {
+    expect(canonicalAgentID([agent({ id: "java-pro" })], "nope")).toBeUndefined();
+    expect(canonicalAgentID([], "swarm-worker")).toBeUndefined();
+  });
+});
 
 describe("listRoster", () => {
   test("keeps only visible non-primary agents and sorts by id", () => {

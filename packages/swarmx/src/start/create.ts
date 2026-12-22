@@ -17,6 +17,7 @@ import { createHash } from "node:crypto";
 import { hiveFor } from "../hive-access.js";
 import type { ProjectPath } from "../project-path.js";
 import {
+  canonicalAgentID,
   loadProtocolRoster,
   protocolModeForAgent,
   resolveWorkerProtocol,
@@ -187,7 +188,9 @@ export async function createMissionFromDraft(
   for (const spec of draft.cells) {
     const cellId = byKey.get(spec.key);
     if (cellId === undefined) throw new Error(`missing cell for key ${spec.key}`);
-    const agent = input.agents[spec.key] ?? spec.agent ?? "";
+    const requested = input.agents[spec.key] ?? spec.agent ?? "";
+    const canonicalID = roster === undefined ? undefined : canonicalAgentID(roster, requested);
+    const agent = canonicalID ?? requested;
     // Without a roster reader the native prompt stays the backwards-compatible
     // default. With a roster, the mode is resolved once here and persisted with
     // the frozen prompt: a tool-denied agent gets the broker contract, and a
@@ -225,7 +228,9 @@ export async function createMissionFromDraft(
   for (const spec of draft.cells) {
     const cellId = byKey.get(spec.key);
     if (cellId === undefined) throw new Error(`missing cell for key ${spec.key}`);
-    const agent = input.agents[spec.key] ?? spec.agent ?? "";
+    const requested = input.agents[spec.key] ?? spec.agent ?? "";
+    const canonicalID = roster === undefined ? undefined : canonicalAgentID(roster, requested);
+    const agent = canonicalID ?? requested;
     if (agent.trim().length > 0) {
       await commands.assignCell(coordinator, { missionPk: mission.id, cellId, agent });
     }

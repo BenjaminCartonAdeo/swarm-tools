@@ -122,6 +122,14 @@ export function findRosterAgentByIdentity(
   });
 }
 
+/** Canonical roster id of an agent given by id, name or final path segment. */
+export function canonicalAgentID(
+  roster: readonly RosterAgent[],
+  agentID: string,
+): string | undefined {
+  return findRosterAgentByIdentity(roster, agentID)?.id;
+}
+
 /**
  * Resolves an agent's protocol mode from a roster.
  *
