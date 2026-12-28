@@ -46,6 +46,20 @@ interface CacheEntry {
   readonly checks: PreflightCheck[];
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function agentOf(event: DispatchBeforeEvent): unknown {
+  return isRecord(event.input) && "agent" in event.input ? event.input.agent : undefined;
+}
+
+function shellCommandOf(event: DispatchBeforeEvent): string | undefined {
+  if (event.tool !== "shell" || !isRecord(event.input)) return undefined;
+  const command = event.input.command;
+  return typeof command === "string" ? command : undefined;
+}
+
 function sourceText(value: unknown): string {
   if (typeof value === "string") return value;
   if (value instanceof Error) return `${value.name} ${value.message}`;
@@ -75,6 +89,7 @@ export function createDispatchHooks(
 ): DispatchHooks {
   const now = options.now ?? (() => Date.now());
   const cache = new Map<string, CacheEntry>();
+  const ports = options.preflightPorts ?? realPreflightPorts();
 
   function invalidateProject(projectID: string | undefined): void {
     if (projectID === undefined) return;
@@ -84,34 +99,31 @@ export function createDispatchHooks(
     }
   }
 
-  async function environmentGate(event: DispatchBeforeEvent): Promise<void> {
-    if (event.tool !== DISPATCH_TOOL_NAME) return;
-    const workUnit = runtime.workUnit;
-    if (workUnit === undefined) return;
-    const projectID = event.projectID ?? store.projectID;
-    if (projectID === undefined) return;
-    const root = runtime.projectPath;
-    if (typeof root !== "string" || root.length === 0) return;
-    const mission = await workUnit.store.load(projectID, event.sessionID).catch(() => null);
-    if (mission?.missionID === undefined) return;
-
-    const ports = options.preflightPorts ?? realPreflightPorts();
-    const profile = detectProfile(root, ports);
-    const fingerprint = ports.environmentFingerprint?.() ?? "";
-    const key = `${projectID}|${profile}|${fingerprint}`;
+  function readEnvironmentCache(key: string, at: number): PreflightCheck[] | undefined {
     const cached = cache.get(key);
-    const current = now();
-    let checks: PreflightCheck[];
-    if (cached !== undefined && cached.expiresAt > current) {
-      checks = cached.checks;
-    } else {
-      checks = (await runEnvironmentPreflight(root, ports)).checks;
-      cache.set(key, { expiresAt: current + ENVIRONMENT_CACHE_TTL_MS, checks });
-    }
+    return cached !== undefined && cached.expiresAt > at ? cached.checks : undefined;
+  }
 
+  function writeEnvironmentCache(key: string, checks: PreflightCheck[], at: number): void {
+    cache.set(key, { expiresAt: at + ENVIRONMENT_CACHE_TTL_MS, checks });
+  }
+
+  async function acquireShellBuildLock(event: DispatchBeforeEvent): Promise<void> {
+    const command = shellCommandOf(event);
+    if (command === undefined || !isBuildOrTestCommand(command)) return;
+    const acquired = await guards.acquire(event.sessionID, event.id, command).catch(() => false);
+    if (acquired) return;
+    throw new Error(
+      "another build/test is already running in this project; wait for it to finish before compiling again.",
+    );
+  }
+
+  function buildEnvironmentRefusal(
+    event: DispatchBeforeEvent,
+    checks: readonly PreflightCheck[],
+  ): DispatchGateError | undefined {
     const blocking = checks.filter((check) => !check.ok && check.severity === "block");
-    if (blocking.length === 0) return;
-
+    if (blocking.length === 0) return undefined;
     const blockedNames = blocking.map((check) => check.name);
     const nextActions = environmentNextActions();
     const nextAction = environmentNextActionText(blockedNames);
@@ -134,7 +146,7 @@ export function createDispatchHooks(
         message: redact(`environment blocked: ${blockedNames.join(", ")}`).slice(0, 500),
       },
     });
-    throw new DispatchGateError(
+    return new DispatchGateError(
       "environment_blocked" as GateReason,
       undefined,
       `${redact(blockedNames.join(", "))} blocked dispatch — ${nextAction}`,
@@ -142,29 +154,42 @@ export function createDispatchHooks(
     );
   }
 
+  async function environmentGate(event: DispatchBeforeEvent): Promise<void> {
+    if (event.tool !== DISPATCH_TOOL_NAME) return;
+    const workUnit = runtime.workUnit;
+    const projectID = event.projectID ?? store.projectID;
+    const root = runtime.projectPath;
+    if (
+      workUnit === undefined ||
+      projectID === undefined ||
+      typeof root !== "string" ||
+      root.length === 0
+    ) {
+      return;
+    }
+    const mission = await workUnit.store.load(projectID, event.sessionID).catch(() => null);
+    if (mission?.missionID === undefined) return;
+
+    const profile = detectProfile(root, ports);
+    const fingerprint = ports.environmentFingerprint?.() ?? "";
+    const key = `${projectID}|${profile}|${fingerprint}`;
+    const current = now();
+    let checks = readEnvironmentCache(key, current);
+    if (checks === undefined) {
+      checks = (await runEnvironmentPreflight(root, ports)).checks;
+      writeEnvironmentCache(key, checks, current);
+    }
+    const refusal = buildEnvironmentRefusal(event, checks);
+    if (refusal !== undefined) throw refusal;
+  }
+
   return {
     async before(event) {
       setActiveSession(event.sessionID);
-      if (event.tool === "shell") {
-        const input = event.input;
-        if (typeof input === "object" && input !== null && "command" in input) {
-          const command = input.command;
-          if (typeof command === "string" && isBuildOrTestCommand(command)) {
-            const acquired = await guards.acquire(event.sessionID, event.id, command).catch(() => false);
-            if (!acquired) {
-              throw new Error(
-                "another build/test is already running in this project; wait for it to finish before compiling again.",
-              );
-            }
-          }
-        }
-      }
+      await acquireShellBuildLock(event);
       await environmentGate(event);
       await gateBefore(store, event, runtime.workUnit, (error) => {
-        const input = event.input;
-        const agent = typeof input === "object" && input !== null && "agent" in input
-          ? input.agent
-          : undefined;
+        const agent = agentOf(event);
         emitDecision(runtime.sessionEvents, {
           sessionID: event.sessionID,
           epicID: "",

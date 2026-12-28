@@ -228,39 +228,28 @@ async function recordRetrySpec(
  * cell spec, so the next worker can neither miss them nor be dispatched with a
  * stale prompt.
  */
-export async function runSpawnRetry(
-  runtime: SwarmxRuntime,
-  context: ToolExecuteContextLike,
-  input: Record<string, unknown>,
-  backendName: string,
-  sessionID: string,
-): Promise<ToolExecuteResult> {
-  const tool = "swarm_spawn_retry";
-  const cellID = requireStringInput(tool, input, "bead_id");
-  const epicID = requireStringInput(tool, input, "epic_id");
-  const attempt = input.attempt;
-  if (typeof attempt !== "number" || !Number.isSafeInteger(attempt) || attempt < 1) {
-    throw new LocalToolError(tool, "invalid_input", "attempt must be a positive integer");
-  }
-
-  let cause: ReturnType<typeof parseRetryRootCause>;
+function parseRetryCauseOrThrow(tool: string, input: Record<string, unknown>): ReturnType<typeof parseRetryRootCause> {
   try {
-    cause = parseRetryRootCause(input);
+    return parseRetryRootCause(input);
   } catch (error) {
     if (error instanceof RetryCauseError) {
       throw new LocalToolError(tool, "invalid_input", error.message);
     }
     throw error;
   }
-  const section = renderRetryRootCause(cause);
+}
 
+function classifyRetryFailure(input: Record<string, unknown>): string {
   const failureText = [input.failure_reason, input.failed_command, input.error_excerpt]
     .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
     .join(" ");
-  const failureClass =
-    typeof input.failure_class === "string"
-      ? input.failure_class
-      : classifyFailure(failureText);
+  return typeof input.failure_class === "string"
+    ? input.failure_class
+    : classifyFailure(failureText);
+}
+
+function assertRetryPolicy(tool: string, input: Record<string, unknown>, attempt: number): void {
+  const failureClass = classifyRetryFailure(input);
   if (failureClass === "contract" || failureClass === "environment_blocked") {
     throw new LocalToolError(
       tool,
@@ -287,6 +276,49 @@ export async function runSpawnRetry(
       ],
     );
   }
+}
+
+async function recordRetryCause(
+  runtime: SwarmxRuntime,
+  sessionID: string,
+  cause: ReturnType<typeof parseRetryRootCause>,
+  input: { cellID: string; epicID: string; attempt: number },
+): Promise<void> {
+  const projectID = resolveProjectID(runtime);
+  const nativeRuntime = runtime.workUnit;
+  if (nativeRuntime === undefined || projectID === undefined) return;
+  const mission = await getMission(nativeRuntime.db, projectID, sessionID);
+  if (mission === null) return;
+  await nativeRuntime.commands.recordRetryCause({ kind: "coordinator", sessionId: sessionID }, {
+    missionPk: mission.id,
+    cause: {
+      ...cause,
+      cellID: input.cellID,
+      epicID: input.epicID,
+      attempt: input.attempt,
+      ts: new Date(runtime.now?.() ?? Date.now()).toISOString(),
+    },
+  });
+}
+
+export async function runSpawnRetry(
+  runtime: SwarmxRuntime,
+  context: ToolExecuteContextLike,
+  input: Record<string, unknown>,
+  backendName: string,
+  sessionID: string,
+): Promise<ToolExecuteResult> {
+  const tool = "swarm_spawn_retry";
+  const cellID = requireStringInput(tool, input, "bead_id");
+  const epicID = requireStringInput(tool, input, "epic_id");
+  const attempt = input.attempt;
+  if (typeof attempt !== "number" || !Number.isSafeInteger(attempt) || attempt < 1) {
+    throw new LocalToolError(tool, "invalid_input", "attempt must be a positive integer");
+  }
+
+  const cause = parseRetryCauseOrThrow(tool, input);
+  const section = renderRetryRootCause(cause);
+  assertRetryPolicy(tool, input, attempt);
 
   const forwarded: Record<string, unknown> = { ...input };
   for (const field of RETRY_CAUSE_ARG_NAMES) delete forwarded[field];
@@ -300,18 +332,7 @@ export async function runSpawnRetry(
     ? input.files.filter((file): file is string => typeof file === "string")
     : [];
   await recordRetrySpec(runtime, sessionID, { cellID, originalPrompt, files }, finalized.prompt);
-
-  const projectID = resolveProjectID(runtime);
-  const nativeRuntime = runtime.workUnit;
-  if (nativeRuntime !== undefined && projectID !== undefined) {
-    const mission = await getMission(nativeRuntime.db, projectID, sessionID);
-    if (mission !== null) {
-      await nativeRuntime.commands.recordRetryCause({ kind: "coordinator", sessionId: sessionID }, {
-        missionPk: mission.id,
-        cause: { ...cause, cellID, epicID, attempt, ts: new Date(runtime.now?.() ?? Date.now()).toISOString() },
-      });
-    }
-  }
+  await recordRetryCause(runtime, sessionID, cause, { cellID, epicID, attempt });
 
   return { output: finalized.output };
 }
@@ -544,52 +565,48 @@ function rejectCompletionOverrides(
  * signature. The override rejection runs before the scope binding (Review
  * Focus 3), and `validateProjectFiles` stays after every identity check.
  */
-async function runCompletionFlow(
-  runtime: SwarmxRuntime,
-  context: ToolExecuteContextLike,
-  args: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
-  requireStringInput("swarm_complete", args, "agent_name");
-  const beadID = requireStringInput("swarm_complete", args, "bead_id");
-  requireStringInput("swarm_complete", args, "summary");
+function assertCompletionStartTime(args: Record<string, unknown>): void {
   // start_time is optional; absence is normal and falls back to the work-unit
   // assignment time (unit.created_at) when duration is derived.
-  if (args.start_time !== undefined) {
-    if (
-      typeof args.start_time !== "number" ||
-      !Number.isSafeInteger(args.start_time) ||
-      args.start_time < 0
-    ) {
-      throw new LocalToolError("swarm_complete", "invalid_input", "start_time must be a non-negative Unix-millisecond timestamp");
-    }
+  if (args.start_time === undefined) return;
+  if (
+    typeof args.start_time !== "number" ||
+    !Number.isSafeInteger(args.start_time) ||
+    args.start_time < 0
+  ) {
+    throw new LocalToolError("swarm_complete", "invalid_input", "start_time must be a non-negative Unix-millisecond timestamp");
   }
-  rejectCompletionOverrides(runtime, context, args);
-  if (await isMissionCoordinator(runtime, context, "swarm_complete")) {
-    throw new LocalToolError("swarm_complete", "conflict", "the coordinator closes reviewed cells through hive_close");
-  }
-  const callerID = context.agent;
-  if (callerID !== undefined) {
-    const roster = await loadRosterEntries("swarm_complete", runtime, context);
-    const canonicalID = canonicalAgentID(roster, callerID);
-    const caller =
-      canonicalID === undefined ? undefined : roster.find((agent) => agent.id === canonicalID);
-    if (caller !== undefined && agentProtocolMode(caller) === "broker") {
-      throw new LocalToolError(
-        "swarm_complete",
-        "conflict",
-        "this agent runs in broker mode and cannot call swarm_complete; finish with a final summary and let the coordinator record it through swarm_worker_result",
-        [
-          {
-            tool: "swarm_worker_result",
-            why: "The coordinator records a broker worker's returned result through swarm_worker_result.",
-          },
-        ],
-      );
-    }
-  }
-  let scope: Awaited<ReturnType<typeof requireAssignedWorkerScope>>;
+}
+
+async function rejectBrokerCompletionCaller(
+  runtime: SwarmxRuntime,
+  context: ToolExecuteContextLike,
+  callerID: string,
+): Promise<void> {
+  const roster = await loadRosterEntries("swarm_complete", runtime, context);
+  const canonicalID = canonicalAgentID(roster, callerID);
+  const caller =
+    canonicalID === undefined ? undefined : roster.find((agent) => agent.id === canonicalID);
+  if (caller === undefined || agentProtocolMode(caller) !== "broker") return;
+  throw new LocalToolError(
+    "swarm_complete",
+    "conflict",
+    "this agent runs in broker mode and cannot call swarm_complete; finish with a final summary and let the coordinator record it through swarm_worker_result",
+    [
+      {
+        tool: "swarm_worker_result",
+        why: "The coordinator records a broker worker's returned result through swarm_worker_result.",
+      },
+    ],
+  );
+}
+
+async function requireAssignedWorkerScopeOrBrokerHint(
+  runtime: SwarmxRuntime,
+  context: ToolExecuteContextLike,
+): Promise<Awaited<ReturnType<typeof requireAssignedWorkerScope>>> {
   try {
-    scope = await requireAssignedWorkerScope(runtime, context, "swarm_complete");
+    return await requireAssignedWorkerScope(runtime, context, "swarm_complete");
   } catch (error) {
     // An agent denied swarm_complete (no bound work unit, typically a broker
     // worker without swarm tools) is pointed at the broker path instead of a
@@ -606,6 +623,24 @@ async function runCompletionFlow(
     }
     throw error;
   }
+}
+
+async function runCompletionFlow(
+  runtime: SwarmxRuntime,
+  context: ToolExecuteContextLike,
+  args: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  requireStringInput("swarm_complete", args, "agent_name");
+  const beadID = requireStringInput("swarm_complete", args, "bead_id");
+  requireStringInput("swarm_complete", args, "summary");
+  assertCompletionStartTime(args);
+  rejectCompletionOverrides(runtime, context, args);
+  if (await isMissionCoordinator(runtime, context, "swarm_complete")) {
+    throw new LocalToolError("swarm_complete", "conflict", "the coordinator closes reviewed cells through hive_close");
+  }
+  const callerID = context.agent;
+  if (callerID !== undefined) await rejectBrokerCompletionCaller(runtime, context, callerID);
+  const scope = await requireAssignedWorkerScopeOrBrokerHint(runtime, context);
   if (beadID !== scope.marker.cellID) {
     throw new LocalToolError("swarm_complete", "conflict", "bead_id does not match the caller's assigned cell");
   }

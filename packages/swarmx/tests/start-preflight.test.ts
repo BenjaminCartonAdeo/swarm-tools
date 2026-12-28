@@ -614,4 +614,26 @@ describe("runEnvironmentPreflight", () => {
     expect(result.checks.map((c) => c.name)).toEqual(["java_version", "maven_toolchain"]);
     expect(result.checks.every((c) => c.ok)).toBe(true);
   });
+
+  test("a throwing probeEnvironment is swallowed and yields no environment checks", async () => {
+    const root = await fixture(["pom.xml", "mvnw"]);
+    const result = await runEnvironmentPreflight(root, {
+      ...fakePorts({ available: ["mvn"] }),
+      probeEnvironment: () => {
+        throw new Error("probe exploded");
+      },
+    });
+    expect(result.profile).toBe("maven");
+    expect(result.checks).toEqual([]);
+  });
+
+  test("probeEnvironment returning null yields no environment checks", async () => {
+    const root = await fixture(["pom.xml", "mvnw"]);
+    const result = await runEnvironmentPreflight(root, {
+      ...fakePorts({ available: ["mvn"] }),
+      probeEnvironment: async () => null,
+    });
+    expect(result.profile).toBe("maven");
+    expect(result.checks).toEqual([]);
+  });
 });

@@ -42,4 +42,29 @@ describe("classifyFailure", () => {
   test("strict priority: transient wins over terminal", () => {
     expect(classifyFailure({ message: "timeout", code: "weird" })).toBe("transient");
   });
+
+  test.each([
+    ["bare failed outcome with empty content", { outcome: "failed", content: [] }, "transient"],
+    ["failed outcome nested under cause", { cause: { idle_outcome: "failed", content: [] } }, "transient"],
+    ["type idle_outcome failed with blank string content", { type: "idle_outcome", outcome: "failed", content: "   " }, "transient"],
+    ["kind idle_outcome failed with empty array content", { kind: "idle_outcome", outcome: "failed", content: [] }, "transient"],
+    ["camelCase idleOutcome failed", { idleOutcome: "failed", content: [] }, "transient"],
+    ["unquoted serialized idle failure", "idle_outcome: failed, content: []", "transient"],
+    [
+      "idle failure at depth 4",
+      { result: { result: { result: { result: { idle_outcome: "failed", content: [] } } } } },
+      "transient",
+    ],
+    [
+      "idle failure beyond depth 4",
+      { result: { result: { result: { result: { result: { idle_outcome: "failed", content: [] } } } } } },
+      "terminal",
+    ],
+    ["failed outcome with non-empty array content", { idle_outcome: "failed", content: ["x"] }, "terminal"],
+    ["failed outcome with non-empty string content", { idle_outcome: "failed", content: "x" }, "terminal"],
+    ["failed outcome without content field", { idle_outcome: "failed" }, "terminal"],
+    ["non-failed idle outcome with empty content", { idle_outcome: "completed", content: [] }, "terminal"],
+  ] as const)("idle failure predicate: %s", (_label, input, expected) => {
+    expect(classifyFailure(input)).toBe(expected);
+  });
 });

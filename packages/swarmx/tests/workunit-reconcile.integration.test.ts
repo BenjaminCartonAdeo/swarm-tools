@@ -7,6 +7,8 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { createMissionCommands, MissionActorError } from "../src/workunit/commands.js";
+import { environmentBlockedReport } from "../src/workunit/commands/reconcile.js";
+import type { WorkUnit, WorkUnitEffect } from "../src/workunit/schema.js";
 import { setupWorkUnitRuntime } from "../src/workunit/ports.js";
 import { createMissionStateStore } from "../src/state.js";
 import { registerTools } from "../src/catalog.js";
@@ -218,6 +220,125 @@ describe("reconcile stuck publish effects", () => {
 
     const locks = await db.query("SELECT name FROM swarmx_locks WHERE name = 'build:proj'");
     expect(locks.rows).toHaveLength(0);
+  });
+
+  test("reconcileMission stamps a review deadline, then times out an elapsed one", async () => {
+    const db = await seedUnit([], { unitState: "PUBLISHING" });
+    await db.query(
+      "UPDATE swarmx_work_units SET state = 'IN_REVIEW', review_deadline_at = NULL WHERE id = 'unit-1'",
+    );
+    const commands = createMissionCommands(db, { host: HOST, ports: () => fakePorts() });
+    const actor = { kind: "coordinator" as const, sessionId: "session" };
+
+    const first = await commands.reconcileMission(actor, { missionPk: "mission-1" });
+    expect(first.units).toEqual([]);
+    const stamped = await db.query<{ review_deadline_at: number | null }>(
+      "SELECT review_deadline_at FROM swarmx_work_units WHERE id = 'unit-1'",
+    );
+    expect(Number(stamped.rows[0]?.review_deadline_at)).toBeGreaterThan(Date.now());
+
+    await db.query("UPDATE swarmx_work_units SET review_deadline_at = 1 WHERE id = 'unit-1'");
+    const second = await commands.reconcileMission(actor, { missionPk: "mission-1" });
+    expect(second.units).toHaveLength(1);
+    expect(second.units[0]).toMatchObject({
+      unitId: "unit-1",
+      stateBefore: "IN_REVIEW",
+      stateAfter: "REVIEW_BLOCKED",
+      outcome: "retry_later",
+    });
+  });
+
+  test("reconcileMission resumes a REVIEW_BLOCKED unit only in repair mode with an active waiver", async () => {
+    const db = await seedUnit([], { unitState: "PUBLISHING" });
+    await db.query(
+      "UPDATE swarmx_work_units SET state = 'REVIEW_BLOCKED', reason_code = 'review_blocked' WHERE id = 'unit-1'",
+    );
+    await db.query(
+      `INSERT INTO swarmx_waivers (waiver_id, mission_pk, unit_id, cell_id, kind, reason, actor, created_at, revoked_at)
+       VALUES ('wv-1', 'mission-1', 'unit-1', 'cell-1', 'review_blocked', 'scope fixed', 'session', 1, NULL)`,
+    );
+    const commands = createMissionCommands(db, { host: HOST, ports: () => fakePorts() });
+    const actor = { kind: "coordinator" as const, sessionId: "session" };
+
+    const reported = await commands.reconcileMission(actor, { missionPk: "mission-1", mode: "report" });
+    expect(reported.units).toEqual([]);
+    expect((await db.query("SELECT state FROM swarmx_work_units WHERE id = 'unit-1'")).rows[0]).toMatchObject({
+      state: "REVIEW_BLOCKED",
+    });
+
+    const repaired = await commands.reconcileMission(actor, { missionPk: "mission-1", mode: "repair" });
+    expect(repaired.units).toHaveLength(1);
+    expect(repaired.units[0]).toMatchObject({
+      unitId: "unit-1",
+      stateBefore: "REVIEW_BLOCKED",
+      stateAfter: "IN_REVIEW",
+      outcome: "retry_later",
+    });
+  });
+
+  test("reconcileMission replays a CLOSING abandon mission to ABANDONED and releases its gates", async () => {
+    const db = await seedUnit([], { unitState: "PUBLISHING", missionState: "CLOSING" });
+    await db.query("UPDATE swarmx_missions SET close_intent = 'abandon' WHERE id = 'mission-1'");
+    await db.query("UPDATE swarmx_work_units SET state = 'DONE' WHERE id = 'unit-1'");
+    const commands = createMissionCommands(db, { host: HOST, ports: () => fakePorts() });
+
+    const report = await commands.reconcileMission(
+      { kind: "coordinator", sessionId: "session" },
+      { missionPk: "mission-1" },
+    );
+
+    expect(report.mission).toMatchObject({
+      stateBefore: "CLOSING",
+      stateAfter: "ABANDONED",
+      replayed: true,
+      blocked: false,
+    });
+  });
+});
+
+describe("environmentBlockedReport", () => {
+  test("builds a needs_human report and never offers a retry", () => {
+    const unit = {
+      id: "unit-f",
+      cell_id: "cell-f",
+      state: "FAILED",
+      attempt_no: 2,
+      fence: 3,
+      error_json: JSON.stringify({ failure_class: "environment_blocked", reason: "mcp down" }),
+      reason_code: "dispatch_failed",
+    } as unknown as WorkUnit;
+    const effects = [
+      {
+        effect_id: "eff-1",
+        unit_id: "unit-f",
+        kind: "backend_complete",
+        mandatory: 1,
+        unit_fence: 3,
+        state: "unknown",
+        attempt: 2,
+        error_json: JSON.stringify({ code: "boom" }),
+        request_json: "{}",
+        updated_at: 0,
+      },
+    ] as unknown as WorkUnitEffect[];
+
+    const report = environmentBlockedReport(unit, effects);
+
+    expect(report).toMatchObject({
+      unitId: "unit-f",
+      cellId: "cell-f",
+      stateBefore: "FAILED",
+      stateAfter: "FAILED",
+      outcome: "needs_human",
+    });
+    expect(report.effects[0]).toMatchObject({
+      kind: "backend_complete",
+      state: "unknown",
+      attempt: 2,
+      error: { code: "boom" },
+    });
+    expect(report.nextActions.map((action) => action.tool)).toContain("swarm_reconcile");
+    expect(report.nextActions.map((action) => action.tool)).not.toContain("swarm_spawn_retry");
   });
 });
 

@@ -99,6 +99,50 @@ export function createMissionCommands(
 ): MissionCommands {
   const { ownedMission, ownedUnit } = createMissionAccess(db);
 
+  /**
+   * Fails the live unit and orphans its effects. The same CAS clears the lease so
+   * the reaper can never emit a late `lease_expired` for this failure.
+   */
+  async function clearUnitLease(
+    unit: WorkUnit,
+    input: { fence: number; failureClass: FailureClass; reason: string; environment?: string; errorJson: string },
+  ): Promise<WorkUnit> {
+    const failed = await failActiveWorkUnit(db, {
+      unitId: unit.id,
+      fence: input.fence,
+      failureClass: input.failureClass,
+      reason: input.reason,
+      errorJson: input.errorJson,
+      ...(input.environment === undefined ? {} : { environment: input.environment }),
+    });
+    try {
+      await orphanUnitEffects(db, unit.id, input.reason);
+    } catch {
+      // swarmx: intentional-swallow the unit is already FAILED; effects orphaned best-effort
+    }
+    return failed;
+  }
+
+  /** Releases the project build/cleanup lock held by this unit's call token (best-effort). */
+  async function releaseUnitLockHost(unit: WorkUnit): Promise<void> {
+    try {
+      const lock = await db.query<{ fence: number }>(
+        "SELECT fence FROM swarmx_locks WHERE name = ? AND token = ?",
+        [buildLockName(unit.project), unit.call_id],
+      );
+      const row = lock.rows[0];
+      if (row !== undefined) {
+        await releaseWorkUnitLock(db, {
+          name: buildLockName(unit.project),
+          token: unit.call_id,
+          fence: Number(row.fence),
+        });
+      }
+    } catch {
+      // swarmx: intentional-swallow lock release is best-effort on dispatch failure
+    }
+  }
+
   async function failUnit(
     actor: MissionActor,
     input: {
@@ -116,35 +160,14 @@ export function createMissionCommands(
       ...(input.environment === undefined ? {} : { environment: input.environment }),
       ...(input.failureClass === "environment_blocked" ? { retry: 0 } : {}),
     });
-    const failed = await failActiveWorkUnit(db, {
-      unitId: unit.id,
+    const failed = await clearUnitLease(unit, {
       fence: input.fence,
       failureClass: input.failureClass,
       reason: input.reason,
       errorJson,
       ...(input.environment === undefined ? {} : { environment: input.environment }),
     });
-    try {
-      await orphanUnitEffects(db, unit.id, input.reason);
-    } catch {
-      // swarmx: intentional-swallow the unit is already FAILED; effects orphaned best-effort
-    }
-    try {
-      const lock = await db.query<{ fence: number }>(
-        "SELECT fence FROM swarmx_locks WHERE name = ? AND token = ?",
-        [buildLockName(unit.project), unit.call_id],
-      );
-      const row = lock.rows[0];
-      if (row !== undefined) {
-        await releaseWorkUnitLock(db, {
-          name: buildLockName(unit.project),
-          token: unit.call_id,
-          fence: Number(row.fence),
-        });
-      }
-    } catch {
-      // swarmx: intentional-swallow lock release is best-effort on dispatch failure
-    }
+    await releaseUnitLockHost(unit);
     emitDecision(opts.sessionEvents, {
       sessionID: actor.sessionId,
       epicID: unit.cell_id ?? mission.epic_id ?? "",

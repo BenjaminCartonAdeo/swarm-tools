@@ -474,37 +474,41 @@ async function assertPromptIntegrity(context: GateContext): Promise<void> {
  * required tools (it could never call `swarm_complete`), nor dispatch a cell
  * whose spec was refused.
  */
-async function assertProtocolConsistent(context: GateContext): Promise<void> {
-  const { marker, specRow, agent, legacyStore } = context;
-  if (specRow === null || agent === undefined) return;
-  if (specRow.protocolMode === "refused") {
-    throw new DispatchGateError(
-      "protocol_mismatch",
-      marker.cellID,
-      "the frozen cell spec refuses every agent (hidden, primary or unresolvable); re-create the mission with a dispatchable agent",
-      { protocol_mode: specRow.protocolMode },
-    );
-  }
-  const roster = dispatchAgentList(await legacyStore.listAgents());
+interface SpecAgentResolution {
+  readonly canonicalID: string | undefined;
+  readonly entry: DispatchAgentInfo | undefined;
+}
+
+async function parseSpecAgent(context: GateContext, agent: DispatchAgentInfo): Promise<SpecAgentResolution> {
+  const roster = dispatchAgentList(await context.legacyStore.listAgents());
   const canonicalID = canonicalAgentID(roster, agent.id);
   const entry =
     canonicalID === undefined ? undefined : roster.find((candidate) => candidate.id === canonicalID);
-  if (entry === undefined) {
+  return { canonicalID, entry };
+}
+
+function assertAgentMatchesSpec(
+  marker: CellMarker,
+  specRow: CellSpecRow,
+  agentID: string,
+  resolved: SpecAgentResolution,
+): DispatchAgentInfo {
+  if (resolved.entry === undefined) {
     throw new DispatchGateError(
       "protocol_mismatch",
       marker.cellID,
-      `agent ${agent.id} is not present in the canonical roster; re-resolve the agent with swarm_roster`,
-      { protocol_mode: specRow.protocolMode, agent: agent.id },
+      `agent ${agentID} is not present in the canonical roster; re-resolve the agent with swarm_roster`,
+      { protocol_mode: specRow.protocolMode, agent: agentID },
     );
   }
-  if (specRow.agentCanonique !== null && canonicalID !== specRow.agentCanonique) {
+  if (specRow.agentCanonique !== null && resolved.canonicalID !== specRow.agentCanonique) {
     throw new DispatchGateError(
       "protocol_mismatch",
       marker.cellID,
-      `the frozen cell spec is bound to agent ${specRow.agentCanonique} but the dispatch targets ${canonicalID}; re-assign the cell with swarm_set_agent`,
+      `the frozen cell spec is bound to agent ${specRow.agentCanonique} but the dispatch targets ${resolved.canonicalID}; re-assign the cell with swarm_set_agent`,
       {
         protocol_mode: specRow.protocolMode,
-        agent: canonicalID,
+        agent: resolved.canonicalID,
         expected_agent: specRow.agentCanonique,
         next_actions: [
           { tool: "swarm_roster", why: "List the canonical agent ids." },
@@ -513,6 +517,10 @@ async function assertProtocolConsistent(context: GateContext): Promise<void> {
       },
     );
   }
+  return resolved.entry;
+}
+
+function assertProtocolModeMatches(marker: CellMarker, specRow: CellSpecRow, entry: DispatchAgentInfo): void {
   const actualMode = agentProtocolMode(entry);
   if (actualMode === "refused") {
     throw new DispatchGateError(
@@ -537,24 +545,43 @@ async function assertProtocolConsistent(context: GateContext): Promise<void> {
       },
     );
   }
+}
+
+function assertNativeTools(marker: CellMarker, specRow: CellSpecRow, entry: DispatchAgentInfo): void {
   if (specRow.protocolMode !== "native") return;
   const missing = agentMissingWorkerTools(entry);
-  if (missing.length > 0) {
+  if (missing.length === 0) return;
+  throw new DispatchGateError(
+    "protocol_mismatch",
+    marker.cellID,
+    `the frozen prompt is native but agent ${entry.id} is denied ${missing.join(", ")}; assign a broker-capable agent with swarm_set_agent or re-create the cell spec`,
+    {
+      protocol_mode: specRow.protocolMode,
+      agent: entry.id,
+      missing_tools: missing,
+      next_actions: [
+        { tool: "swarm_roster", why: "List agents and their capabilities." },
+        { tool: "swarm_set_agent", why: "Assign a broker-capable agent to the cell." },
+      ],
+    },
+  );
+}
+
+async function assertProtocolConsistent(context: GateContext): Promise<void> {
+  const { marker, specRow, agent } = context;
+  if (specRow === null || agent === undefined) return;
+  if (specRow.protocolMode === "refused") {
     throw new DispatchGateError(
       "protocol_mismatch",
       marker.cellID,
-      `the frozen prompt is native but agent ${entry.id} is denied ${missing.join(", ")}; assign a broker-capable agent with swarm_set_agent or re-create the cell spec`,
-      {
-        protocol_mode: specRow.protocolMode,
-        agent: entry.id,
-        missing_tools: missing,
-        next_actions: [
-          { tool: "swarm_roster", why: "List agents and their capabilities." },
-          { tool: "swarm_set_agent", why: "Assign a broker-capable agent to the cell." },
-        ],
-      },
+      "the frozen cell spec refuses every agent (hidden, primary or unresolvable); re-create the mission with a dispatchable agent",
+      { protocol_mode: specRow.protocolMode },
     );
   }
+  const resolved = await parseSpecAgent(context, agent);
+  const entry = assertAgentMatchesSpec(marker, specRow, agent.id, resolved);
+  assertProtocolModeMatches(marker, specRow, entry);
+  assertNativeTools(marker, specRow, entry);
 }
 
 /**

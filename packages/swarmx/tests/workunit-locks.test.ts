@@ -7,6 +7,7 @@ import {
   acquireWorkUnitLock,
   buildLockName,
   cleanupLockName,
+  isSessionAlive,
   isWorkUnitLockActive,
   releaseOrphanedProjectLocks,
   releaseWorkUnitLock,
@@ -86,6 +87,20 @@ describe("WorkUnit SQL lock", () => {
     expect(isProcessAlive(process.pid)).toBe(true);
     expect(isProcessAlive(String(process.pid))).toBe(true);
     expect(isProcessAlive("ses-unknown-owner")).toBe(false);
+  });
+
+  test("a pid probe that raises EPERM is treated as alive, while ESRCH is dead", () => {
+    const originalKill = process.kill;
+    process.kill = ((pid: number) => {
+      const code = pid === 424242 ? "EPERM" : "ESRCH";
+      throw Object.assign(new Error(code), { code });
+    }) as typeof process.kill;
+    try {
+      expect(isSessionAlive("424242")).toBe(true);
+      expect(isSessionAlive("123456")).toBe(false);
+    } finally {
+      process.kill = originalKill;
+    }
   });
 
   test("releaseOrphanedProjectLocks frees dead-owner gates and keeps live ones", async () => {

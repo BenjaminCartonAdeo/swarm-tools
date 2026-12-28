@@ -13,6 +13,8 @@ import { CellBusyError } from "../src/workunit/store";
 import {
   HOST_TOOLS,
   conflictAdvice,
+  declaredFailureClass,
+  ensureNextAction,
   nextActionsForUnit,
   type NextAction,
 } from "../src/workunit/next-actions";
@@ -148,6 +150,65 @@ describe("nextActionsForUnit", () => {
     const actions = nextActionsForUnit(unit, []);
     expect(actions[0]?.tool).toBe("swarm_review");
     expect(actions.map((action) => action.tool)).toContain("swarm_cancel_completion");
+  });
+
+  test("REVIEW_BLOCKED offers swarm_reconcile", () => {
+    const actions = nextActionsForUnit(unitAt("REVIEW_BLOCKED"), []);
+    expect(actions.map((action) => action.tool)).toContain("swarm_reconcile");
+  });
+
+  test("CHANGES_REQUESTED at the retry ceiling stops offering a retry", () => {
+    const unit = { ...unitAt("CHANGES_REQUESTED"), attempt_no: 3 };
+    const actions = nextActionsForUnit(unit, []);
+    expect(actions.map((action) => action.tool)).not.toContain("swarm_spawn_retry");
+    expect(actions.map((action) => action.tool)).toContain("swarm_mission_status");
+    expect(actions[0]?.next_action ?? "").toMatch(/ceiling|human/i);
+  });
+
+  test("REJECTED retries below the ceiling and stops at the ceiling", () => {
+    const retryable = nextActionsForUnit({ ...unitAt("REJECTED"), attempt_no: 1 }, []);
+    expect(retryable[0]?.tool).toBe("swarm_spawn_retry");
+    const capped = nextActionsForUnit({ ...unitAt("REJECTED"), attempt_no: 3 }, []);
+    expect(capped.map((action) => action.tool)).not.toContain("swarm_spawn_retry");
+    expect(capped.map((action) => action.tool)).toContain("swarm_mission_status");
+  });
+
+  test("FAILED with invalid JSON falls back to the shared classifier", () => {
+    const unit = { ...unitAt("FAILED"), attempt_no: 1, error_json: "artifactory 401 unauthorized" };
+    const actions = nextActionsForUnit(unit, []);
+    expect(actions.map((action) => action.tool)).not.toContain("swarm_spawn_retry");
+    expect(actions[0]?.next_action ?? "").toMatch(/human|prerequisite/i);
+  });
+
+  test("FAILED with JSON lacking a declared class falls back to the shared classifier", () => {
+    const unit = { ...unitAt("FAILED"), attempt_no: 1, error_json: JSON.stringify({ reason: "provider.go-active 429" }) };
+    const actions = nextActionsForUnit(unit, []);
+    expect(actions.map((action) => action.tool)).toContain("swarm_spawn_retry");
+  });
+});
+
+describe("declaredFailureClass", () => {
+  test("returns a valid declared class and undefined otherwise", () => {
+    expect(declaredFailureClass(JSON.stringify({ failure_class: "transient" }))).toBe("transient");
+    expect(declaredFailureClass(JSON.stringify({ failure_class: "environment_blocked" }))).toBe("environment_blocked");
+    expect(declaredFailureClass(JSON.stringify({ failure_class: "unknown" }))).toBeUndefined();
+    expect(declaredFailureClass(JSON.stringify(["transient"]))).toBeUndefined();
+    expect(declaredFailureClass("not json")).toBeUndefined();
+  });
+});
+
+describe("ensureNextAction", () => {
+  test("fills an empty next_action from why, then from the tool name", () => {
+    const actions = ensureNextAction([
+      { tool: "swarm_review", why: "review it" },
+      { tool: "swarm_reconcile", why: "" },
+      { tool: "swarm_mission_status", why: "already set", next_action: "keep me" },
+    ]);
+    expect(actions.map((action) => action.next_action)).toEqual([
+      "review it",
+      "Run swarm_reconcile.",
+      "keep me",
+    ]);
   });
 });
 

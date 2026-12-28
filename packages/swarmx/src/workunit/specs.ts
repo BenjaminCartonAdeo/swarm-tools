@@ -111,27 +111,30 @@ function parseProtocolMode(raw: string | null): AgentProtocolMode {
   return raw === "broker" || raw === "refused" ? raw : "native";
 }
 
+function parseCapabilityProtocol(raw: unknown): AgentProtocolMode | null {
+  return raw === "native" || raw === "broker" || raw === "refused" ? raw : null;
+}
+
+function parseClosingPath(raw: unknown): AgentCapabilities["closing_path"] | null {
+  return raw === "native_swarm_complete" || raw === "broker_worker_result" || raw === "none" ? raw : null;
+}
+
+function parseToolList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
+}
+
 function parseCapabilities(raw: string | null): AgentCapabilities | null {
   if (raw === null || raw.length === 0) return null;
   const parsed = parseJson(raw, "cell spec capabilities");
   if (typeof parsed !== "object" || parsed === null) return null;
   const record = parsed as Record<string, unknown>;
-  const protocol = record["protocol_mode"];
-  const closing = record["closing_path"];
-  if (protocol !== "native" && protocol !== "broker" && protocol !== "refused") return null;
-  if (
-    closing !== "native_swarm_complete" &&
-    closing !== "broker_worker_result" &&
-    closing !== "none"
-  ) {
-    return null;
-  }
-  const strings = (value: unknown): string[] =>
-    Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
+  const protocol = parseCapabilityProtocol(record["protocol_mode"]);
+  const closing = parseClosingPath(record["closing_path"]);
+  if (protocol === null || closing === null) return null;
   return {
     protocol_mode: protocol,
-    required_worker_tools: strings(record["required_worker_tools"]),
-    missing_worker_tools: strings(record["missing_worker_tools"]),
+    required_worker_tools: parseToolList(record["required_worker_tools"]),
+    missing_worker_tools: parseToolList(record["missing_worker_tools"]),
     closing_path: closing,
   };
 }

@@ -217,97 +217,123 @@ function buildToolCheck(
   }
 }
 
+type EndpointObservation = NonNullable<EnvironmentSnapshot["endpoints"]>[number];
+
+export function isBrokenEndpoint(endpoint: EndpointObservation): boolean {
+  if (endpoint.ok === false) return true;
+  if (endpoint.status === 404 || endpoint.status === 410) return true;
+  if (
+    endpoint.error !== undefined &&
+    /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNREFUSED|fetch failed|network/i.test(endpoint.error)
+  ) {
+    return true;
+  }
+  return endpoint.ok === undefined && endpoint.status === undefined;
+}
+
+function javaVersionCheck(
+  profile: Profile,
+  snapshot: EnvironmentSnapshot,
+): PreflightCheck | undefined {
+  if (profile !== "maven" && profile !== "gradle") return undefined;
+  const major = javaMajor(snapshot.javaVersion);
+  const ok = major === REQUIRED_JAVA_MAJOR;
+  return {
+    name: "java_version",
+    ok,
+    severity: "block",
+    detail: redact(
+      ok
+        ? `JDK ${major} detected for the ${profile} profile`
+        : `JDK ${major ?? "unknown"} detected for the ${profile} profile; JDK ${REQUIRED_JAVA_MAJOR} is required`,
+    ),
+  };
+}
+
+function mavenToolchainCheck(
+  profile: Profile,
+  snapshot: EnvironmentSnapshot,
+): PreflightCheck | undefined {
+  if (profile !== "maven") return undefined;
+  const configured = snapshot.mavenToolchain;
+  if (configured === undefined || configured === null) return undefined;
+  return {
+    name: "maven_toolchain",
+    ok: configured,
+    severity: "block",
+    detail: redact(
+      configured
+        ? `Maven toolchain for JDK ${REQUIRED_JAVA_MAJOR} is configured`
+        : `no Maven toolchain for JDK ${REQUIRED_JAVA_MAJOR} is configured`,
+    ),
+  };
+}
+
+function artifactoryCheck(snapshot: EnvironmentSnapshot): PreflightCheck | undefined {
+  if (snapshot.artifactory === undefined || snapshot.artifactory === null) return undefined;
+  const { ok, status, detail } = snapshot.artifactory;
+  return {
+    name: "artifactory_auth",
+    ok,
+    severity: "block",
+    detail: redact(
+      ok
+        ? "Artifactory authentication succeeded"
+        : `Artifactory authentication failed${status === undefined ? "" : ` (HTTP ${status})`}${detail === undefined ? "" : `: ${detail}`}`,
+    ),
+  };
+}
+
+function mcpConnectivityCheck(snapshot: EnvironmentSnapshot): PreflightCheck | undefined {
+  const mcp = snapshot.mcp;
+  if (mcp === undefined || mcp.length === 0) return undefined;
+  const down = mcp.filter((server) => !server.ok);
+  return {
+    name: "mcp_connectivity",
+    ok: down.length === 0,
+    severity: "block",
+    detail: redact(
+      down.length === 0
+        ? `MCP reachable: ${mcp.map((server) => server.name).join(", ")}`
+        : `MCP unavailable: ${down
+            .map((server) => `${server.name}${server.detail === undefined ? "" : ` (${server.detail})`}`)
+            .join(", ")}`,
+    ),
+  };
+}
+
+function externalEndpointsCheck(snapshot: EnvironmentSnapshot): PreflightCheck | undefined {
+  const endpoints = snapshot.endpoints;
+  if (endpoints === undefined || endpoints.length === 0) return undefined;
+  const broken = endpoints.filter(isBrokenEndpoint);
+  return {
+    name: "external_endpoints",
+    ok: broken.length === 0,
+    severity: "block",
+    detail: redact(
+      broken.length === 0
+        ? `external endpoints reachable: ${endpoints.map((endpoint) => endpoint.name).join(", ")}`
+        : `external endpoints unavailable: ${broken
+            .map((endpoint) => {
+              const state = endpoint.status !== undefined ? `HTTP ${endpoint.status}` : endpoint.error ?? "unreachable";
+              return `${endpoint.name} (${state})`;
+            })
+            .join(", ")}`,
+    ),
+  };
+}
+
 function environmentChecks(
   profile: Profile,
   snapshot: EnvironmentSnapshot,
 ): PreflightCheck[] {
-  const checks: PreflightCheck[] = [];
-
-  if (profile === "maven" || profile === "gradle") {
-    const major = javaMajor(snapshot.javaVersion);
-    const ok = major === REQUIRED_JAVA_MAJOR;
-    checks.push({
-      name: "java_version",
-      ok,
-      severity: "block",
-      detail: redact(
-        ok
-          ? `JDK ${major} detected for the ${profile} profile`
-          : `JDK ${major ?? "unknown"} detected for the ${profile} profile; JDK ${REQUIRED_JAVA_MAJOR} is required`,
-      ),
-    });
-
-    if (profile === "maven" && snapshot.mavenToolchain !== undefined && snapshot.mavenToolchain !== null) {
-      checks.push({
-        name: "maven_toolchain",
-        ok: snapshot.mavenToolchain,
-        severity: "block",
-        detail: redact(
-          snapshot.mavenToolchain
-            ? `Maven toolchain for JDK ${REQUIRED_JAVA_MAJOR} is configured`
-            : `no Maven toolchain for JDK ${REQUIRED_JAVA_MAJOR} is configured`,
-        ),
-      });
-    }
-  }
-
-  if (snapshot.artifactory !== undefined && snapshot.artifactory !== null) {
-    const { ok, status, detail } = snapshot.artifactory;
-    checks.push({
-      name: "artifactory_auth",
-      ok,
-      severity: "block",
-      detail: redact(
-        ok
-          ? "Artifactory authentication succeeded"
-          : `Artifactory authentication failed${status === undefined ? "" : ` (HTTP ${status})`}${detail === undefined ? "" : `: ${detail}`}`,
-      ),
-    });
-  }
-
-  if (snapshot.mcp !== undefined && snapshot.mcp.length > 0) {
-    const down = snapshot.mcp.filter((server) => !server.ok);
-    checks.push({
-      name: "mcp_connectivity",
-      ok: down.length === 0,
-      severity: "block",
-      detail: redact(
-        down.length === 0
-          ? `MCP reachable: ${snapshot.mcp.map((server) => server.name).join(", ")}`
-          : `MCP unavailable: ${down
-              .map((server) => `${server.name}${server.detail === undefined ? "" : ` (${server.detail})`}`)
-              .join(", ")}`,
-      ),
-    });
-  }
-
-  if (snapshot.endpoints !== undefined && snapshot.endpoints.length > 0) {
-    const broken = snapshot.endpoints.filter((endpoint) => {
-      if (endpoint.ok === false) return true;
-      if (endpoint.status === 404 || endpoint.status === 410) return true;
-      if (endpoint.error !== undefined && /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNREFUSED|fetch failed|network/i.test(endpoint.error)) {
-        return true;
-      }
-      return endpoint.ok === undefined && endpoint.status === undefined;
-    });
-    checks.push({
-      name: "external_endpoints",
-      ok: broken.length === 0,
-      severity: "block",
-      detail: redact(
-        broken.length === 0
-          ? `external endpoints reachable: ${snapshot.endpoints.map((endpoint) => endpoint.name).join(", ")}`
-          : `external endpoints unavailable: ${broken
-              .map((endpoint) => {
-                const state = endpoint.status !== undefined ? `HTTP ${endpoint.status}` : endpoint.error ?? "unreachable";
-                return `${endpoint.name} (${state})`;
-              })
-              .join(", ")}`,
-      ),
-    });
-  }
-
-  return checks;
+  return [
+    javaVersionCheck(profile, snapshot),
+    mavenToolchainCheck(profile, snapshot),
+    artifactoryCheck(snapshot),
+    mcpConnectivityCheck(snapshot),
+    externalEndpointsCheck(snapshot),
+  ].filter((check): check is PreflightCheck => check !== undefined);
 }
 
 /**
@@ -427,11 +453,14 @@ export async function runPreflight(
   return checks;
 }
 
-function readToolchainMajor(): number | null {
-  const candidates = [
-    join(homedir(), ".m2", "toolchains.xml"),
-    join(process.cwd(), ".mvn", "toolchains.xml"),
-  ];
+const defaultToolchainCandidates = (): string[] => [
+  join(homedir(), ".m2", "toolchains.xml"),
+  join(process.cwd(), ".mvn", "toolchains.xml"),
+];
+
+export function readToolchainMajor(
+  candidates: readonly string[] = defaultToolchainCandidates(),
+): number | null {
   for (const file of candidates) {
     if (!existsSync(file)) continue;
     try {
@@ -445,7 +474,7 @@ function readToolchainMajor(): number | null {
   return null;
 }
 
-function fetchErrorText(error: unknown): string {
+export function fetchErrorText(error: unknown): string {
   if (error instanceof Error) {
     const cause = (error as { cause?: { code?: string } }).cause;
     if (cause?.code !== undefined) return cause.code;
@@ -454,13 +483,124 @@ function fetchErrorText(error: unknown): string {
   return String(error);
 }
 
-async function probeUrl(url: string): Promise<{ ok: boolean; status?: number; error?: string }> {
+export type FetchLike = (
+  input: string,
+  init?: { method?: string; headers?: Record<string, string>; signal?: AbortSignal },
+) => Promise<{ ok: boolean; status: number; statusText?: string }>;
+
+export async function probeUrl(
+  url: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<{ ok: boolean; status?: number; error?: string }> {
   try {
-    const response = await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(4_000) });
+    const response = await fetchImpl(url, { method: "HEAD", signal: AbortSignal.timeout(4_000) });
     return { ok: response.ok, status: response.status };
   } catch (error) {
     return { ok: false, error: fetchErrorText(error) };
   }
+}
+
+export interface ProbeEnvironmentDeps {
+  runJavaVersion: (root: string) => string | null;
+  readToolchainMajor: () => number | null;
+  fetchImpl: FetchLike;
+  env: Record<string, string | undefined>;
+}
+
+function runJavaVersion(root: string): string | null {
+  try {
+    const result = Bun.spawnSync(["java", "-version"], {
+      cwd: root,
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 5_000,
+    });
+    if (result.exitCode === 0 || String(result.stderr ?? "").length > 0) {
+      return `${result.stdout?.toString() ?? ""}\n${result.stderr?.toString() ?? ""}`.trim() || null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+const ENDPOINT_ENV: readonly (readonly [string, string])[] = [
+  ["datadog", "DATADOG_API_URL"],
+  ["webfetch", "WEBFETCH_URL"],
+];
+
+async function probeArtifactory(
+  fetchImpl: FetchLike,
+  env: ProbeEnvironmentDeps["env"],
+): Promise<EnvironmentSnapshot["artifactory"]> {
+  const artifactoryUrl = env.ARTIFACTORY_URL;
+  if (artifactoryUrl === undefined || artifactoryUrl.trim() === "") return undefined;
+  const token = env.ARTIFACTORY_TOKEN;
+  try {
+    const response = await fetchImpl(artifactoryUrl, {
+      method: "GET",
+      headers: token === undefined || token === "" ? {} : { "X-JFrog-Art-Api": token },
+      signal: AbortSignal.timeout(4_000),
+    });
+    return {
+      ok: response.ok,
+      status: response.status,
+      detail: response.ok ? undefined : response.statusText,
+    };
+  } catch (error) {
+    return { ok: false, detail: fetchErrorText(error) };
+  }
+}
+
+async function probeMcp(
+  fetchImpl: FetchLike,
+  env: ProbeEnvironmentDeps["env"],
+): Promise<EnvironmentSnapshot["mcp"]> {
+  const sonar = env.SONAR_HOST_URL;
+  if (sonar === undefined || sonar.trim() === "") return undefined;
+  const probe = await probeUrl(`${sonar.replace(/\/$/, "")}/api/system/status`, fetchImpl);
+  return [
+    { name: "sonarqube", ok: probe.ok, ...(probe.error === undefined ? {} : { detail: probe.error }) },
+  ];
+}
+
+async function probeEndpoints(
+  fetchImpl: FetchLike,
+  env: ProbeEnvironmentDeps["env"],
+): Promise<EnvironmentSnapshot["endpoints"]> {
+  const configured = ENDPOINT_ENV
+    .map(([name, key]) => [name, env[key]] as const)
+    .filter(
+      (entry): entry is readonly [string, string] =>
+        entry[1] !== undefined && entry[1].trim() !== "",
+    );
+  if (configured.length === 0) return undefined;
+  return Promise.all(
+    configured.map(async ([name, url]) => ({ name, url, ...(await probeUrl(url, fetchImpl)) })),
+  );
+}
+
+export async function probeEnvironmentWith(
+  deps: ProbeEnvironmentDeps,
+  root: string,
+): Promise<EnvironmentSnapshot> {
+  const javaVersion = deps.runJavaVersion(root);
+  const toolchainMajor = deps.readToolchainMajor();
+  const mavenToolchain =
+    toolchainMajor === REQUIRED_JAVA_MAJOR || javaMajor(javaVersion) === REQUIRED_JAVA_MAJOR;
+
+  const snapshot: EnvironmentSnapshot = { javaVersion, mavenToolchain };
+
+  const artifactory = await probeArtifactory(deps.fetchImpl, deps.env);
+  if (artifactory !== undefined) snapshot.artifactory = artifactory;
+
+  const mcp = await probeMcp(deps.fetchImpl, deps.env);
+  if (mcp !== undefined) snapshot.mcp = mcp;
+
+  const endpoints = await probeEndpoints(deps.fetchImpl, deps.env);
+  if (endpoints !== undefined) snapshot.endpoints = endpoints;
+
+  return snapshot;
 }
 
 export function realPreflightPorts(): PreflightPorts {
@@ -479,65 +619,11 @@ export function realPreflightPorts(): PreflightPorts {
       ].map((key) => `${key}=${process.env[key] ?? ""}`);
       return createHash("sha256").update(relevant.join("\n")).digest("hex");
     },
-    probeEnvironment: async (root) => {
-      let javaVersion: string | null = null;
-      try {
-        const result = Bun.spawnSync(["java", "-version"], {
-          cwd: root,
-          stdout: "pipe",
-          stderr: "pipe",
-          timeout: 5_000,
-        });
-        if (result.exitCode === 0 || String(result.stderr ?? "").length > 0) {
-          javaVersion = `${result.stdout?.toString() ?? ""}\n${result.stderr?.toString() ?? ""}`.trim() || null;
-        }
-      } catch {
-        javaVersion = null;
-      }
-
-      const toolchainMajor = readToolchainMajor();
-      const mavenToolchain = toolchainMajor === REQUIRED_JAVA_MAJOR || javaMajor(javaVersion) === REQUIRED_JAVA_MAJOR;
-
-      const snapshot: EnvironmentSnapshot = { javaVersion, mavenToolchain };
-
-      const artifactoryUrl = process.env.ARTIFACTORY_URL;
-      if (artifactoryUrl !== undefined && artifactoryUrl.trim() !== "") {
-        const token = process.env.ARTIFACTORY_TOKEN;
-        try {
-          const response = await fetch(artifactoryUrl, {
-            method: "GET",
-            headers: token === undefined || token === "" ? {} : { "X-JFrog-Art-Api": token },
-            signal: AbortSignal.timeout(4_000),
-          });
-          snapshot.artifactory = {
-            ok: response.ok,
-            status: response.status,
-            detail: response.ok ? undefined : response.statusText,
-          };
-        } catch (error) {
-          snapshot.artifactory = { ok: false, detail: fetchErrorText(error) };
-        }
-      }
-
-      const sonar = process.env.SONAR_HOST_URL;
-      if (sonar !== undefined && sonar.trim() !== "") {
-        const probe = await probeUrl(`${sonar.replace(/\/$/, "")}/api/system/status`);
-        snapshot.mcp = [{ name: "sonarqube", ok: probe.ok, ...(probe.error === undefined ? {} : { detail: probe.error }) }];
-      }
-
-      const endpointEnv: readonly (readonly [string, string | undefined])[] = [
-        ["datadog", process.env.DATADOG_API_URL],
-        ["webfetch", process.env.WEBFETCH_URL],
-      ];
-      const configured = endpointEnv.filter((entry): entry is readonly [string, string] => entry[1] !== undefined && entry[1].trim() !== "");
-      if (configured.length > 0) {
-        snapshot.endpoints = await Promise.all(
-          configured.map(async ([name, url]) => ({ name, url, ...(await probeUrl(url)) })),
-        );
-      }
-
-      return snapshot;
-    },
+    probeEnvironment: (root) =>
+      probeEnvironmentWith(
+        { runJavaVersion, readToolchainMajor, fetchImpl: fetch, env: process.env },
+        root,
+      ),
     gitStatus: async (root) => {
       let result: ReturnType<typeof Bun.spawnSync>;
       try {

@@ -210,6 +210,24 @@ const SCRIPT_RUNNERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 const SCRIPT_NAMES = new Set(["test", "build", "typecheck", "check"]);
 const GO_CARGO = new Set(["go", "cargo"]);
 
+function classifyExecutable(name: string, rest: readonly string[]): boolean {
+  if (name === "mvn" || name === "mvnw") {
+    return rest.some((word) => MVN_PHASES.has(word));
+  }
+  if (name === "gradle" || name === "gradlew") {
+    return rest.some((word) => GRADLE_TASKS.has(word));
+  }
+  if (SCRIPT_RUNNERS.has(name)) {
+    const [subcommand, script] = rest;
+    if (subcommand !== undefined && SCRIPT_NAMES.has(subcommand)) return true;
+    return subcommand === "run" && script !== undefined && SCRIPT_NAMES.has(script);
+  }
+  if (GO_CARGO.has(name)) {
+    return rest[0] !== undefined && SCRIPT_NAMES.has(rest[0]);
+  }
+  return false;
+}
+
 function wordsStartBuildOrTest(words: readonly string[]): boolean {
   let index = 0;
   while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index] ?? "")) index += 1;
@@ -221,21 +239,7 @@ function wordsStartBuildOrTest(words: readonly string[]): boolean {
     return payload !== undefined && isBuildOrTestCommand(payload);
   }
   const rest = words.slice(index + 1).map((word) => word.toLowerCase());
-  if (name === "mvn" || name === "mvnw") {
-    return rest.some((word) => MVN_PHASES.has(word));
-  }
-  if (name === "gradle" || name === "gradlew") {
-    return rest.some((word) => GRADLE_TASKS.has(word));
-  }
-  if (SCRIPT_RUNNERS.has(name)) {
-    const subcommand = rest[0];
-    if (subcommand !== undefined && SCRIPT_NAMES.has(subcommand)) return true;
-    return subcommand === "run" && rest[1] !== undefined && SCRIPT_NAMES.has(rest[1]);
-  }
-  if (GO_CARGO.has(name)) {
-    return rest[0] !== undefined && SCRIPT_NAMES.has(rest[0]);
-  }
-  return false;
+  return classifyExecutable(name, rest);
 }
 
 /** True for build/test invocations, which serialise on the project build lock. */

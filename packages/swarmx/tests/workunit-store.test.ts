@@ -34,6 +34,7 @@ import {
   effectiveCompletionFiles,
 } from "../src/workunit/store.js";
 import { LEGAL_WORK_UNIT_TRANSITIONS, type WorkUnitState } from "../src/workunit/schema.js";
+import { failActiveWorkUnit, findLiveUnitByWorkerSession } from "../src/workunit/store/unit.js";
 
 async function seedUnit(
   db: DatabaseAdapter,
@@ -1108,6 +1109,81 @@ describe("Task 21: close-intent escalation and revoke diagnostics", () => {
         .rejects.toMatchObject({ name: "FenceConflictError", currentFence: 3 });
       await expect(revokeWorkUnit(db, { unitId: "u2", expectedFence: 1, reason: "r" }))
         .rejects.toMatchObject({ name: "FenceConflictError", currentFence: 3 });
+    });
+  });
+});
+
+describe("live unit lookup and active failure", () => {
+  test("findLiveUnitByWorkerSession returns the RESERVED or BOUND unit and null otherwise", async () => {
+    await withWorkUnitDb(async (db) => {
+      await seedUnit(db, "u-res", "RESERVED", 2);
+      await seedUnit(db, "u-bound", "BOUND", 3);
+      await seedUnit(db, "u-done", "DONE", 4);
+      await db.query("UPDATE swarmx_work_units SET worker_session = 's-res' WHERE id = 'u-res'");
+      await db.query("UPDATE swarmx_work_units SET worker_session = 's-bound' WHERE id = 'u-bound'");
+      await db.query("UPDATE swarmx_work_units SET worker_session = 's-done' WHERE id = 'u-done'");
+
+      expect((await findLiveUnitByWorkerSession(db, "s-res"))?.id).toBe("u-res");
+      expect((await findLiveUnitByWorkerSession(db, "s-bound"))?.id).toBe("u-bound");
+      expect(await findLiveUnitByWorkerSession(db, "s-done")).toBeNull();
+      expect(await findLiveUnitByWorkerSession(db, "s-none")).toBeNull();
+    });
+  });
+
+  test("failActiveWorkUnit clears lease/heartbeat and rejects a stale fence", async () => {
+    await withWorkUnitDb(async (db) => {
+      await seedUnit(db, "u1", "BOUND", 4);
+      await db.query(
+        "UPDATE swarmx_work_units SET lease_expires_at = 999, heartbeat_at = 999, worker_session = 's1' WHERE id = 'u1'",
+      );
+      await expect(
+        failActiveWorkUnit(db, {
+          unitId: "u1",
+          fence: 3,
+          failureClass: "transient",
+          reason: "429",
+          errorJson: "{}",
+        }),
+      ).rejects.toBeInstanceOf(FenceConflictError);
+
+      const failed = await failActiveWorkUnit(db, {
+        unitId: "u1",
+        fence: 4,
+        failureClass: "transient",
+        reason: "429",
+        errorJson: "{}",
+      });
+      expect(failed).toMatchObject({
+        state: "FAILED",
+        fence: 5,
+        reason_code: "dispatch_failed",
+        lease_expires_at: null,
+        heartbeat_at: null,
+      });
+    });
+  });
+
+  test("failActiveWorkUnit throws FenceConflictError when the CAS update loses the race", async () => {
+    await withWorkUnitDb(async (db) => {
+      await seedUnit(db, "u1", "RESERVED", 2);
+      const racingDb: DatabaseAdapter = {
+        query: async (sql, params) => {
+          if (sql.includes("UPDATE swarmx_work_units")) {
+            return { rows: [], columns: [], rowsAffected: 0 } as never;
+          }
+          return db.query(sql, params);
+        },
+        exec: (sql) => db.exec(sql),
+      };
+      await expect(
+        failActiveWorkUnit(racingDb, {
+          unitId: "u1",
+          fence: 2,
+          failureClass: "transient",
+          reason: "429",
+          errorJson: "{}",
+        }),
+      ).rejects.toBeInstanceOf(FenceConflictError);
     });
   });
 });

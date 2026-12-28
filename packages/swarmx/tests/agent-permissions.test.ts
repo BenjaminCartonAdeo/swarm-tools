@@ -1,8 +1,5 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createInMemorySwarmMailLibSQL } from "swarm-mail";
+import { describe, expect, test } from "bun:test";
 
-import { hiveFor } from "../src/hive-access";
-import { asProjectPath } from "../src/project-path";
 import {
   agentMissingWorkerTools,
   BROKER_COMPLETION_CONTRACT,
@@ -19,18 +16,13 @@ import {
 import { renderCellPrompt } from "../src/start/prompt";
 import { handleStartMission, type StartMissionInput } from "../src/start/mission-tool";
 import { runRoster, runSetAgent } from "../src/tools/roster";
-import { setupWorkUnitRuntime, type WorkUnitRuntime } from "../src/workunit/ports";
 import { loadCellSpec } from "../src/workunit/specs";
-import type { AgentPermissionRule, DispatchAgentInfo, SwarmxRuntime } from "../src/types";
+import type { AgentPermissionRule, DispatchAgentInfo } from "../src/types";
+import { useRosterTestRuntime } from "./roster-fixtures";
 
-const PROJECT_PATH = asProjectPath("/tmp/swarmx-agent-permissions")!;
 const PROJECT = "project-agent-permissions";
-
-type InMemorySwarmMail = Awaited<ReturnType<typeof createInMemorySwarmMailLibSQL>>;
-
-let swarmMail: InMemorySwarmMail;
-let db: Awaited<ReturnType<InMemorySwarmMail["getDatabase"]>>;
-let workUnit: WorkUnitRuntime;
+const rig = useRosterTestRuntime(PROJECT, "agent-permissions");
+const PROJECT_PATH = rig.projectPath;
 
 const SPOM_PERMISSIONS: readonly AgentPermissionRule[] = [
   { action: "*", resource: "*", effect: "deny" },
@@ -51,27 +43,8 @@ const PORTS = {
   gitStatus: async () => ({ dirty: false, files: [] as string[] }),
 };
 
-beforeAll(async () => {
-  swarmMail = await createInMemorySwarmMailLibSQL("agent-permissions");
-  db = await swarmMail.getDatabase();
-  await hiveFor(db, PROJECT_PATH).runMigrations(PROJECT_PATH);
-  workUnit = await setupWorkUnitRuntime(db);
-});
-
-afterAll(async () => {
-  await swarmMail.close();
-});
-
-function runtimeWith(agents: DispatchAgentInfo[]): SwarmxRuntime {
-  return {
-    runTool: async () => {
-      throw new Error("mission draft must not spawn a process");
-    },
-    listAgents: async () => ({ data: agents }),
-    projectID: PROJECT,
-    projectPath: PROJECT_PATH,
-    workUnit,
-  };
+function runtimeWith(agents: DispatchAgentInfo[]) {
+  return rig.runtimeWith(agents);
 }
 
 function missionInput(agent: string): StartMissionInput {
@@ -184,7 +157,7 @@ describe("swarm_start_mission broker-mode acceptance", () => {
     expect(drafted.status).toBe("needs_confirmation");
     const deps: MissionToolDeps = {
       runtime: runtimeWith([deniedAgent]),
-      db,
+      db: rig.db,
       project: PROJECT,
       sessionId: session,
       projectPath: PROJECT_PATH,
@@ -196,7 +169,7 @@ describe("swarm_start_mission broker-mode acceptance", () => {
     expect(confirmed?.status).toBe("created");
     expect(confirmed?.violations).toEqual([]);
     const cellId = confirmed?.cells?.[0]?.cell_id ?? "";
-    expect((await loadCellSpec(db, cellId))?.protocolMode).toBe("broker");
+    expect((await loadCellSpec(rig.db, cellId))?.protocolMode).toBe("broker");
     const dispatch = confirmed?.next_actions.find((action) => action.tool === "subagent");
     const prompt = String(dispatch?.args?.["prompt"] ?? "");
     expect(prompt).toContain(BROKER_COMPLETION_CONTRACT);
@@ -215,7 +188,7 @@ describe("swarm_start_mission broker-mode acceptance", () => {
     const confirmed = await confirmDraft(
       {
         runtime: runtimeWith([allowedAgent]),
-        db,
+        db: rig.db,
         project: PROJECT,
         sessionId: session,
         projectPath: PROJECT_PATH,
@@ -225,7 +198,7 @@ describe("swarm_start_mission broker-mode acceptance", () => {
     );
     expect(confirmed?.status).toBe("created");
     const cellId = confirmed?.cells?.[0]?.cell_id ?? "";
-    expect((await loadCellSpec(db, cellId))?.protocolMode).toBe("native");
+    expect((await loadCellSpec(rig.db, cellId))?.protocolMode).toBe("native");
   });
 
   test("workerPermissionViolations refuses a hidden agent", () => {
@@ -357,7 +330,7 @@ describe("swarm_start_mission broker-mode acceptance", () => {
     );
     expect(created.status).toBe("created");
     const cellId = created.cells?.[0]?.cell_id ?? "";
-    const before = await loadCellSpec(db, cellId);
+    const before = await loadCellSpec(rig.db, cellId);
     expect(before?.protocolMode).toBe("native");
     expect(before?.renderedPrompt).not.toContain(BROKER_COMPLETION_CONTRACT);
 
@@ -373,7 +346,7 @@ describe("swarm_start_mission broker-mode acceptance", () => {
     expect(output.canonical_agent).toBe("sdp-java-developer");
     expect(output.capabilities?.closing_path).toBe("broker_worker_result");
 
-    const after = await loadCellSpec(db, cellId);
+    const after = await loadCellSpec(rig.db, cellId);
     expect(after?.protocolMode).toBe("broker");
     expect(after?.agentCanonique).toBe("sdp-java-developer");
     expect(after?.capabilities?.protocol_mode).toBe("broker");

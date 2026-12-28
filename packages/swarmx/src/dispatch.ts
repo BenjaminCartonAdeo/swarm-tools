@@ -18,7 +18,12 @@ import type { WorkUnitRuntime } from "./workunit/ports";
 import { getMission } from "./workunit/mission";
 import { listUnits } from "./workunit/mission";
 import { assertGate, DISPATCH_TOOL_NAME, loadGateContext } from "./workunit/gate";
-import { classifyFailure, type FailureClass } from "./workunit/failure-class.js";
+import {
+  classifyFailure,
+  isIdleFailedEmptyResult,
+  type FailureClass,
+  type IdleFailureSemantics,
+} from "./workunit/failure-class.js";
 import { asRecord } from "./start/mission-cells";
 import { logSwallowed } from "./log";
 import { DispatchGateError } from "./types";
@@ -118,7 +123,7 @@ function childSessionID(result: unknown): string | undefined {
   return undefined;
 }
 
-function failureReason(value: unknown): string {
+export function failureReason(value: unknown): string {
   if (typeof value === "string" && value.trim().length > 0) return value.slice(0, 500);
   if (value instanceof Error) return value.message.slice(0, 500);
   const record = asRecord(value);
@@ -131,27 +136,12 @@ function failureReason(value: unknown): string {
   return "dispatch failed";
 }
 
-function hasIdleFailure(value: unknown, depth = 0): boolean {
-  if (depth > 4) return false;
-  if (typeof value === "string") {
-    return /idle_outcome\s*[:=]\s*["']?failed/i.test(value) && /["']?content["']?\s*[:=]\s*\[\s*\]/i.test(value);
-  }
-  const record = asRecord(value);
-  if (record === null) return false;
-  const idle = record.idle_outcome ?? record.idleOutcome;
-  const idleFailed =
-    idle === "failed" ||
-    ((record.type === "idle_outcome" || record.kind === "idle_outcome") && record.outcome === "failed");
-  if (idleFailed) {
-    const content = record.content;
-    if (Array.isArray(content) && content.length === 0) return true;
-    if (typeof content === "string" && content.trim().length === 0) return true;
-  }
-  for (const key of ["result", "error", "data", "payload", "event"]) {
-    if (key in record && hasIdleFailure(record[key], depth + 1)) return true;
-  }
-  return false;
-}
+/** Dispatch keeps its historical stricter idle predicate (no bare outcome, no cause). */
+const DISPATCH_IDLE_SEMANTICS: IdleFailureSemantics = {
+  acceptBareOutcome: false,
+  followCause: false,
+  quotedKeys: false,
+};
 
 export function environmentName(source: unknown): string {
   const text = source instanceof Error ? source.message : typeof source === "string" ? source : JSON.stringify(source ?? "");
@@ -165,54 +155,92 @@ export function environmentName(source: unknown): string {
   return "environment";
 }
 
+type SettledUnit = Awaited<ReturnType<typeof listUnits>>[number];
+type CoordinatorActor = { readonly kind: "coordinator"; readonly sessionId: string };
+
+interface ResolvedSettlement {
+  readonly actor: CoordinatorActor;
+  readonly unit: SettledUnit;
+}
+
+async function resolveSettledUnit(
+  legacyStore: LegacyMissionStateStore,
+  workUnit: WorkUnitRuntime,
+  event: DispatchAfterEvent,
+): Promise<ResolvedSettlement | null> {
+  if (event.tool !== DISPATCH_TOOL_NAME) return null;
+  const projectID = event.projectID ?? legacyStore.projectID;
+  if (projectID === undefined) return null;
+  const mission = await workUnit.store.load(projectID, event.sessionID);
+  if (mission?.missionID === undefined) return null;
+  const nativeMission = await getMission(workUnit.db, projectID, event.sessionID);
+  if (nativeMission === null || nativeMission.mission_id !== mission.missionID) return null;
+  const unit = (await listUnits(workUnit.db, nativeMission.id)).find((candidate) => candidate.call_id === event.id);
+  if (unit === undefined) return null;
+  return { actor: { kind: "coordinator", sessionId: event.sessionID }, unit };
+}
+
+async function settleFailedUnit(
+  workUnit: WorkUnitRuntime,
+  event: DispatchAfterEvent,
+  actor: CoordinatorActor,
+  unit: SettledUnit,
+): Promise<void> {
+  const source = event.status === "error" ? event.error : event.result;
+  const failureClass: FailureClass = classifyFailure(source);
+  const reason = event.status === "error" ? failureReason(event.error) : "idle_outcome=failed: content is empty";
+  if (failureClass === "environment_blocked") {
+    await workUnit.commands.failEnvironmentBlocked(actor, {
+      unitId: unit.id,
+      fence: unit.fence,
+      reason,
+      environment: environmentName(source),
+    });
+    return;
+  }
+  await workUnit.commands.failTransient(actor, {
+    unitId: unit.id,
+    fence: unit.fence,
+    failureClass,
+    reason,
+  });
+}
+
+async function bindWorkerSession(
+  workUnit: WorkUnitRuntime,
+  event: DispatchAfterEvent,
+  actor: CoordinatorActor,
+  unit: SettledUnit,
+): Promise<void> {
+  if (event.status !== "completed") return;
+  const workerSessionId = childSessionID(event.result);
+  if (workerSessionId === undefined || unit.worker_agent === null) return;
+  await workUnit.commands.bindWorker(actor, {
+    unitId: unit.id,
+    unitFence: unit.fence,
+    workerSessionId,
+    workerAgent: unit.worker_agent,
+  });
+}
+
 async function settleAfterWorkUnit(
   legacyStore: LegacyMissionStateStore,
   workUnit: WorkUnitRuntime,
   event: DispatchAfterEvent,
 ): Promise<void> {
   try {
-    if (event.tool !== DISPATCH_TOOL_NAME) return;
-    const projectID = event.projectID ?? legacyStore.projectID;
-    if (projectID === undefined) return;
-    const mission = await workUnit.store.load(projectID, event.sessionID);
-    if (mission?.missionID === undefined) return;
-    const nativeMission = await getMission(workUnit.db, projectID, event.sessionID);
-    if (nativeMission === null || nativeMission.mission_id !== mission.missionID) return;
-    const unit = (await listUnits(workUnit.db, nativeMission.id)).find((candidate) => candidate.call_id === event.id);
-    if (unit === undefined) return;
-    const actor = { kind: "coordinator" as const, sessionId: event.sessionID };
-    const failed = event.status === "error" || hasIdleFailure(event.status === "completed" ? event.result : undefined);
+    const resolved = await resolveSettledUnit(legacyStore, workUnit, event);
+    if (resolved === null) return;
+    const { actor, unit } = resolved;
+    const failed =
+      event.status === "error" ||
+      isIdleFailedEmptyResult(event.status === "completed" ? event.result : undefined, DISPATCH_IDLE_SEMANTICS);
     if (failed && (unit.state === "RESERVED" || unit.state === "BOUND")) {
-      const source = event.status === "error" ? event.error : event.result;
-      const failureClass: FailureClass = classifyFailure(source);
-      const reason = event.status === "error" ? failureReason(event.error) : "idle_outcome=failed: content is empty";
-      if (failureClass === "environment_blocked") {
-        await workUnit.commands.failEnvironmentBlocked(actor, {
-          unitId: unit.id,
-          fence: unit.fence,
-          reason,
-          environment: environmentName(source),
-        });
-      } else {
-        await workUnit.commands.failTransient(actor, {
-          unitId: unit.id,
-          fence: unit.fence,
-          failureClass,
-          reason,
-        });
-      }
+      await settleFailedUnit(workUnit, event, actor, unit);
       return;
     }
     if (unit.state !== "RESERVED") return;
-    if (event.status === "error") return;
-    const workerSessionId = childSessionID(event.result);
-    if (workerSessionId === undefined || unit.worker_agent === null) return;
-    await workUnit.commands.bindWorker(actor, {
-      unitId: unit.id,
-      unitFence: unit.fence,
-      workerSessionId,
-      workerAgent: unit.worker_agent,
-    });
+    await bindWorkerSession(workUnit, event, actor, unit);
   } catch {
     // execute.after must never reject; a missing/contended WorkUnit leaves the reservation auditable. swarmx: intentional-swallow after-hook boundary
   }

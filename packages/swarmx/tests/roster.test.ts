@@ -5,11 +5,8 @@
  * hints, tie handling and the absolute rule that `swarm-worker` is never a
  * silent default.
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createInMemorySwarmMailLibSQL } from "swarm-mail";
+import { describe, expect, test } from "bun:test";
 
-import { hiveFor } from "../src/hive-access";
-import { asProjectPath } from "../src/project-path";
 import {
   agentCapabilities,
   agentProtocolMode,
@@ -19,19 +16,12 @@ import {
   unknownAgentCandidates,
   type RosterAgent,
 } from "../src/roster";
-import { runSetAgent } from "../src/tools/roster";
-import { setupWorkUnitRuntime, type WorkUnitRuntime } from "../src/workunit/ports";
-import type { SwarmxRuntime } from "../src/types";
-
-function agent(overrides: Partial<RosterAgent> & Pick<RosterAgent, "id">): RosterAgent {
-  return {
-    name: overrides.id,
-    description: undefined,
-    mode: "subagent",
-    hidden: false,
-    ...overrides,
-  } as RosterAgent;
-}
+import {
+  rejectIfNotDispatchable,
+  runResolveAgent,
+  runSetAgent,
+} from "../src/tools/roster";
+import { agent, useRosterTestRuntime } from "./roster-fixtures";
 
 const ROSTER: readonly RosterAgent[] = [
   agent({ id: "swarm-worker", description: "Dispatched subtask worker" }),
@@ -92,34 +82,33 @@ describe("capability contract", () => {
 });
 
 describe("swarm_set_agent canonicalization", () => {
-  const PROJECT_PATH = asProjectPath("/tmp/swarmx-roster-canonical")!;
   const PROJECT = "project-roster-canonical";
-  let swarmMail: Awaited<ReturnType<typeof createInMemorySwarmMailLibSQL>>;
-  let workUnit: WorkUnitRuntime;
-  let db: Awaited<ReturnType<typeof swarmMail.getDatabase>>;
+  const rig = useRosterTestRuntime(PROJECT, "roster-canonical");
+  const runtimeWith = (agents: RosterAgent[]) => rig.runtimeWith(agents);
 
-  beforeAll(async () => {
-    swarmMail = await createInMemorySwarmMailLibSQL("roster-canonical");
-    db = await swarmMail.getDatabase();
-    await hiveFor(db, PROJECT_PATH).runMigrations(PROJECT_PATH);
-    workUnit = await setupWorkUnitRuntime(db);
-  });
-
-  afterAll(async () => {
-    await swarmMail.close();
-  });
-
-  function runtimeWith(agents: RosterAgent[]): SwarmxRuntime {
-    return {
-      runTool: async () => {
-        throw new Error("must not spawn");
+  test("runResolveAgent applies an explicit tier and exposes capabilities", async () => {
+    const result = await runResolveAgent(
+      runtimeWith([
+        agent({ id: "swarm/swarm-worker", name: "swarm-worker" }),
+        agent({ id: "fast" }),
+      ]),
+      { sessionID: "s-roster", agent: "build", messageID: "m", id: "c" },
+      {
+        cells: [
+          { bead_id: "cell-1", title: "Zzz qqq", tier: "fast" },
+          { title: "Plain task", files: ["src/a.ts"] },
+        ],
       },
-      listAgents: async () => ({ data: agents }),
-      projectID: PROJECT,
-      projectPath: PROJECT_PATH,
-      workUnit,
+    );
+    const output = result.output as {
+      results: { bead_id?: string; agent: string | null; rationale: string; capabilities?: { closing_path: string } }[];
     };
-  }
+    expect(output.results[0]).toMatchObject({ bead_id: "cell-1", agent: "fast", tier: "fast" });
+    expect(output.results[0]?.capabilities?.closing_path).toBeDefined();
+    expect(output.results[0]?.rationale).toContain("explicit tier fast");
+    expect(output.results[1]?.agent).toBeNull();
+    expect(result.content).toContain("2 cells");
+  });
 
   test("unknown agent surfaces agent_unknown with roster candidates", async () => {
     const runtime = runtimeWith([
@@ -140,6 +129,39 @@ describe("swarm_set_agent canonicalization", () => {
       "java-pro",
       "swarm/swarm-worker",
     ]);
+  });
+});
+
+describe("rejectIfNotDispatchable", () => {
+  test("rejects hidden and primary agents with a specific message", () => {
+    const hidden = agent({ id: "shy", hidden: true });
+    expect(() =>
+      rejectIfNotDispatchable("swarm_set_agent", hidden, agentCapabilities(hidden)),
+    ).toThrow(/is hidden/);
+
+    const primary = agent({ id: "build", mode: "primary" });
+    expect(() =>
+      rejectIfNotDispatchable("swarm_set_agent", primary, agentCapabilities(primary)),
+    ).toThrow(/is primary/);
+  });
+
+  test("rejects an agent whose closing path is none", () => {
+    const entry = agent({ id: "no-closer" });
+    expect(() =>
+      rejectIfNotDispatchable("swarm_set_agent", entry, {
+        protocol_mode: "refused",
+        required_worker_tools: [],
+        missing_worker_tools: [],
+        closing_path: "none",
+      }),
+    ).toThrow(/has no executable closing path/);
+  });
+
+  test("accepts a dispatchable agent", () => {
+    const entry = agent({ id: "ok" });
+    expect(
+      rejectIfNotDispatchable("swarm_set_agent", entry, agentCapabilities(entry)),
+    ).toBeUndefined();
   });
 });
 

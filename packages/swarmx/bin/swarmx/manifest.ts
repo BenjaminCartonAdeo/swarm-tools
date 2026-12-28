@@ -551,49 +551,113 @@ function pluginStem(name: string): string {
   return basename(name).replace(/\.(?:[cm]?[jt]s)$/, "").toLowerCase();
 }
 
+function isDuplicatePlugin(
+  name: string,
+  entries: readonly string[],
+  configured: readonly string[],
+): boolean {
+  if (name === "swarmx.js") return false;
+  const known = KNOWN_DUPLICATE_PLUGINS[name];
+  const stem = pluginStem(name);
+  const matchesConfig = configured.includes(stem) || (known !== undefined && configured.includes(known));
+  const sameStem = entries.filter((entry) => pluginStem(entry) === stem).length > 1;
+  return known !== undefined || matchesConfig || sameStem;
+}
+
+function inspectPluginDir(target: string): string[] {
+  const pluginsDir = join(target, "plugins");
+  if (!existsSync(pluginsDir)) return [];
+  const configured = readConfiguredPlugins(target).map(pluginStem);
+  const entries = readdirSync(pluginsDir).filter((name) => /\.(?:[cm]?[jt]s)$/.test(name));
+  return entries
+    .filter((name) => isDuplicatePlugin(name, entries, configured))
+    .map(
+      (name) =>
+        `duplicate plugin: plugins/${name} duplicates a configured or alternate plugin file (doctor does not delete it)`,
+    );
+}
+
+function inspectOpencodeJson(target: string): string[] {
+  const configPath = join(target, "opencode.json");
+  if (!existsSync(configPath)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+    const issues: string[] = [];
+    if (Array.isArray(parsed.permissions)) {
+      issues.push(
+        'obsolete config: opencode.json uses legacy "permissions" array; migrate to "permission" (doctor does not rewrite it)',
+      );
+    }
+    const legacyPlugins = parsed.plugins;
+    if (Array.isArray(legacyPlugins) && legacyPlugins.some((entry) => typeof entry === "string" && /\.(?:js|ts)$/.test(entry))) {
+      issues.push(
+        'obsolete config: opencode.json "plugins" lists local .js/.ts files; configure plugin packages instead (doctor does not rewrite it)',
+      );
+    }
+    return issues;
+  } catch {
+    return ["obsolete config: opencode.json is not valid JSON"];
+  }
+}
+
 /**
  * Reports duplicate/obsolete plugin files (ponytail.js/rtk.ts) and legacy
  * config shapes. Read-only: doctor never deletes or rewrites them.
  */
 function diagnoseDuplicatePlugins(target: string): string[] {
+  return [...inspectPluginDir(target), ...inspectOpencodeJson(target)];
+}
+
+function collectManifestIssues(manifest: Manifest | undefined, version: string): string[] {
+  if (!manifest) return ["manifest missing: .swarmx/manifest.json not found"];
+  if (manifest.version !== version) {
+    return [`version mismatch: installed ${manifest.version}, package ${version}`];
+  }
+  return [];
+}
+
+function inspectAsset(
+  rel: string,
+  target: string,
+  assetsDir: string,
+  manifest: Manifest | undefined,
+): string[] {
+  const dest = join(target, rel);
+  if (!existsSync(dest)) return [`missing asset: ${rel}`];
   const issues: string[] = [];
-  const pluginsDir = join(target, "plugins");
-  if (existsSync(pluginsDir)) {
-    const configured = readConfiguredPlugins(target).map(pluginStem);
-    const entries = readdirSync(pluginsDir).filter((name) => /\.(?:[cm]?[jt]s)$/.test(name));
-    for (const name of entries) {
-      if (name === "swarmx.js") continue;
-      const known = KNOWN_DUPLICATE_PLUGINS[name];
-      const stem = pluginStem(name);
-      const matchesConfig = configured.includes(stem) || (known !== undefined && configured.includes(known));
-      const sameStem = entries.filter((entry) => pluginStem(entry) === stem).length > 1;
-      if (known !== undefined || matchesConfig || sameStem) {
-        issues.push(
-          `duplicate plugin: plugins/${name} duplicates a configured or alternate plugin file (doctor does not delete it)`,
-        );
-      }
-    }
+  const destHash = sha256File(dest);
+  if (manifest) {
+    const manifestHash = manifest.assets[rel];
+    if (!manifestHash) issues.push(`untracked asset: ${rel}`);
+    else if (manifestHash !== destHash) issues.push(`modified asset: ${rel}`);
   }
-  const configPath = join(target, "opencode.json");
-  if (existsSync(configPath)) {
-    try {
-      const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
-      if (Array.isArray(parsed.permissions)) {
-        issues.push(
-          'obsolete config: opencode.json uses legacy "permissions" array; migrate to "permission" (doctor does not rewrite it)',
-        );
-      }
-      const legacyPlugins = parsed.plugins;
-      if (Array.isArray(legacyPlugins) && legacyPlugins.some((entry) => typeof entry === "string" && /\.(?:js|ts)$/.test(entry))) {
-        issues.push(
-          'obsolete config: opencode.json "plugins" lists local .js/.ts files; configure plugin packages instead (doctor does not rewrite it)',
-        );
-      }
-    } catch {
-      issues.push("obsolete config: opencode.json is not valid JSON");
-    }
-  }
+  const src = join(assetsDir, rel);
+  if (existsSync(src) && sha256File(src) !== destHash) issues.push(`outdated asset: ${rel}`);
   return issues;
+}
+
+function collectAssetIssues(
+  target: string,
+  assetsDir: string,
+  expected: readonly string[],
+  manifest: Manifest | undefined,
+): string[] {
+  return expected.flatMap((rel) => inspectAsset(rel, target, assetsDir, manifest));
+}
+
+function collectDependencyIssues(target: string): string[] {
+  // The plugin bundle keeps @libsql/client external: without it the plugin
+  // fails to load at startup, so this must be a hard doctor failure.
+  if (!existsSync(join(target, "plugins", "swarmx.js"))) return [];
+  const issue = ensureRuntimeDependency(target, {});
+  return issue === undefined ? [] : [issue];
+}
+
+function collectUnknownAssetIssues(manifest: Manifest | undefined, expected: readonly string[]): string[] {
+  if (!manifest) return [];
+  return Object.keys(manifest.assets)
+    .filter((key) => !expected.includes(key))
+    .map((key) => `unknown managed asset in manifest: ${key}`);
 }
 
 export async function doctor(opts: InstallOptions = {}): Promise<CommandResult & { issues: string[] }> {
@@ -602,59 +666,15 @@ export async function doctor(opts: InstallOptions = {}): Promise<CommandResult &
   const version = opts.version ?? resolveVersion();
   const files = listAssetFiles(assetsDir);
   const expected = [...files, "plugins/swarmx.js"];
-
-  const issues: string[] = [];
-
   const manifest = readManifest(target);
-  if (!manifest) {
-    issues.push("manifest missing: .swarmx/manifest.json not found");
-  } else {
-    if (manifest.version !== version) {
-      issues.push(`version mismatch: installed ${manifest.version}, package ${version}`);
-    }
-  }
-
-  // Check every expected asset
-  for (const rel of expected) {
-    const dest = join(target, rel);
-    const src = join(assetsDir, rel);
-    if (!existsSync(dest)) {
-      issues.push(`missing asset: ${rel}`);
-      continue;
-    }
-    const destHash = sha256File(dest);
-    const srcHash = existsSync(src) ? sha256File(src) : undefined;
-    if (manifest) {
-      const manifestHash = manifest.assets[rel];
-      if (!manifestHash) {
-        issues.push(`untracked asset: ${rel}`);
-      } else if (manifestHash !== destHash) {
-        issues.push(`modified asset: ${rel}`);
-      }
-    }
-    if (srcHash !== undefined && srcHash !== destHash) {
-      issues.push(`outdated asset: ${rel}`);
-    }
-  }
-
-  // The plugin bundle keeps @libsql/client external: without it the plugin
-  // fails to load at startup, so this must be a hard doctor failure.
-  if (existsSync(join(target, "plugins", "swarmx.js"))) {
-    const dependencyIssue = ensureRuntimeDependency(target, {});
-    if (dependencyIssue !== undefined) issues.push(dependencyIssue);
-  }
-
-  // Check manifest entries not in source
-  if (manifest) {
-    for (const key of Object.keys(manifest.assets)) {
-      if (!expected.includes(key)) {
-        issues.push(`unknown managed asset in manifest: ${key}`);
-      }
-    }
-  }
-
-  // Signal duplicate/obsolete plugin files and legacy config without deleting anything.
-  issues.push(...diagnoseDuplicatePlugins(target));
+  const issues = [
+    ...collectManifestIssues(manifest, version),
+    ...collectAssetIssues(target, assetsDir, expected, manifest),
+    ...collectDependencyIssues(target),
+    ...collectUnknownAssetIssues(manifest, expected),
+    // Signal duplicate/obsolete plugin files and legacy config without deleting anything.
+    ...diagnoseDuplicatePlugins(target),
+  ];
 
   return {
     ok: issues.length === 0,

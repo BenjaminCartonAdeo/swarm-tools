@@ -67,26 +67,31 @@ export function dedupeNextActions(actions: readonly NextAction[]): NextAction[] 
   });
 }
 
+function isFailureClass(value: unknown): value is FailureClass {
+  return (
+    value === "contract" ||
+    value === "environment_blocked" ||
+    value === "transient" ||
+    value === "terminal"
+  );
+}
+
+/** Declared `failure_class` from a stored JSON error, or undefined when absent/invalid. */
+export function declaredFailureClass(raw: string): FailureClass | undefined {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return undefined;
+    const declared = Reflect.get(parsed, "failure_class");
+    return isFailureClass(declared) ? declared : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function failureClassOf(unit: NextActionUnit): FailureClass | undefined {
   const raw = unit.error_json;
   if (typeof raw !== "string" || raw.trim().length === 0) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed === "object" && parsed !== null) {
-      const declared = Reflect.get(parsed, "failure_class");
-      if (
-        declared === "contract" ||
-        declared === "environment_blocked" ||
-        declared === "transient" ||
-        declared === "terminal"
-      ) {
-        return declared;
-      }
-    }
-  } catch {
-    // swarmx: intentional-swallow raw error text falls through to the shared classifier
-  }
-  return classifyFailure(raw);
+  return declaredFailureClass(raw) ?? classifyFailure(raw);
 }
 
 function isNeverRetried(failure: FailureClass | undefined): boolean {
@@ -231,7 +236,7 @@ export function withFirstIssue(why: string, issue: string | undefined): string {
 }
 
 /** Guarantees a non-empty human `next_action` on every returned action. */
-function ensureNextAction(actions: readonly NextAction[]): NextAction[] {
+export function ensureNextAction(actions: readonly NextAction[]): NextAction[] {
   return actions.map((action) =>
     typeof action.next_action === "string" && action.next_action.trim().length > 0
       ? action

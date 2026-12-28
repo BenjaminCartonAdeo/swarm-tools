@@ -216,6 +216,91 @@ describe("cell spec storage", () => {
   test("setWaiver on an unknown cell returns null", async () => {
     expect(await setWaiver(db, { cellId: "nope", dependencyId: "d", reason: "r", now: 1 })).toBeNull();
   });
+
+  test("a legacy cell spec table without additive columns is upgraded on save", async () => {
+    const legacy = await createLibSQLAdapter({ url: ":memory:" });
+    try {
+      await legacy.exec(
+        `CREATE TABLE swarmx_cell_specs (
+           cell_id TEXT PRIMARY KEY,
+           mission_pk TEXT NOT NULL,
+           spec_key TEXT NOT NULL,
+           spec_json TEXT NOT NULL,
+           rendered_prompt TEXT NOT NULL,
+           waived_json TEXT NOT NULL,
+           created_at INTEGER NOT NULL
+         )`,
+      );
+      await saveCellSpec(legacy, {
+        cellId: "cell-legacy",
+        missionPk: "mission-1",
+        specKey: "api",
+        spec: SPEC,
+        renderedPrompt: "legacy prompt",
+        protocolMode: "broker",
+        agentCanonique: "swarm/swarm-worker",
+        waived: [],
+        createdAt: 1,
+      });
+      expect(await columnNames(legacy, "swarmx_cell_specs")).toEqual(
+        expect.arrayContaining(["protocol_mode", "agent_canonique", "capabilities_json"]),
+      );
+      const loaded = await loadCellSpec(legacy, "cell-legacy");
+      expect(loaded?.protocolMode).toBe("broker");
+      expect(loaded?.agentCanonique).toBe("swarm/swarm-worker");
+    } finally {
+      await legacy.close?.();
+    }
+  });
+
+  test("corrupt capabilities JSON fails loudly on load", async () => {
+    await db.query(
+      `INSERT INTO swarmx_cell_specs
+         (cell_id, mission_pk, spec_key, spec_json, rendered_prompt, capabilities_json, waived_json, created_at)
+       VALUES (?, 'mission-1', 'api', ?, 'p', 'not-json', '[]', 1)`,
+      ["cell-bad-cap-json", JSON.stringify(SPEC)],
+    );
+    await expect(loadCellSpec(db, "cell-bad-cap-json")).rejects.toThrow(
+      /corrupt cell spec capabilities JSON/,
+    );
+  });
+
+  test("an unknown capabilities closing_path is ignored", async () => {
+    const capabilities = JSON.stringify({
+      protocol_mode: "native",
+      required_worker_tools: [],
+      missing_worker_tools: [],
+      closing_path: "not-a-closing-path",
+    });
+    await db.query(
+      `INSERT INTO swarmx_cell_specs
+         (cell_id, mission_pk, spec_key, spec_json, rendered_prompt, capabilities_json, waived_json, created_at)
+       VALUES (?, 'mission-1', 'api', ?, 'p', ?, '[]', 1)`,
+      ["cell-bad-closing", JSON.stringify(SPEC), capabilities],
+    );
+    expect((await loadCellSpec(db, "cell-bad-closing"))?.capabilities).toBeNull();
+  });
+
+  test("capabilities round-trip and non-array tool lists are ignored", async () => {
+    const capabilities = JSON.stringify({
+      protocol_mode: "broker",
+      required_worker_tools: "not-an-array",
+      missing_worker_tools: ["swarm_complete", 7],
+      closing_path: "broker_worker_result",
+    });
+    await db.query(
+      `INSERT INTO swarmx_cell_specs
+         (cell_id, mission_pk, spec_key, spec_json, rendered_prompt, capabilities_json, waived_json, created_at)
+       VALUES (?, 'mission-1', 'api', ?, 'p', ?, '[]', 1)`,
+      ["cell-cap-valid", JSON.stringify(SPEC), capabilities],
+    );
+    expect((await loadCellSpec(db, "cell-cap-valid"))?.capabilities).toEqual({
+      protocol_mode: "broker",
+      required_worker_tools: [],
+      missing_worker_tools: ["swarm_complete"],
+      closing_path: "broker_worker_result",
+    });
+  });
 });
 
 describe("mission draft storage", () => {

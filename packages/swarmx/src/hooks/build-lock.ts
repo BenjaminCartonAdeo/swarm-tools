@@ -2,7 +2,7 @@
  * Build/test serialisation through the SQL-fenced WorkUnit lock.
  */
 import { acquireWorkUnitLock, BUILD_LOCK_STALE_MS, buildLockName, releaseWorkUnitLock } from "../workunit/locks";
-import { isProcessAlive as portIsProcessAlive } from "../workunit/ports";
+import { isProcessAlive } from "../workunit/ports";
 
 export interface BuildLockGuards {
   acquire(sessionID: string, callID: string, command: string): Promise<boolean>;
@@ -12,12 +12,12 @@ export interface BuildLockGuards {
 /** Sessions seen alive by a lock holder in this process. */
 const liveSessions = new Set<string>();
 
-/** Contract D V3 exports isProcessAlive(sessionID); adapt the local pid-based port. */
+/** Contract D V3 exports isProcessAlive(sessionID); numeric strings are PIDs. */
 function sessionIsAlive(sessionID: string): boolean {
   if (liveSessions.has(sessionID)) return true;
-  if (/^\d+$/.test(sessionID)) return portIsProcessAlive(Number(sessionID));
+  if (/^\d+$/.test(sessionID)) return isProcessAlive(Number(sessionID));
   try {
-    return (portIsProcessAlive as unknown as (sessionID: string) => boolean)(sessionID);
+    return isProcessAlive(sessionID);
   } catch {
     return false;
   }

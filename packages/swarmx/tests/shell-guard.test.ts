@@ -10,14 +10,18 @@ import { isBuildOrTestCommand } from "../src/hooks/shell-command";
 
 const buildCommands: readonly string[] = [
   "mvn -pl packages/api test",
+  "mvn verify",
   "./mvnw -pl core test",
   "bun test src/",
   "npm test -- --watch=false",
   "npm run build",
+  "npm run typecheck",
   "pnpm test",
+  "yarn build",
   "gradlew test",
   "go test ./...",
   "cargo build",
+  "cargo check",
   'sh -c "bun test"',
 ];
 
@@ -26,7 +30,10 @@ const nonBuildCommands: readonly string[] = [
   'git commit -m "mvn test"',
   "grep -rn 'npm test' .",
   "mvn help:effective-pom",
+  "mvn --version",
   "bun install",
+  "npm run lint",
+  "bun run dev",
   "cat build.log",
 ];
 

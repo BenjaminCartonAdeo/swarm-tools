@@ -303,6 +303,37 @@ describe("swarmx doctor", () => {
     expect(existsSync(join(target, "plugins/rtk.ts"))).toBe(true);
   });
 
+  test("reports invalid opencode.json and local .js/.ts plugins", async () => {
+    const target = tempTarget();
+    await install({ target, assetsDir: resolveAssetsDir() });
+    writeFileSync(join(target, "opencode.json"), "{not json");
+    const invalid = await doctor({ target, assetsDir: resolveAssetsDir() });
+    expect(invalid.ok).toBe(false);
+    expect(invalid.issues?.some((issue) => issue.includes("not valid JSON"))).toBe(true);
+    expect(invalid.issues?.some((issue) => issue.includes("duplicate plugin"))).toBe(false);
+
+    writeFileSync(
+      join(target, "opencode.json"),
+      JSON.stringify({ plugins: ["plugins/local.js"] }),
+    );
+    const local = await doctor({ target, assetsDir: resolveAssetsDir() });
+    expect(local.ok).toBe(false);
+    expect(
+      local.issues?.some((issue) => issue.includes('"plugins" lists local .js/.ts files')),
+    ).toBe(true);
+  });
+
+  test("reports same-stem duplicate plugin files", async () => {
+    const target = tempTarget();
+    await install({ target, assetsDir: resolveAssetsDir() });
+    writeFileSync(join(target, "plugins/custom.js"), "// custom\n");
+    writeFileSync(join(target, "plugins/custom.ts"), "// custom\n");
+    const result = await doctor({ target, assetsDir: resolveAssetsDir() });
+    expect(result.ok).toBe(false);
+    expect(result.issues?.some((issue) => issue.includes("plugins/custom.js"))).toBe(true);
+    expect(result.issues?.some((issue) => issue.includes("plugins/custom.ts"))).toBe(true);
+  });
+
   test("flags bun missing from PATH with an actionable message", async () => {
     const target = tempTarget(false);
     const previousPath = process.env.PATH;

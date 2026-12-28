@@ -301,6 +301,148 @@ async function cleanupMissionWorktrees(
   return warnings;
 }
 
+type FinishScope = Awaited<ReturnType<typeof requireWorkUnitMissionScope>>;
+
+function assertMissionCloseable(tool: string, units: readonly WorkUnit[], abandon: boolean): void {
+  if (abandon) return;
+  if (units.some((unit) => NATIVE_PENDING_COMPLETION_STATES.has(unit.state))) {
+    throw new LocalToolError(tool, "conflict", "the mission has pending completion reviews");
+  }
+  // RESERVED/BOUND attempts are drained by the close itself (grace window,
+  // plan §3.2); every other live state still refuses the finish.
+  const undrainable = units.filter(
+    (unit) => !NATIVE_TERMINAL_STATES.has(unit.state) && unit.state !== "RESERVED" && unit.state !== "BOUND",
+  );
+  if (undrainable.length > 0) {
+    throw new LocalToolError(tool, "conflict", "mission has unrevoked worker attempts");
+  }
+}
+
+async function prepareConsolidation(
+  runtime: SwarmxRuntime,
+  tool: string,
+  context: ToolExecuteContextLike,
+  scope: FinishScope,
+  assessment: ConsolidationAssessment,
+): Promise<ConsolidationState | undefined> {
+  if (assessment.consolidation !== undefined) return assessment.consolidation;
+  try {
+    const roster = await loadRosterEntries(tool, runtime, context);
+    const agentID = canonicalAgentID(roster, SWARM_WORKER_AGENT_ID) ?? SWARM_WORKER_AGENT_ID;
+    const epicID = assessment.epicID ?? scope.mission.epic_id;
+    if (epicID === null || epicID === undefined) return undefined;
+    return await nativeConsolidation(runtime, scope, {
+      taskID: "",
+      epicID,
+      files: [],
+      agentID,
+      tool,
+    });
+  } catch {
+    // swarmx: intentional-swallow preparation is best effort; the refusal below still names the action.
+    return undefined;
+  }
+}
+
+/** Builds the actionable continuation text of the consolidation-required refusal. */
+export function consolidationRefusalAction(
+  assessment: ConsolidationAssessment,
+  consolidation: ConsolidationState | undefined,
+): string {
+  const remaining = assessment.remainingCellIDs ?? [];
+  const abandonAction = consolidation?.status === "ready"
+    ? 'Repair the consolidation dispatch first (freeze its spec / fix its agent); abandon only if the mission is a no-go: '
+    : "close the mission as unsuccessful: ";
+  if (remaining.length === 0) {
+    return `All ${assessment.workCellCount ?? 0} work cells are complete; the only remaining action is to complete the epic consolidation` +
+      `${consolidation === undefined ? "" : ` cell (${consolidation.cellID})`}; ${abandonAction}` +
+      `swarm_finish({ abandon: true, reason_code: "blocked", reason: "<why the mission is a no-go>" })`;
+  }
+  return `Either complete the remaining cells (${remaining.join(", ")}) ` +
+    `and their consolidation, or ${abandonAction}` +
+    `swarm_finish({ abandon: true, reason_code: "blocked", reason: "<why the mission is a no-go>" })`;
+}
+
+function consolidationRefusal(
+  tool: string,
+  assessment: ConsolidationAssessment,
+  consolidation: ConsolidationState | undefined,
+): LocalToolError {
+  const action = consolidationRefusalAction(assessment, consolidation);
+  return new LocalToolError(
+    tool,
+    "conflict",
+    `consolidation required: epic ${assessment.epicID ?? ""} has ${assessment.workCellCount ?? 0} work cells ` +
+      `(${assessment.completedCount ?? 0} completed) and no completed consolidation ` +
+      `(${consolidation === undefined ? "none prepared" : `status=${consolidation.status}`}). ${action}`,
+    consolidation?.prompt === undefined
+      ? undefined
+      : [{
+          tool: "subagent",
+          args: { description: "Consolidate epic", prompt: consolidation.prompt },
+          why: "Dispatch the frozen consolidation cell, then approve it.",
+        }],
+  );
+}
+
+async function assertFinishConsolidation(
+  runtime: SwarmxRuntime,
+  tool: string,
+  context: ToolExecuteContextLike,
+  scope: FinishScope,
+  units: readonly WorkUnit[],
+  abandon: boolean,
+): Promise<boolean> {
+  if (scope.mission.state !== "OPEN") return abandon;
+  const assessment = await assertConsolidationComplete(
+    runtime,
+    scope.sessionID,
+    parseNativeConsolidation(scope.mission.consolidation_json),
+    units,
+    scope.mission.epic_id,
+  );
+  // A delivered mission never closes as CANCELLED: only non-delivered
+  // missions may honour an abandon/cancel intent.
+  const effectiveAbandon = assessment.deliveredWork && abandon ? false : abandon;
+  if (assessment.outcome !== "CREATE_CONSOLIDATION") return effectiveAbandon;
+  const consolidation = await prepareConsolidation(runtime, tool, context, scope, assessment);
+  throw consolidationRefusal(tool, assessment, consolidation);
+}
+
+async function closeMissionByIntent(
+  tool: string,
+  scope: FinishScope,
+  effectiveAbandon: boolean,
+  reasonCode: string | undefined,
+  reason: string,
+): Promise<Mission> {
+  const actor = { kind: "coordinator" as const, sessionId: scope.sessionID };
+  try {
+    const intent = closeIntentForFinish(effectiveAbandon, reasonCode);
+    if (intent === "finish") {
+      return await scope.runtime.commands.finish(actor, {
+        missionPk: scope.mission.id,
+        ...(reason.length === 0 ? {} : { reason }),
+      });
+    }
+    if (intent === "abandon") {
+      return await scope.runtime.commands.abandon(actor, {
+        missionPk: scope.mission.id,
+        ...(reason.length === 0 ? {} : { reason }),
+      });
+    }
+    return await scope.runtime.commands.cancel(actor, {
+      missionPk: scope.mission.id,
+      ...(reason.length === 0 ? {} : { reason }),
+    });
+  } catch (error) {
+    if (error instanceof MissionNotDrainedError) {
+      throw new LocalToolError(tool, "conflict", "mission has unrevoked worker attempts");
+    }
+    throw nativeConflict(tool, error);
+  }
+}
+
 async function runNativeFinish(
   runtime: SwarmxRuntime,
   context: ToolExecuteContextLike,
@@ -319,106 +461,9 @@ async function runNativeFinish(
   const lockKey = [scope.projectID, scope.sessionID].map(encodeURIComponent).join(":");
   return withReviewDecisionLock(lockKey, async () => {
     const units = await listUnits(scope.runtime.db, scope.mission.id);
-    if (!abandon) {
-      if (units.some((unit) => NATIVE_PENDING_COMPLETION_STATES.has(unit.state))) {
-        throw new LocalToolError(tool, "conflict", "the mission has pending completion reviews");
-      }
-      if (units.some((unit) => !NATIVE_TERMINAL_STATES.has(unit.state))) {
-        // RESERVED/BOUND attempts are drained by the close itself (grace window,
-        // plan §3.2); every other live state still refuses the finish.
-        const undrainable = units.filter(
-          (unit) => !NATIVE_TERMINAL_STATES.has(unit.state) && unit.state !== "RESERVED" && unit.state !== "BOUND",
-        );
-        if (undrainable.length > 0) {
-          throw new LocalToolError(tool, "conflict", "mission has unrevoked worker attempts");
-        }
-      }
-    }
-    let effectiveAbandon = abandon;
-    if (scope.mission.state === "OPEN") {
-      const assessment = await assertConsolidationComplete(
-        runtime,
-        scope.sessionID,
-        parseNativeConsolidation(scope.mission.consolidation_json),
-        units,
-        scope.mission.epic_id,
-      );
-      // A delivered mission never closes as CANCELLED: only non-delivered
-      // missions may honour an abandon/cancel intent.
-      if (assessment.deliveredWork && effectiveAbandon) effectiveAbandon = false;
-      if (assessment.outcome === "CREATE_CONSOLIDATION") {
-        let preparedConsolidation = assessment.consolidation;
-        if (preparedConsolidation === undefined) {
-          try {
-            const roster = await loadRosterEntries(tool, runtime, context);
-            const agentID = canonicalAgentID(roster, SWARM_WORKER_AGENT_ID) ?? SWARM_WORKER_AGENT_ID;
-            const epicID = assessment.epicID ?? scope.mission.epic_id;
-            if (epicID !== null && epicID !== undefined) {
-              preparedConsolidation = await nativeConsolidation(runtime, scope, {
-                taskID: "",
-                epicID,
-                files: [],
-                agentID,
-                tool,
-              });
-            }
-          } catch {
-            // swarmx: intentional-swallow preparation is best effort; the refusal below still names the action.
-          }
-        }
-        const remaining = assessment.remainingCellIDs ?? [];
-        const consolidation = preparedConsolidation ?? assessment.consolidation;
-        const abandonAction = consolidation?.status === "ready"
-          ? 'Repair the consolidation dispatch first (freeze its spec / fix its agent); abandon only if the mission is a no-go: '
-          : "close the mission as unsuccessful: ";
-        const action =
-          remaining.length === 0
-            ? `All ${assessment.workCellCount ?? 0} work cells are complete; the only remaining action is to complete the epic consolidation` +
-              `${consolidation === undefined ? "" : ` cell (${consolidation.cellID})`}; ${abandonAction}` +
-              `swarm_finish({ abandon: true, reason_code: "blocked", reason: "<why the mission is a no-go>" })`
-            : `Either complete the remaining cells (${remaining.join(", ")}) ` +
-              `and their consolidation, or ${abandonAction}` +
-              `swarm_finish({ abandon: true, reason_code: "blocked", reason: "<why the mission is a no-go>" })`;
-        throw new LocalToolError(
-          tool,
-          "conflict",
-          `consolidation required: epic ${assessment.epicID ?? ""} has ${assessment.workCellCount ?? 0} work cells ` +
-            `(${assessment.completedCount ?? 0} completed) and no completed consolidation ` +
-            `(${consolidation === undefined ? "none prepared" : `status=${consolidation.status}`}). ${action}`,
-          consolidation?.prompt === undefined
-            ? undefined
-            : [{
-                tool: "subagent",
-                args: { description: "Consolidate epic", prompt: consolidation.prompt },
-                why: "Dispatch the frozen consolidation cell, then approve it.",
-              }],
-        );
-      }
-    }
-    const actor = { kind: "coordinator" as const, sessionId: scope.sessionID };
-    let mission: Mission;
-    try {
-      const intent = closeIntentForFinish(effectiveAbandon, reasonCode);
-      mission = intent === "finish"
-        ? await scope.runtime.commands.finish(actor, {
-            missionPk: scope.mission.id,
-            ...(reason.length === 0 ? {} : { reason }),
-          })
-        : intent === "abandon"
-          ? await scope.runtime.commands.abandon(actor, {
-            missionPk: scope.mission.id,
-            ...(reason.length === 0 ? {} : { reason }),
-          })
-          : await scope.runtime.commands.cancel(actor, {
-            missionPk: scope.mission.id,
-            ...(reason.length === 0 ? {} : { reason }),
-          });
-    } catch (error) {
-      if (error instanceof MissionNotDrainedError) {
-        throw new LocalToolError(tool, "conflict", "mission has unrevoked worker attempts");
-      }
-      throw nativeConflict(tool, error);
-    }
+    assertMissionCloseable(tool, units, abandon);
+    const effectiveAbandon = await assertFinishConsolidation(runtime, tool, context, scope, units, abandon);
+    const mission = await closeMissionByIntent(tool, scope, effectiveAbandon, reasonCode, reason);
     emitDecision(runtime.sessionEvents, {
       sessionID: scope.sessionID,
       epicID: scope.mission.epic_id ?? "",

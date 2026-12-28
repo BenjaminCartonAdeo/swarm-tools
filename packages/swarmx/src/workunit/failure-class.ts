@@ -21,35 +21,87 @@ function isEmptyContent(value: unknown): boolean {
   return false;
 }
 
-function hasEmptyContentField(value: Record<string, unknown>): boolean {
-  if (!("content" in value)) return false;
-  return isEmptyContent(value.content);
+function hasEmptyContent(record: Record<string, unknown>): boolean {
+  return "content" in record && isEmptyContent(record.content);
+}
+
+/** Semantics selector for {@link isIdleFailedEmptyResult}. */
+export interface IdleFailureSemantics {
+  /** Accept a bare `outcome: "failed"` without an `idle_outcome` marker. */
+  readonly acceptBareOutcome: boolean;
+  /** Traverse a `cause` field in addition to the standard payload keys. */
+  readonly followCause: boolean;
+  /** Recognize quoted JSON keys in serialized payloads. */
+  readonly quotedKeys: boolean;
+}
+
+const FAILURE_CLASS_SEMANTICS: IdleFailureSemantics = {
+  acceptBareOutcome: true,
+  followCause: true,
+  quotedKeys: true,
+};
+
+const PAYLOAD_KEYS = ["result", "error", "data", "payload", "event"] as const;
+const PAYLOAD_KEYS_WITH_CAUSE = [...PAYLOAD_KEYS, "cause"] as const;
+const IDLE_FAILED_QUOTED = /["']?idle_outcome["']?\s*[:=]\s*["']?failed/i;
+const IDLE_FAILED_UNQUOTED = /idle_outcome\s*[:=]\s*["']?failed/i;
+const EMPTY_CONTENT = /["']?content["']?\s*[:=]\s*\[\s*\]/i;
+
+function isSerializedIdleFailure(value: string, semantics: IdleFailureSemantics): boolean {
+  const idleFailed = semantics.quotedKeys ? IDLE_FAILED_QUOTED : IDLE_FAILED_UNQUOTED;
+  return idleFailed.test(value) && EMPTY_CONTENT.test(value);
+}
+
+function idleFailureRecord(record: Record<string, unknown>, semantics: IdleFailureSemantics): boolean {
+  const idle = record.idle_outcome ?? record.idleOutcome;
+  const marked = record.type === "idle_outcome" || record.kind === "idle_outcome";
+  return (
+    idle === "failed" ||
+    (marked && record.outcome === "failed") ||
+    (semantics.acceptBareOutcome && record.outcome === "failed")
+  );
+}
+
+function childPayloads(record: Record<string, unknown>, semantics: IdleFailureSemantics): unknown[] {
+  const keys = semantics.followCause ? PAYLOAD_KEYS_WITH_CAUSE : PAYLOAD_KEYS;
+  const payloads: unknown[] = [];
+  for (const key of keys) if (key in record) payloads.push(record[key]);
+  return payloads;
+}
+
+function isIdleFailedEmptyRecord(record: Record<string, unknown>, semantics: IdleFailureSemantics): boolean {
+  return idleFailureRecord(record, semantics) && hasEmptyContent(record);
+}
+
+function matchesIdleFailure(
+  value: unknown,
+  semantics: IdleFailureSemantics,
+  depth: number,
+  seen: Set<unknown>,
+): boolean {
+  if (depth > 4) return false;
+  if (typeof value === "string") return isSerializedIdleFailure(value, semantics);
+  if (!isRecord(value)) return false;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  if (isIdleFailedEmptyRecord(value, semantics)) return true;
+  return childPayloads(value, semantics).some((payload) =>
+    matchesIdleFailure(payload, semantics, depth + 1, seen),
+  );
 }
 
 /**
  * Detects an idle failure carrying an empty result (the empty-dispatch
  * contract violation), structured or serialized.
+ *
+ * Defaults to the failure-class semantics; callers with stricter historical
+ * semantics pass their own {@link IdleFailureSemantics}.
  */
-function isIdleFailedEmptyContent(value: unknown, depth = 0, seen = new Set<unknown>()): boolean {
-  if (depth > 4) return false;
-  if (typeof value === "string") {
-    const idleFailed = /["']?idle_outcome["']?\s*[:=]\s*["']?failed/i.test(value);
-    const empty = /["']?content["']?\s*[:=]\s*\[\s*\]/i.test(value);
-    return idleFailed && empty;
-  }
-  if (!isRecord(value) || seen.has(value)) return false;
-  seen.add(value);
-  const idle = value.idle_outcome ?? value.idleOutcome;
-  const idleFailed =
-    idle === "failed" ||
-    value.outcome === "failed" ||
-    (value.type === "idle_outcome" && value.outcome === "failed") ||
-    (value.kind === "idle_outcome" && value.outcome === "failed");
-  if (idleFailed && hasEmptyContentField(value)) return true;
-  for (const key of ["result", "error", "data", "payload", "event", "cause"]) {
-    if (key in value && isIdleFailedEmptyContent(value[key], depth + 1, seen)) return true;
-  }
-  return false;
+export function isIdleFailedEmptyResult(
+  value: unknown,
+  semantics: IdleFailureSemantics = FAILURE_CLASS_SEMANTICS,
+): boolean {
+  return matchesIdleFailure(value, semantics, 0, new Set());
 }
 
 function collectText(value: unknown, depth = 0, seen = new Set<unknown>()): string {
@@ -139,6 +191,6 @@ export function classifyFailure(input: unknown): FailureClass {
   if (matchesAny(TRANSIENT_PATTERNS, text)) return "transient";
   // An idle failure with empty content is a transient empty result (retry once),
   // unless the payload text marks it contract/environment_blocked above.
-  if (isIdleFailedEmptyContent(input)) return "transient";
+  if (isIdleFailedEmptyResult(input)) return "transient";
   return "terminal";
 }

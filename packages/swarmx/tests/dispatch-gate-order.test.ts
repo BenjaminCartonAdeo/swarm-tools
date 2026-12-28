@@ -12,7 +12,7 @@ import { createLibSQLAdapter, type DatabaseAdapter } from "swarm-mail";
 
 import { gateBefore, type DispatchBeforeEvent } from "../src/dispatch";
 import { createMissionStateStore, type MissionStorageLike, type LegacyMissionStateStore } from "../src/state";
-import { DispatchGateError } from "../src/types";
+import { DispatchGateError, dispatchAgentList } from "../src/types";
 import { createFakeContext } from "./helpers";
 import { setupWorkUnitRuntime, type WorkUnitRuntime } from "../src/workunit/ports";
 import { assignCell, createMission } from "../src/workunit/mission";
@@ -128,8 +128,13 @@ function beforeEvent(input: Record<string, unknown>, overrides: Partial<Dispatch
   };
 }
 
-async function refusal(rig: Rig, event: DispatchBeforeEvent, runtime: WorkUnitRuntime = rig.workUnit): Promise<DispatchGateError> {
-  const error = await gateBefore(rig.store, event, runtime).catch((candidate: unknown) => candidate);
+async function refusal(
+  rig: Rig,
+  event: DispatchBeforeEvent,
+  runtime: WorkUnitRuntime = rig.workUnit,
+  store: LegacyMissionStateStore = rig.store,
+): Promise<DispatchGateError> {
+  const error = await gateBefore(store, event, runtime).catch((candidate: unknown) => candidate);
   expect(error).toBeInstanceOf(DispatchGateError);
   return error as DispatchGateError;
 }
@@ -268,6 +273,90 @@ describe("gate precedence", () => {
     const error = await refusal(rig, beforeEvent({ prompt: promptFor(OK) }));
     expect(error.reason).toBe("protocol_mismatch");
     expect(Array.isArray(error.details?.next_actions)).toBe(true);
+  });
+});
+
+describe("protocol consistency refusals", () => {
+  const OK_SPEC = {
+    key: "ok",
+    title: "ok",
+    description: "ok",
+    files: ["src/ok.ts"],
+    depends_on: [],
+    kind: "work" as const,
+  };
+
+  test("refuses an agent absent from the canonical roster at protocol check time", async () => {
+    const rig = await createRig();
+    const listAgents = rig.store.listAgents.bind(rig.store);
+    let calls = 0;
+    const store = {
+      ...rig.store,
+      listAgents: async () => {
+        calls += 1;
+        const agents = dispatchAgentList(await listAgents());
+        return calls >= 3 ? agents.filter((agent) => agent.id !== WORKER) : agents;
+      },
+    } as LegacyMissionStateStore;
+    const error = await refusal(rig, beforeEvent({ prompt: promptFor(OK) }), rig.workUnit, store);
+    expect(error.reason).toBe("protocol_mismatch");
+    expect(error.detail).toContain("not present in the canonical roster");
+  });
+
+  test("refuses a dispatch whose agent differs from the frozen spec agent", async () => {
+    const rig = await createRig();
+    await saveCellSpec(rig.db, {
+      cellId: OK,
+      missionPk: rig.missionPk,
+      specKey: "ok",
+      spec: OK_SPEC,
+      renderedPrompt: promptFor(OK),
+      agentCanonique: "some-other-agent",
+      waived: [],
+      createdAt: 1,
+    });
+    const error = await refusal(rig, beforeEvent({ prompt: promptFor(OK) }));
+    expect(error.reason).toBe("protocol_mismatch");
+    expect(error.detail).toContain("bound to agent some-other-agent");
+  });
+
+  test("refuses an agent that becomes hidden before the protocol check", async () => {
+    const rig = await createRig();
+    const listAgents = rig.store.listAgents.bind(rig.store);
+    let calls = 0;
+    const store = {
+      ...rig.store,
+      listAgents: async () => {
+        calls += 1;
+        const agents = dispatchAgentList(await listAgents());
+        return calls >= 3
+          ? agents.map((agent) => (agent.id === WORKER ? { ...agent, hidden: true } : agent))
+          : agents;
+      },
+    } as LegacyMissionStateStore;
+    const error = await refusal(rig, beforeEvent({ prompt: promptFor(OK) }), rig.workUnit, store);
+    expect(error.reason).toBe("protocol_mismatch");
+    expect(error.detail).toContain("hidden or primary");
+  });
+
+  test("refuses a native spec dispatched to an agent denied worker tools", async () => {
+    const rig = await createRig();
+    const listAgents = rig.store.listAgents.bind(rig.store);
+    const store = {
+      ...rig.store,
+      listAgents: async () =>
+        dispatchAgentList(await listAgents()).map((agent) =>
+          agent.id === WORKER
+            ? {
+                ...agent,
+                permissions: [{ action: "swarm_complete", resource: "swarm_complete", effect: "deny" as const }],
+              }
+            : agent,
+        ),
+    } as LegacyMissionStateStore;
+    const error = await refusal(rig, beforeEvent({ prompt: promptFor(OK) }), rig.workUnit, store);
+    expect(error.reason).toBe("protocol_mismatch");
+    expect(error.detail).toContain("is denied swarm_complete");
   });
 });
 

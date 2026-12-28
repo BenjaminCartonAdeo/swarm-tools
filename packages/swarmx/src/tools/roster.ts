@@ -18,7 +18,7 @@ import {
   type ToolExecuteContextLike,
   type ToolExecuteResult,
 } from "../types";
-import { optionalStringInput, parseCells, requireStringInput } from "./errors";
+import { optionalStringInput, parseCells, requireStringInput, type ParsedCell } from "./errors";
 import { loadRosterEntries, requireWorkUnitMissionScope } from "./runtime";
 
 async function assignWorkUnitCell(
@@ -91,6 +91,52 @@ export function refrozenAgentPrompt(
 }
 
 
+function tierAgentFor(roster: readonly RosterAgent[], tier: string | undefined): RosterAgent | undefined {
+  if (tier === undefined) return undefined;
+  return roster.find(
+    (entry) => (entry.id === tier || entry.name === tier) && !entry.hidden && entry.mode !== "primary",
+  );
+}
+
+function capabilitiesForAgent(
+  roster: readonly RosterAgent[],
+  agentID: string | null,
+): ReturnType<typeof agentCapabilities> | undefined {
+  if (agentID === null) return undefined;
+  const entry = roster.find((candidate) => candidate.id === agentID);
+  return entry === undefined ? undefined : agentCapabilities(entry);
+}
+
+function resolveOneCell(cell: ParsedCell, roster: readonly RosterAgent[], worker: string) {
+  // Tech hints take priority over tier: if the files indicate a specialized
+  // agent that exists in the roster, use it instead of the generic tier.
+  const techResolved = resolveAgent(
+    { title: cell.title, ...(cell.files === undefined ? {} : { files: cell.files }) },
+    roster,
+    worker,
+  );
+  const tierAgent = tierAgentFor(roster, cell.tier);
+  const resolved =
+    techResolved.agent !== null && techResolved.agent !== worker
+      ? techResolved
+      : tierAgent === undefined
+        ? techResolved
+        : {
+            agent: tierAgent.id,
+            rationale: `explicit tier ${cell.tier}: ${tierAgent.id}`,
+            needs_arbitration: false,
+            candidates: [tierAgent.id],
+          };
+  const capabilities = capabilitiesForAgent(roster, resolved.agent);
+  return {
+    ...(cell.beadID === undefined ? {} : { bead_id: cell.beadID }),
+    title: cell.title,
+    ...(cell.tier === undefined ? {} : { tier: cell.tier }),
+    ...resolved,
+    ...(capabilities === undefined ? {} : { capabilities }),
+  };
+}
+
 export async function runResolveAgent(
   runtime: SwarmxRuntime,
   context: ToolExecuteContextLike,
@@ -100,50 +146,7 @@ export async function runResolveAgent(
   const worker = optionalStringInput("swarm_resolve_agent", input, "swarm_worker") ?? SWARM_WORKER_AGENT_ID;
   const apply = input.apply === true;
   const roster = await loadRosterEntries("swarm_resolve_agent", runtime, context);
-
-  const results = cells.map((cell) => {
-    // Tech hints take priority over tier: if the files indicate a specialized
-    // agent that exists in the roster, use it instead of the generic tier.
-    const techResolved = resolveAgent(
-      { title: cell.title, ...(cell.files === undefined ? {} : { files: cell.files }) },
-      roster,
-      worker,
-    );
-    const tierAgent =
-      cell.tier === undefined
-        ? undefined
-        : roster.find(
-            (entry) =>
-              (entry.id === cell.tier || entry.name === cell.tier) &&
-              !entry.hidden &&
-              entry.mode !== "primary",
-          );
-    const resolved =
-      techResolved.agent !== null && techResolved.agent !== worker
-        ? techResolved
-        : tierAgent === undefined
-          ? techResolved
-          : {
-              agent: tierAgent.id,
-              rationale: `explicit tier ${cell.tier}: ${tierAgent.id}`,
-              needs_arbitration: false,
-              candidates: [tierAgent.id],
-            };
-    const resolvedCapabilities =
-      resolved.agent === null
-        ? undefined
-        : (() => {
-            const entry = roster.find((candidate) => candidate.id === resolved.agent);
-            return entry === undefined ? undefined : agentCapabilities(entry);
-          })();
-    return {
-      ...(cell.beadID === undefined ? {} : { bead_id: cell.beadID }),
-      title: cell.title,
-      ...(cell.tier === undefined ? {} : { tier: cell.tier }),
-      ...resolved,
-      ...(resolvedCapabilities === undefined ? {} : { capabilities: resolvedCapabilities }),
-    };
-  });
+  const results = cells.map((cell) => resolveOneCell(cell, roster, worker));
 
   if (apply) {
     for (const result of results) {
@@ -180,6 +183,27 @@ export async function runResolveAgent(
   };
 }
 
+export function rejectIfNotDispatchable(
+  tool: string,
+  entry: RosterAgent,
+  capabilities: ReturnType<typeof agentCapabilities>,
+): void {
+  if (entry.hidden || entry.mode === "primary") {
+    throw new LocalToolError(
+      tool,
+      "agent_not_dispatchable",
+      `agent "${entry.id}" is ${entry.hidden ? "hidden" : "primary"} and cannot receive subtasks`,
+    );
+  }
+  if (capabilities.closing_path === "none") {
+    throw new LocalToolError(
+      tool,
+      "agent_not_dispatchable",
+      `agent "${entry.id}" has no executable closing path and cannot receive subtasks`,
+    );
+  }
+}
+
 export async function runSetAgent(
   runtime: SwarmxRuntime,
   context: ToolExecuteContextLike,
@@ -200,21 +224,8 @@ export async function runSetAgent(
       [{ tool: "swarm_roster", why: "Read the exact canonical agent ids from the roster." }],
     );
   }
-  if (entry.hidden || entry.mode === "primary") {
-    throw new LocalToolError(
-      "swarm_set_agent",
-      "agent_not_dispatchable",
-      `agent "${entry.id}" is ${entry.hidden ? "hidden" : "primary"} and cannot receive subtasks`,
-    );
-  }
   const capabilities = agentCapabilities(entry);
-  if (capabilities.closing_path === "none") {
-    throw new LocalToolError(
-      "swarm_set_agent",
-      "agent_not_dispatchable",
-      `agent "${entry.id}" has no executable closing path and cannot receive subtasks`,
-    );
-  }
+  rejectIfNotDispatchable("swarm_set_agent", entry, capabilities);
   // Broker mode accepts agents that lack swarm tools: the coordinator records
   // their returned result through swarm_worker_result and reviews the diff.
   // Re-freeze the cell spec in one write so the persisted agent, protocol mode,
