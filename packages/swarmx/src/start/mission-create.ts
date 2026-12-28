@@ -397,7 +397,9 @@ export async function createdFromExisting(
   hash: string,
   referenceMode: boolean,
 ): Promise<StartMissionOutput> {
-  const specs = (await listCellSpecs(db, mission.id)).slice().sort((left, right) => left.createdAt - right.createdAt);
+  const specs = (await listCellSpecs(db, mission.id))
+    .filter((spec) => spec.specKey !== "consolidation")
+    .sort((left, right) => left.createdAt - right.createdAt);
   const cells = specs.map((spec) => ({
     cell: spec.spec,
     cellId: spec.cellId,

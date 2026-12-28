@@ -6,6 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { createLibSQLAdapter, type DatabaseAdapter } from "swarm-mail";
 import { formatReviewUnavailableMessage } from "../src/tools/review/effects.js";
 import { ensureWorkUnitSchema } from "../src/workunit/schema.js";
+import { reviewEffectPlan } from "../src/workunit/commands/review-plan.js";
 import {
   activeWaivers,
   blockReview,
@@ -69,6 +70,30 @@ describe("review unavailable message", () => {
       }
     });
   }
+});
+
+describe("review receipt satisfiability", () => {
+  test("an approval with a complete receipt is satisfiable without CLI output", () => {
+    const unit = {
+      id: "u-receipt",
+      fence: 4,
+      state: "IN_REVIEW",
+      review_by: "s-receipt",
+      worker_agent: "swarm/swarm-worker",
+      cell_id: "cell-receipt",
+      evidence_json: JSON.stringify({ summary: "done", filesTouched: ["src/a.ts"] }),
+      completion_amendment_json: null,
+      review_diff_hash: null,
+    };
+    const input = {
+      unitId: "u-receipt",
+      status: "approved" as const,
+      summary: "done",
+      projectPath: "/tmp/project",
+      receipt: { verification: { passed: true }, files_touched: ["src/a.ts"] },
+    };
+    expect(reviewEffectPlan(unit as never, input).decision.kind).toBe("approve");
+  });
 });
 
 describe("bounded review gate", () => {

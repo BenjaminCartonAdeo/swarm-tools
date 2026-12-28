@@ -12,6 +12,7 @@ import { emitDecision } from "../session-events.js";
 import { listMissions } from "./mission.js";
 import type { Mission } from "./schema.js";
 import { reapExpiredLeases } from "./store/unit.js";
+import { releaseOrphanedProjectLocks } from "./locks.js";
 
 const DEFAULT_STALE_MISSION_MS = 24 * 60 * 60 * 1000;
 
@@ -62,6 +63,14 @@ export async function drainOpenMissionEffects(
     await reapExpiredLeases(workUnit.db, { project: projectID });
   } catch (error) {
     log("startup-drain.reap", error, { project: projectID });
+  }
+
+  // Gates held by a dead owner session (build/cleanup locks, pending completion
+  // units) must not survive the process that owned them.
+  try {
+    await releaseOrphanedProjectLocks(workUnit.db, { project: projectID });
+  } catch (error) {
+    log("startup-drain.locks", error, { project: projectID });
   }
 
   for (const mission of missions) {

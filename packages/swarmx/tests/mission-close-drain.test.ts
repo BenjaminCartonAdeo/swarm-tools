@@ -237,4 +237,36 @@ describe("mission close drain and cell projection barrier", () => {
     expect(finished.state).toBe("ABANDONED");
     expect(finished.outcome).toBe("abandoned");
   });
+
+  test("abandon + reconcile releases the project build and cleanup gates", async () => {
+    const { db: adapter, mission } = await missionWithCells(["cell-a"]);
+    const now = Date.now();
+    await adapter.query(
+      `INSERT INTO swarmx_locks (name, token, owner_session, fence, acquired_at) VALUES
+         ('build:close-project', 'b', 'close-session', 1, ?),
+         ('cleanup:close-project', 'c', 'close-session', 2, ?)`,
+      [now, now],
+    );
+    const closing = await beginMissionClose(adapter, {
+      missionPk: mission.id,
+      expectedFence: Number(mission.fence),
+      ownerSessionId: mission.session_id,
+      intent: "abandon",
+    });
+    await finishMissionClose(adapter, {
+      missionPk: mission.id,
+      expectedFence: Number(closing.fence),
+      ownerSessionId: mission.session_id,
+    });
+    const { createMissionCommands } = await import("../src/workunit/commands.js");
+    const commands = createMissionCommands(adapter, {
+      host: { hostInstanceId: "h", hostname: "box", pid: process.pid },
+    });
+    await commands.reconcileMission(
+      { kind: "coordinator", sessionId: mission.session_id },
+      { missionPk: mission.id },
+    );
+    const locks = await adapter.query("SELECT name FROM swarmx_locks WHERE name LIKE '%close-project'");
+    expect(locks.rows).toHaveLength(0);
+  });
 });

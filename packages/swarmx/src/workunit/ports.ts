@@ -26,7 +26,7 @@ import { ensureWorkUnitSchema } from "./schema.js";
 import { migrateLegacyLifecycle, LegacyImportConflictError, LegacyMissionConflictError, type LegacyLifecycleStore } from "./migrate.js";
 import { logSwallowed } from "../log.js";
 import { listProjectLifecycleKeys, type MissionStorageLike } from "../state.js";
-import { acquireWorkUnitLock, CLEANUP_LOCK_STALE_MS, cleanupLockName, releaseWorkUnitLock } from "./locks.js";
+import { acquireWorkUnitLock, CLEANUP_LOCK_STALE_MS, cleanupLockName, isSessionAlive, releaseWorkUnitLock } from "./locks.js";
 import { completeDowngrade, getOrCreateHostInstanceId, hasLiveMission, isDowngradePending } from "./store.js";
 import { hiveFor } from "../hive-access.js";
 
@@ -112,13 +112,24 @@ export interface SetupWorkUnitRuntimeOptions extends WorkUnitMissionStoreOptions
 }
 
 /** PID liveness probe shared by plugin setup and CLI recovery. Never kills: signal 0 only. */
-export function isProcessAlive(pid: number): boolean {
+export function isPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
   } catch (error) {
     return isRecord(error) && error.code === "EPERM";
   }
+}
+
+/**
+ * Contract D liveness probe: accepts a sessionID (or a numeric PID, as used by
+ * the effect recovery seam). Numeric ids use signal 0; session ids resolve
+ * through the live-session registry in {@link isSessionAlive}.
+ */
+export function isProcessAlive(pid: number): boolean;
+export function isProcessAlive(sessionID: string): boolean;
+export function isProcessAlive(target: number | string): boolean {
+  return typeof target === "number" ? isPidAlive(target) : isSessionAlive(target);
 }
 
 /** Current host identity, reusing the stable per-hostname instance id persisted in the DB. */

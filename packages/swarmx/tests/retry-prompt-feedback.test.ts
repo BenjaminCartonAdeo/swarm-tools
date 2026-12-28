@@ -18,6 +18,7 @@ import { renderReviewFeedbackSection } from "../src/workunit/review-feedback-sec
 import { saveCellSpec, loadCellSpec } from "../src/workunit/specs";
 import type { CellSpec } from "../src/start/types";
 import { createFakeContext } from "./helpers";
+import { MAX_TRANSIENT_RETRIES } from "../src/tools/proxy-rules";
 
 const PROJECT = "proj";
 const SESSION = "ses-1";
@@ -387,5 +388,71 @@ describe("swarm_spawn_retry carries the previous review feedback", () => {
     expect(bullets).toHaveLength(12);
     // The unparsed shape would have rendered one JSON-string blob instead.
     expect(prompt).not.toContain('"[{\\"file\\"');
+  });
+});
+
+describe("swarm_spawn_retry policy", () => {
+  test("MAX_TRANSIENT_RETRIES is 3", () => {
+    expect(MAX_TRANSIENT_RETRIES).toBe(3);
+  });
+
+  test("a contract failure is never retried", async () => {
+    const rig = await createRig();
+    await seedOriginalSpec(rig);
+    await seedUnit(rig, { id: "unit-contract", state: "CHANGES_REQUESTED" });
+    await expect(
+      rig.retryTool.execute(
+        retryArgs({ failure_reason: "swarmx dispatch refused [prompt_mismatch]" }),
+        context(),
+      ),
+    ).rejects.toThrow(/never retried/);
+  });
+
+  test("an environment_blocked failure is never retried", async () => {
+    const rig = await createRig();
+    await seedOriginalSpec(rig);
+    await seedUnit(rig, { id: "unit-env", state: "CHANGES_REQUESTED" });
+    await expect(
+      rig.retryTool.execute(retryArgs({ failure_reason: "HTTP 401 Unauthorized" }), context()),
+    ).rejects.toThrow(/never retried/);
+  });
+
+  test("explicit failure_class contract is refused", async () => {
+    const rig = await createRig();
+    await seedOriginalSpec(rig);
+    await seedUnit(rig, { id: "unit-class", state: "CHANGES_REQUESTED" });
+    await expect(
+      rig.retryTool.execute(retryArgs({ failure_class: "contract" }), context()),
+    ).rejects.toThrow(/never retried/);
+  });
+
+  test("retry_count at the ceiling is refused", async () => {
+    const rig = await createRig();
+    await seedOriginalSpec(rig);
+    await seedUnit(rig, { id: "unit-ceiling", state: "CHANGES_REQUESTED" });
+    await expect(
+      rig.retryTool.execute(retryArgs({ retry_count: MAX_TRANSIENT_RETRIES }), context()),
+    ).rejects.toThrow(/MAX_TRANSIENT_RETRIES/);
+  });
+
+  test("attempt beyond the ceiling is refused", async () => {
+    const rig = await createRig();
+    await seedOriginalSpec(rig);
+    await seedUnit(rig, { id: "unit-attempt", state: "CHANGES_REQUESTED" });
+    await expect(
+      rig.retryTool.execute(retryArgs({ attempt: MAX_TRANSIENT_RETRIES + 1 }), context()),
+    ).rejects.toThrow(/MAX_TRANSIENT_RETRIES/);
+  });
+
+  test("a transient failure under the ceiling still retries", async () => {
+    const rig = await createRig();
+    await seedOriginalSpec(rig);
+    await seedUnit(rig, { id: "unit-transient", state: "CHANGES_REQUESTED" });
+    await expect(
+      rig.retryTool.execute(
+        retryArgs({ failure_reason: "HTTP 429 rate limited", retry_count: MAX_TRANSIENT_RETRIES - 1 }),
+        context(),
+      ),
+    ).resolves.toBeDefined();
   });
 });

@@ -7,6 +7,7 @@ import {
   assessVersionHandshake,
   collectWorkspaceVersions,
   runDoctor,
+  runProbe,
   type DoctorReport,
   type DoctorVersionSet,
 } from "../src/tools/inspect";
@@ -200,6 +201,26 @@ describe("runDoctor", () => {
 
     expect(output.ok).toBe(true);
     expect(output.unknown).toEqual(["cli", "installed-assets", "swarm-mail"]);
+  });
+
+  test("redacts secrets from doctor output", async () => {
+    const root = tempRoot();
+    writePackage(root, "swarmx", "swarmx", "1.2.3");
+    const runtime = fakeRuntime(root, async () => "0.63.2 token=supersecret");
+    const result = await runDoctor(runtime, { runtime_versions: { "swarm-mail": "1.11.2" } });
+    expect(result.content).not.toContain("supersecret");
+    expect(result.content).toContain("[REDACTED]");
+  });
+
+  test("runProbe redacts secrets from stdout and stderr", async () => {
+    const root = tempRoot();
+    const result = await runProbe(fakeRuntime(root), {
+      command: "printf 'token=supersecret\\nBearer abcdef123\\n'",
+    });
+    const text = `${result.content} ${JSON.stringify(result.output)}`;
+    expect(text).not.toContain("supersecret");
+    expect(text).not.toContain("abcdef123");
+    expect(text).toContain("[REDACTED]");
   });
 
   test("a failing `swarm --version` is unknown, not a thrown error", async () => {

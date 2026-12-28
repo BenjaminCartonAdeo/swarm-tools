@@ -12,6 +12,11 @@
 import type { DatabaseAdapter } from "swarm-mail";
 import { drainWorkUnitEffects } from "./effects.js";
 import { forceMissionClose } from "./effects.js";
+import { orphanUnitEffects } from "./effects/runner.js";
+import { emitDecision, type SessionEventSink } from "../session-events.js";
+import type { FailureClass } from "./failure-class.js";
+import { buildLockName, releaseWorkUnitLock } from "./locks.js";
+import { failActiveWorkUnit } from "./store/unit.js";
 import {
   assignCell as assignMissionCell,
   createMission,
@@ -53,6 +58,19 @@ import {
 
 export { effectiveCompletionFiles };
 export { MissionActorError } from "./commands/actors.js";
+
+declare module "./commands/types.js" {
+  interface MissionCommands {
+    failTransient(
+      actor: MissionActor,
+      input: { unitId: string; fence: number; failureClass: FailureClass; reason: string },
+    ): Promise<WorkUnit>;
+    failEnvironmentBlocked(
+      actor: MissionActor,
+      input: { unitId: string; fence: number; reason: string; environment: string },
+    ): Promise<WorkUnit>;
+  }
+}
 export { canonicalJson } from "./commands/json.js";
 export { ReviewPayloadError, ReviewReceiptRequiredError, reviewEffectPlan } from "./commands/review-plan.js";
 export { DEFAULT_RECONCILE_MAX_ATTEMPTS } from "./commands/reconcile.js";
@@ -75,8 +93,96 @@ export type {
   ReviewStatus,
 } from "./commands/types.js";
 
-export function createMissionCommands(db: DatabaseAdapter, opts: MissionCommandsOptions): MissionCommands {
+export function createMissionCommands(
+  db: DatabaseAdapter,
+  opts: MissionCommandsOptions & { readonly sessionEvents?: SessionEventSink },
+): MissionCommands {
   const { ownedMission, ownedUnit } = createMissionAccess(db);
+
+  /**
+   * Fails the live unit and orphans its effects. The same CAS clears the lease so
+   * the reaper can never emit a late `lease_expired` for this failure.
+   */
+  async function clearUnitLease(
+    unit: WorkUnit,
+    input: { fence: number; failureClass: FailureClass; reason: string; environment?: string; errorJson: string },
+  ): Promise<WorkUnit> {
+    const failed = await failActiveWorkUnit(db, {
+      unitId: unit.id,
+      fence: input.fence,
+      failureClass: input.failureClass,
+      reason: input.reason,
+      errorJson: input.errorJson,
+      ...(input.environment === undefined ? {} : { environment: input.environment }),
+    });
+    try {
+      await orphanUnitEffects(db, unit.id, input.reason);
+    } catch {
+      // swarmx: intentional-swallow the unit is already FAILED; effects orphaned best-effort
+    }
+    return failed;
+  }
+
+  /** Releases the project build/cleanup lock held by this unit's call token (best-effort). */
+  async function releaseUnitLockHost(unit: WorkUnit): Promise<void> {
+    try {
+      const lock = await db.query<{ fence: number }>(
+        "SELECT fence FROM swarmx_locks WHERE name = ? AND token = ?",
+        [buildLockName(unit.project), unit.call_id],
+      );
+      const row = lock.rows[0];
+      if (row !== undefined) {
+        await releaseWorkUnitLock(db, {
+          name: buildLockName(unit.project),
+          token: unit.call_id,
+          fence: Number(row.fence),
+        });
+      }
+    } catch {
+      // swarmx: intentional-swallow lock release is best-effort on dispatch failure
+    }
+  }
+
+  async function failUnit(
+    actor: MissionActor,
+    input: {
+      unitId: string;
+      fence: number;
+      failureClass: FailureClass;
+      reason: string;
+      environment?: string;
+    },
+  ): Promise<WorkUnit> {
+    const { unit, mission } = await ownedUnit(actor, input.unitId);
+    const errorJson = canonicalJson({
+      failure_class: input.failureClass,
+      reason: input.reason,
+      ...(input.environment === undefined ? {} : { environment: input.environment }),
+      ...(input.failureClass === "environment_blocked" ? { retry: 0 } : {}),
+    });
+    const failed = await clearUnitLease(unit, {
+      fence: input.fence,
+      failureClass: input.failureClass,
+      reason: input.reason,
+      errorJson,
+      ...(input.environment === undefined ? {} : { environment: input.environment }),
+    });
+    await releaseUnitLockHost(unit);
+    emitDecision(opts.sessionEvents, {
+      sessionID: actor.sessionId,
+      epicID: unit.cell_id ?? mission.epic_id ?? "",
+      decisionType: "dispatch_failed",
+      code: input.failureClass === "environment_blocked" ? "environment_blocked" : "dispatch_failed",
+      correlationId: unit.call_id,
+      payload: {
+        unit_id: unit.id,
+        failure_class: input.failureClass,
+        reason: input.reason,
+        ...(input.environment === undefined ? {} : { environment: input.environment }),
+      },
+    });
+    return failed;
+  }
 
   async function drain(unitId: string): Promise<void> {
     const ports = opts.ports?.();
@@ -191,6 +297,18 @@ export function createMissionCommands(db: DatabaseAdapter, opts: MissionCommands
       return failDispatch(db, { unitId: input.unitId, unitFence: input.unitFence, errorJson: canonicalJson(input.outcome.error) });
     },
     bindWorker,
+    async failTransient(actor, input) {
+      return failUnit(actor, { ...input });
+    },
+    async failEnvironmentBlocked(actor, input) {
+      return failUnit(actor, {
+        unitId: input.unitId,
+        fence: input.fence,
+        failureClass: "environment_blocked",
+        reason: input.reason,
+        environment: input.environment,
+      });
+    },
     async submit(actor, input) {
       requireWorker(actor, "Submit requires the bound worker actor");
       const unit = await getWorkUnit(db, input.unitId);

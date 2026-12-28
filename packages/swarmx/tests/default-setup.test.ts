@@ -216,6 +216,39 @@ describe("default setup: SQL build lock through shell hooks", () => {
     expect(await lockTokens(r.db)).toEqual([]);
   });
 
+  test("a lock owned by a dead session is released so a new build can start", async () => {
+    const r = await rig();
+    await r.db.query(
+      "INSERT INTO swarmx_locks (name, token, owner_session, fence, acquired_at) VALUES (?, ?, ?, 1, ?)",
+      ["build:proj-default-setup-lock", "call-dead", "ses-dead-owner", Date.now()],
+    );
+    await r.before("call-live");
+    expect(await lockTokens(r.db)).toEqual(["call-live"]);
+    await r.after("call-live");
+    expect(await lockTokens(r.db)).toEqual([]);
+  });
+
+  test("a lock owned by a dead numeric pid is released", async () => {
+    const r = await rig();
+    await r.db.query(
+      "INSERT INTO swarmx_locks (name, token, owner_session, fence, acquired_at) VALUES (?, ?, ?, 1, ?)",
+      ["build:proj-default-setup-lock", "call-dead-pid", "2147483647", Date.now()],
+    );
+    await r.before("call-live");
+    expect(await lockTokens(r.db)).toEqual(["call-live"]);
+    await r.after("call-live");
+    expect(await lockTokens(r.db)).toEqual([]);
+  });
+
+  test("a lock owned by a live numeric pid is respected", async () => {
+    const r = await rig();
+    await r.db.query(
+      "INSERT INTO swarmx_locks (name, token, owner_session, fence, acquired_at) VALUES (?, ?, ?, 1, ?)",
+      ["build:proj-default-setup-lock", "call-live-pid", String(process.pid), Date.now()],
+    );
+    await expect(r.before("call-live")).rejects.toThrow(BUSY);
+  });
+
   test("a stale lock left by a missed release is reclaimed", async () => {
     const r = await rig();
     await r.before("call-a");

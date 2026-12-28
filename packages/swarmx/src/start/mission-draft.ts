@@ -41,7 +41,8 @@ import {
 } from "./mission-cells.js";
 import { importPlan } from "./plan-import.js";
 import type { PreflightCheck, PreflightPorts } from "./preflight.js";
-import { runPreflight } from "./preflight.js";
+import { environmentNextActionText, environmentNextActions, runPreflight } from "./preflight.js";
+import { redact } from "../cli/redact.js";
 import type { BudgetPlan } from "./rules.js";
 import { planBudget, validateCellSpecs } from "./rules.js";
 import type { CellSpec, StartFlags, Violation } from "./types.js";
@@ -198,15 +199,17 @@ async function assessDraft(
   });
   violations.push(...budgetViolations);
 
-  const preflight = await runPreflight(
-    {
-      root: deps.projectPath,
-      cells,
-      allowDirty: input.allow_dirty === true,
-      dirtyReason: input.dirty_reason,
-    },
-    deps.ports,
-  );
+  const preflight = (
+    await runPreflight(
+      {
+        root: deps.projectPath,
+        cells,
+        allowDirty: input.allow_dirty === true,
+        dirtyReason: input.dirty_reason,
+      },
+      deps.ports,
+    )
+  ).map((entry) => ({ ...entry, detail: redact(entry.detail) }));
   const blocking = preflight.filter((check) => !check.ok && check.severity === "block");
   const warnings = [...budget.warnings];
   for (const check of preflight) {
@@ -215,19 +218,46 @@ async function assessDraft(
   return { mode, agents, unresolved, budget, warnings, preflight, blocking };
 }
 
-function invalidRefusal(violations: Violation[], assessed: DraftAssessment): DraftRefusal | null {
+function invalidRefusal(
+  deps: DraftToolDeps,
+  violations: Violation[],
+  assessed: DraftAssessment,
+): DraftRefusal | null {
   if (assessed.blocking.length === 0 && violations.length === 0) return null;
+  if (assessed.blocking.length === 0) {
+    return {
+      status: "invalid",
+      violations,
+      warnings: assessed.warnings,
+      budget: assessed.budget,
+      preflight: assessed.preflight,
+      summary: `invalid: ${violations.length} violation(s); nothing was stored.`,
+      next_actions: [],
+    };
+  }
+  const blockedNames = assessed.blocking.map((check) => check.name);
+  const nextActions = environmentNextActions();
+  const nextAction = environmentNextActionText(blockedNames);
+  emitDecision(deps.runtime.sessionEvents, {
+    sessionID: deps.sessionId,
+    decisionType: "dispatch_refused",
+    code: "environment_blocked",
+    payload: {
+      source: "swarm_start_mission",
+      reason_code: "environment_blocked",
+      blocked: blockedNames,
+      next_action: nextAction,
+      next_actions: nextActions,
+    },
+  });
   return {
     status: "invalid",
     violations,
     warnings: assessed.warnings,
     budget: assessed.budget,
     preflight: assessed.preflight,
-    summary:
-      assessed.blocking.length > 0
-        ? `invalid: ${assessed.blocking.map((check) => check.name).join(", ")} blocked the draft; nothing was stored.`
-        : `invalid: ${violations.length} violation(s); nothing was stored.`,
-    next_actions: [],
+    summary: `invalid: ${blockedNames.join(", ")} blocked the draft; nothing was stored. ${nextAction}`,
+    next_actions: nextActions,
   };
 }
 
@@ -350,7 +380,7 @@ export async function buildDraft(deps: DraftToolDeps, input: StartMissionInput):
 
   const { task, cells } = await collectDraftInputs(deps, input, parsed, violations);
   const assessed = await assessDraft(deps, input, parsed, cells, violations);
-  const refused = invalidRefusal(violations, assessed);
+  const refused = invalidRefusal(deps, violations, assessed);
   if (refused !== null) return refused;
   const blocked = await openMissionRefusal(deps, assessed);
   if (blocked !== null) return blocked;

@@ -357,6 +357,7 @@ describe("swarm_start_mission", () => {
     const mission = await getMission(db, PROJECT, session);
     expect(mission).not.toBeNull();
     const specs = await listCellSpecs(db, mission!.id);
-    expect(specs.map((spec) => spec.specKey).sort()).toEqual(["api", "ui"]);
+    expect(specs.map((spec) => spec.specKey).sort()).toEqual(["api", "consolidation", "ui"]);
+    expect(specs.filter((spec) => spec.specKey === "consolidation")).toHaveLength(1);
   });
 });

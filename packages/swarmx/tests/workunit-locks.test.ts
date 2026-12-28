@@ -7,9 +7,12 @@ import {
   acquireWorkUnitLock,
   buildLockName,
   cleanupLockName,
+  isSessionAlive,
   isWorkUnitLockActive,
+  releaseOrphanedProjectLocks,
   releaseWorkUnitLock,
 } from "../src/workunit/locks";
+import { isProcessAlive } from "../src/workunit/ports";
 import { ensureWorkUnitSchema } from "../src/workunit/schema";
 
 let db: DatabaseAdapter;
@@ -78,5 +81,52 @@ describe("WorkUnit SQL lock", () => {
       acquireWorkUnitLock(db, { name, token: "c", ownerSession: "s3", now: 100, staleAfterMs: 10 }),
     ]);
     expect([x.acquired, y.acquired].filter(Boolean)).toHaveLength(1);
+  });
+
+  test("isProcessAlive(sessionID) treats live pids and registered sessions as alive", () => {
+    expect(isProcessAlive(process.pid)).toBe(true);
+    expect(isProcessAlive(String(process.pid))).toBe(true);
+    expect(isProcessAlive("ses-unknown-owner")).toBe(false);
+  });
+
+  test("a pid probe that raises EPERM is treated as alive, while ESRCH is dead", () => {
+    const originalKill = process.kill;
+    process.kill = ((pid: number) => {
+      const code = pid === 424242 ? "EPERM" : "ESRCH";
+      throw Object.assign(new Error(code), { code });
+    }) as typeof process.kill;
+    try {
+      expect(isSessionAlive("424242")).toBe(true);
+      expect(isSessionAlive("123456")).toBe(false);
+    } finally {
+      process.kill = originalKill;
+    }
+  });
+
+  test("releaseOrphanedProjectLocks frees dead-owner gates and keeps live ones", async () => {
+    const now = Date.now();
+    await db.query(
+      `INSERT INTO swarmx_locks (name, token, owner_session, fence, acquired_at) VALUES
+         (?, 'dead-token', 'ses-dead-owner', 1, ?),
+         (?, 'live-token', ?, 2, ?)`,
+      [buildLockName("proj"), now, cleanupLockName("proj"), String(process.pid), now],
+    );
+    const released = await releaseOrphanedProjectLocks(db, { project: "proj" });
+    expect(released.map((lock) => lock.name)).toEqual([buildLockName("proj")]);
+    expect(await isWorkUnitLockActive(db, { name: buildLockName("proj"), now, staleAfterMs: BUILD_LOCK_STALE_MS })).toBe(false);
+    expect(await isWorkUnitLockActive(db, { name: cleanupLockName("proj"), now, staleAfterMs: CLEANUP_LOCK_STALE_MS })).toBe(true);
+  });
+
+  test("force releases every build/cleanup gate (abandoned mission)", async () => {
+    const now = Date.now();
+    await db.query(
+      `INSERT INTO swarmx_locks (name, token, owner_session, fence, acquired_at) VALUES
+         (?, 't1', 'ses-owner', 1, ?), (?, 't2', 'ses-owner', 2, ?)`,
+      [buildLockName("proj"), now, cleanupLockName("proj"), now],
+    );
+    const released = await releaseOrphanedProjectLocks(db, { project: "proj", force: true });
+    expect(released).toHaveLength(2);
+    expect(await isWorkUnitLockActive(db, { name: buildLockName("proj"), now, staleAfterMs: BUILD_LOCK_STALE_MS })).toBe(false);
+    expect(await isWorkUnitLockActive(db, { name: cleanupLockName("proj"), now, staleAfterMs: CLEANUP_LOCK_STALE_MS })).toBe(false);
   });
 });

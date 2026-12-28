@@ -12,6 +12,11 @@ export type WorkerMutationDenial =
   | "not_owner"
   | "read_only_followup";
 
+/** True while the worker's completion is submitted and awaiting review. */
+export function isPendingCompletionState(unit: { readonly state: string }): boolean {
+  return unit.state === "SUBMITTED" || unit.state === "IN_REVIEW";
+}
+
 export async function workerMutationDenial(
   runtime: SwarmxRuntime,
   sessionID: string,
@@ -88,12 +93,18 @@ export async function workerMutationDenial(
           );
           bindingStatus = "bound";
           followup = bound.budget_charge === 0;
-        } else if (
-          (unit.state === "SUBMITTED" || unit.state === "IN_REVIEW") &&
-          unit.worker_session === sessionID
-        ) {
+        } else if (isPendingCompletionState(unit) && unit.worker_session === sessionID) {
           // Native pending completion: authoritative without any legacy store.
           return "pending_completion";
+        } else if (
+          (unit.state === "CHANGES_REQUESTED" ||
+            unit.state === "CANCELLED" ||
+            unit.state === "FAILED") &&
+          unit.worker_session === sessionID
+        ) {
+          // The completion is no longer pending: changes were requested or the
+          // unit ended, so the worker may mutate files again.
+          return undefined;
         } else {
           bindingStatus = unit.state === "REVOKED" ? "revoked" : "token_missing";
           followup = false;

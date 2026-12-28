@@ -178,6 +178,9 @@ describe("prompt integrity gate", () => {
     expect(error.message).toContain("bare cell marker");
     expect(error.message).toContain("swarmx_cell_specs");
     expect(error.message).toContain("swarmx-runbooks/references/prompt-mismatch.md");
+    const actions = error.details?.next_actions as Array<{ tool: string }> | undefined;
+    expect(actions?.some((action) => action.tool === "subagent")).toBe(true);
+    expect(actions?.some((action) => action.tool === "swarm_subtask_prompt")).toBe(true);
   });
 
   test("a prompt over 64 KB passes without a size cap", async () => {

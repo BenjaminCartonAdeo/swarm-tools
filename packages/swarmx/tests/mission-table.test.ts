@@ -94,6 +94,16 @@ describe("renderCellWaves", () => {
     expect(renderCellWaves(parallel)).toBe("Vagues : V1 = a, b (parallèle) → V2 = c");
   });
 
+  test("renders the frozen consolidation spec row with the other mission cells", () => {
+    const rows: readonly MissionTableCell[] = [
+      ...ROWS,
+      { key: "consolidation", title: "Consolidate epic", agent: "swarm/swarm-worker", kind: "work", depends_on: [] },
+    ];
+    const table = renderCellTable(rows);
+    expect(table).toContain("| 5 | consolidation — Consolidate epic | swarm/swarm-worker | work | – | – |");
+    expect(renderCellWaves(rows)).toContain("consolidation");
+  });
+
   test("handles cycles and unknown dependencies without hanging", () => {
     const cyclic: readonly MissionTableCell[] = [
       { key: "a", agent: "worker", kind: "work", depends_on: ["b", "ghost"] },

@@ -172,6 +172,30 @@ describe("startup drain", () => {
     expect(row.rows[0]?.state).toBe("OPEN");
   });
 
+  test("a failing orphan-lock release is logged and does not propagate", async () => {
+    const db = await seedUnit([], { project: P, sessionId: "ses_locks", missionState: "FINISHED" });
+    const workUnit = await setupWorkUnitRuntime(db, { projectID: P });
+    const failingDb = {
+      query: async (sql: string, args?: unknown[]) => {
+        if (sql.includes("swarmx_locks")) throw new Error("orphan lock failure");
+        return db.query(sql, args);
+      },
+    } as unknown as typeof workUnit.db;
+    const logged: Array<{ label: string; error: unknown }> = [];
+    await drainOpenMissionEffects(
+      {
+        workUnit: { ...workUnit, db: failingDb, createEffectPorts: () => undefined },
+        projectID: P,
+        sessionEvents: { emit: () => undefined },
+        runTool: async () => ({ ok: true }),
+      } as unknown as SwarmxRuntime,
+      (label, error) => logged.push({ label, error }),
+    );
+    const lockFailure = logged.find((entry) => entry.label === "startup-drain.locks");
+    expect(lockFailure).toBeDefined();
+    expect(String(lockFailure?.error)).toContain("orphan lock failure");
+  });
+
   test("a fresh OPEN mission emits no stale decision", async () => {
     const db = await seedUnit([], { project: P, sessionId: "ses_fresh", missionState: "OPEN", missionPk: "mission-fresh" });
     const now = Date.now();

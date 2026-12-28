@@ -23,7 +23,7 @@ import { loadCellSpec, listCellSpecs, type CellSpecRow } from "./specs";
 import { derivedCellStatus } from "./derived-status";
 import { cellMarker, normalizePrompt } from "../start/prompt";
 import { asRecord } from "../start/mission-cells";
-import { agentMissingWorkerTools } from "../roster";
+import { agentMissingWorkerTools, agentProtocolMode, canonicalAgentID } from "../roster";
 
 /** Name of the V2 tool that dispatches a subtask to an agent. */
 export const DISPATCH_TOOL_NAME = "subagent";
@@ -152,12 +152,19 @@ async function requireDispatchableAgent(
   agentID: string,
 ): Promise<DispatchAgentInfo> {
   const roster = dispatchAgentList(await store.listAgents());
-  const found = roster.find((agent) => agent.id === agentID);
+  const canonicalID = canonicalAgentID(roster, agentID);
+  const found =
+    canonicalID === undefined ? undefined : roster.find((agent) => agent.id === canonicalID);
   if (found === undefined) {
     throw new DispatchGateError(
       "agent_unknown",
       undefined,
       `agent "${agentID}" is not in the roster; no fallback agent is applied`,
+      {
+        next_actions: [
+          { tool: "swarm_roster", why: "List dispatchable agent ids and their capabilities." },
+        ],
+      },
     );
   }
   if (found.hidden || found.mode === "primary") {
@@ -252,6 +259,17 @@ function enforcePromptIntegrity(input: unknown, marker: CellMarker, spec: CellSp
       got_length: normalized.length,
       recovery: "bare_marker",
       runbook: PROMPT_MISMATCH_RUNBOOK,
+      next_actions: [
+        {
+          tool: "subagent",
+          why: "Resend the bare cell marker alone; the gate injects the stored rendered prompt.",
+        },
+        {
+          tool: "swarm_subtask_prompt",
+          args: { bead_id: marker.cellID },
+          why: "Copy the frozen rendered prompt verbatim from swarmx_cell_specs.",
+        },
+      ],
     },
   );
 }
@@ -273,6 +291,12 @@ function assertFollowUpBound(sessionID: string, units: readonly UnitRow[], marke
     "followup_session_mismatch",
     marker.cellID,
     `session ${sessionID} is not bound to a live worker of this cell; dispatch a new worker or check swarm_status`,
+    {
+      next_actions: [
+        { tool: "swarm_mission_status", why: "Check the live worker session bound to this cell." },
+        { tool: "subagent", why: "Dispatch a new worker without a sessionID." },
+      ],
+    },
   );
 }
 
@@ -450,7 +474,100 @@ async function assertPromptIntegrity(context: GateContext): Promise<void> {
  * required tools (it could never call `swarm_complete`), nor dispatch a cell
  * whose spec was refused.
  */
-function assertProtocolConsistent(context: GateContext): void {
+interface SpecAgentResolution {
+  readonly canonicalID: string | undefined;
+  readonly entry: DispatchAgentInfo | undefined;
+}
+
+async function parseSpecAgent(context: GateContext, agent: DispatchAgentInfo): Promise<SpecAgentResolution> {
+  const roster = dispatchAgentList(await context.legacyStore.listAgents());
+  const canonicalID = canonicalAgentID(roster, agent.id);
+  const entry =
+    canonicalID === undefined ? undefined : roster.find((candidate) => candidate.id === canonicalID);
+  return { canonicalID, entry };
+}
+
+function assertAgentMatchesSpec(
+  marker: CellMarker,
+  specRow: CellSpecRow,
+  agentID: string,
+  resolved: SpecAgentResolution,
+): DispatchAgentInfo {
+  if (resolved.entry === undefined) {
+    throw new DispatchGateError(
+      "protocol_mismatch",
+      marker.cellID,
+      `agent ${agentID} is not present in the canonical roster; re-resolve the agent with swarm_roster`,
+      { protocol_mode: specRow.protocolMode, agent: agentID },
+    );
+  }
+  if (specRow.agentCanonique !== null && resolved.canonicalID !== specRow.agentCanonique) {
+    throw new DispatchGateError(
+      "protocol_mismatch",
+      marker.cellID,
+      `the frozen cell spec is bound to agent ${specRow.agentCanonique} but the dispatch targets ${resolved.canonicalID}; re-assign the cell with swarm_set_agent`,
+      {
+        protocol_mode: specRow.protocolMode,
+        agent: resolved.canonicalID,
+        expected_agent: specRow.agentCanonique,
+        next_actions: [
+          { tool: "swarm_roster", why: "List the canonical agent ids." },
+          { tool: "swarm_set_agent", why: "Re-assign and refreeze the cell with the canonical agent." },
+        ],
+      },
+    );
+  }
+  return resolved.entry;
+}
+
+function assertProtocolModeMatches(marker: CellMarker, specRow: CellSpecRow, entry: DispatchAgentInfo): void {
+  const actualMode = agentProtocolMode(entry);
+  if (actualMode === "refused") {
+    throw new DispatchGateError(
+      "protocol_mismatch",
+      marker.cellID,
+      `agent ${entry.id} is hidden or primary and cannot run a frozen worker prompt`,
+      { protocol_mode: specRow.protocolMode, agent: entry.id },
+    );
+  }
+  if (specRow.protocolMode === "broker" && actualMode === "native") {
+    throw new DispatchGateError(
+      "protocol_mismatch",
+      marker.cellID,
+      `the frozen prompt is broker but agent ${entry.id} has native swarm tools; re-create the cell spec or assign a broker agent`,
+      {
+        protocol_mode: specRow.protocolMode,
+        agent: entry.id,
+        next_actions: [
+          { tool: "swarm_roster", why: "List agents and their capabilities." },
+          { tool: "swarm_set_agent", why: "Assign an agent matching the frozen protocol mode." },
+        ],
+      },
+    );
+  }
+}
+
+function assertNativeTools(marker: CellMarker, specRow: CellSpecRow, entry: DispatchAgentInfo): void {
+  if (specRow.protocolMode !== "native") return;
+  const missing = agentMissingWorkerTools(entry);
+  if (missing.length === 0) return;
+  throw new DispatchGateError(
+    "protocol_mismatch",
+    marker.cellID,
+    `the frozen prompt is native but agent ${entry.id} is denied ${missing.join(", ")}; assign a broker-capable agent with swarm_set_agent or re-create the cell spec`,
+    {
+      protocol_mode: specRow.protocolMode,
+      agent: entry.id,
+      missing_tools: missing,
+      next_actions: [
+        { tool: "swarm_roster", why: "List agents and their capabilities." },
+        { tool: "swarm_set_agent", why: "Assign a broker-capable agent to the cell." },
+      ],
+    },
+  );
+}
+
+async function assertProtocolConsistent(context: GateContext): Promise<void> {
   const { marker, specRow, agent } = context;
   if (specRow === null || agent === undefined) return;
   if (specRow.protocolMode === "refused") {
@@ -461,16 +578,10 @@ function assertProtocolConsistent(context: GateContext): void {
       { protocol_mode: specRow.protocolMode },
     );
   }
-  if (specRow.protocolMode !== "native") return;
-  const missing = agentMissingWorkerTools(agent);
-  if (missing.length > 0) {
-    throw new DispatchGateError(
-      "protocol_mismatch",
-      marker.cellID,
-      `the frozen prompt is native but agent ${agent.id} is denied ${missing.join(", ")}; assign a broker-capable agent with swarm_set_agent or re-create the cell spec`,
-      { protocol_mode: specRow.protocolMode, agent: agent.id, missing_tools: missing },
-    );
-  }
+  const resolved = await parseSpecAgent(context, agent);
+  const entry = assertAgentMatchesSpec(marker, specRow, agent.id, resolved);
+  assertProtocolModeMatches(marker, specRow, entry);
+  assertNativeTools(marker, specRow, entry);
 }
 
 /**
@@ -591,7 +702,7 @@ export async function assertGate(context: GateContext): Promise<void> {
   const nativeMission = await assertMissionGeneration(context);
   await assertAssignment(context, nativeMission);
   await assertPromptIntegrity(context);
-  assertProtocolConsistent(context);
+  await assertProtocolConsistent(context);
   await assertDependenciesDone(context, nativeMission.id);
   assertToken(context);
   await reserveOrReplay({ ...context, agent }, nativeMission.mission_id);
