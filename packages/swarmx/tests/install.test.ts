@@ -292,15 +292,30 @@ describe("swarmx doctor", () => {
     writeFileSync(join(target, "plugins/rtk.ts"), "// rtk\n");
     writeFileSync(
       join(target, "opencode.json"),
-      JSON.stringify({ permissions: [{ action: "*", effect: "allow" }], plugins: ["@dietrichgebert/ponytail"] }),
+      JSON.stringify({ permissions: [{ action: "*", resource: "*", effect: "allow" }], plugins: ["@dietrichgebert/ponytail"] }),
     );
     const result = await doctor({ target, assetsDir: resolveAssetsDir() });
     expect(result.ok).toBe(false);
     expect(result.issues?.some((issue) => issue.includes("plugins/ponytail.js"))).toBe(true);
     expect(result.issues?.some((issue) => issue.includes("plugins/rtk.ts"))).toBe(true);
-    expect(result.issues?.some((issue) => issue.includes("obsolete config"))).toBe(true);
+    expect(result.issues?.some((issue) => issue.includes("obsolete config"))).toBe(false);
     expect(existsSync(join(target, "plugins/ponytail.js"))).toBe(true);
     expect(existsSync(join(target, "plugins/rtk.ts"))).toBe(true);
+  });
+
+  test("flags the deprecated permission key but not the current permissions ruleset", async () => {
+    const target = tempTarget();
+    await install({ target, assetsDir: resolveAssetsDir() });
+    writeFileSync(
+      join(target, "opencode.json"),
+      JSON.stringify({ permissions: [{ action: "*", resource: "*", effect: "allow" }], plugins: ["@dietrichgebert/ponytail"] }),
+    );
+    const current = await doctor({ target, assetsDir: resolveAssetsDir() });
+    expect(current.issues?.some((issue) => issue.includes("permission"))).toBe(false);
+
+    writeFileSync(join(target, "opencode.json"), JSON.stringify({ permission: { "*": "allow" } }));
+    const deprecated = await doctor({ target, assetsDir: resolveAssetsDir() });
+    expect(deprecated.issues?.some((issue) => issue.includes('deprecated "permission"'))).toBe(true);
   });
 
   test("reports invalid opencode.json and local .js/.ts plugins", async () => {

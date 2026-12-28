@@ -583,9 +583,9 @@ function inspectOpencodeJson(target: string): string[] {
   try {
     const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
     const issues: string[] = [];
-    if (Array.isArray(parsed.permissions)) {
+    if (parsed.permission !== undefined && parsed.permission !== null) {
       issues.push(
-        'obsolete config: opencode.json uses legacy "permissions" array; migrate to "permission" (doctor does not rewrite it)',
+        'obsolete config: opencode.json uses deprecated "permission"; migrate to the "permissions" ruleset (doctor does not rewrite it)',
       );
     }
     const legacyPlugins = parsed.plugins;
