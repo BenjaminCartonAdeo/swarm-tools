@@ -241,6 +241,34 @@ describe("gate precedence", () => {
     const error = await refusal(rig, beforeEvent({ prompt: promptFor(DEPENDENT) }));
     expect(error.reason).toBe("dependency_not_done");
   });
+
+  test("a canonical agent alias is resolved to the roster canonical id", async () => {
+    const rig = await createRig();
+    const event = beforeEvent({ prompt: promptFor(OK), agent: "swarm-worker" });
+    await gateBefore(rig.store, event, rig.workUnit);
+    const rows = await rig.db.query<{ worker_agent: string }>(
+      "SELECT worker_agent FROM swarmx_work_units WHERE call_id = ?",
+      [event.id],
+    );
+    expect(rows.rows[0]?.worker_agent).toBe(WORKER);
+  });
+
+  test("a protocol mismatch carries next_actions", async () => {
+    const rig = await createRig();
+    await saveCellSpec(rig.db, {
+      cellId: OK,
+      missionPk: rig.missionPk,
+      specKey: "ok",
+      spec: { key: "ok", title: "ok", description: "ok", files: ["src/ok.ts"], depends_on: [], kind: "work" },
+      renderedPrompt: promptFor(OK),
+      protocolMode: "broker",
+      waived: [],
+      createdAt: 1,
+    });
+    const error = await refusal(rig, beforeEvent({ prompt: promptFor(OK) }));
+    expect(error.reason).toBe("protocol_mismatch");
+    expect(Array.isArray(error.details?.next_actions)).toBe(true);
+  });
 });
 
 describe("retry replay identity fields", () => {
@@ -370,6 +398,7 @@ describe("follow-up dispatch on an existing worker session", () => {
     });
     const error = await refusal(rig, event);
     expect(error.reason).toBe("followup_session_mismatch");
+    expect(Array.isArray(error.details?.next_actions)).toBe(true);
   });
 
   test("refuses a follow-up bound to a unit of another cell", async () => {

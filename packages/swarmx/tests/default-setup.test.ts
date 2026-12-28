@@ -216,6 +216,18 @@ describe("default setup: SQL build lock through shell hooks", () => {
     expect(await lockTokens(r.db)).toEqual([]);
   });
 
+  test("a lock owned by a dead session is released so a new build can start", async () => {
+    const r = await rig();
+    await r.db.query(
+      "INSERT INTO swarmx_locks (name, token, owner_session, fence, acquired_at) VALUES (?, ?, ?, 1, ?)",
+      ["build:proj-default-setup-lock", "call-dead", "ses-dead-owner", Date.now()],
+    );
+    await r.before("call-live");
+    expect(await lockTokens(r.db)).toEqual(["call-live"]);
+    await r.after("call-live");
+    expect(await lockTokens(r.db)).toEqual([]);
+  });
+
   test("a stale lock left by a missed release is reclaimed", async () => {
     const r = await rig();
     await r.before("call-a");

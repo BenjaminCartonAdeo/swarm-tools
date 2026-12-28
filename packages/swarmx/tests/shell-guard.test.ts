@@ -6,6 +6,43 @@
 import { describe, expect, test } from "bun:test";
 
 import { isSwarmCliToolCommand } from "../src/index";
+import { isBuildOrTestCommand } from "../src/hooks/shell-command";
+
+const buildCommands: readonly string[] = [
+  "mvn -pl packages/api test",
+  "./mvnw -pl core test",
+  "bun test src/",
+  "npm test -- --watch=false",
+  "npm run build",
+  "pnpm test",
+  "gradlew test",
+  "go test ./...",
+  "cargo build",
+  'sh -c "bun test"',
+];
+
+const nonBuildCommands: readonly string[] = [
+  'echo "bun test"',
+  'git commit -m "mvn test"',
+  "grep -rn 'npm test' .",
+  "mvn help:effective-pom",
+  "bun install",
+  "cat build.log",
+];
+
+describe("isBuildOrTestCommand", () => {
+  for (const command of buildCommands) {
+    test(`matches: ${command}`, () => {
+      expect(isBuildOrTestCommand(command)).toBe(true);
+    });
+  }
+
+  for (const command of nonBuildCommands) {
+    test(`ignores: ${command}`, () => {
+      expect(isBuildOrTestCommand(command)).toBe(false);
+    });
+  }
+});
 
 const denied: readonly string[] = [
   "swarm tool x",

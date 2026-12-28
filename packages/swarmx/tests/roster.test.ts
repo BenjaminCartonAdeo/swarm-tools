@@ -5,9 +5,23 @@
  * hints, tie handling and the absolute rule that `swarm-worker` is never a
  * silent default.
  */
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createInMemorySwarmMailLibSQL } from "swarm-mail";
 
-import { canonicalAgentID, listRoster, resolveAgent, type RosterAgent } from "../src/roster";
+import { hiveFor } from "../src/hive-access";
+import { asProjectPath } from "../src/project-path";
+import {
+  agentCapabilities,
+  agentProtocolMode,
+  canonicalAgentID,
+  listRoster,
+  resolveAgent,
+  unknownAgentCandidates,
+  type RosterAgent,
+} from "../src/roster";
+import { runSetAgent } from "../src/tools/roster";
+import { setupWorkUnitRuntime, type WorkUnitRuntime } from "../src/workunit/ports";
+import type { SwarmxRuntime } from "../src/types";
 
 function agent(overrides: Partial<RosterAgent> & Pick<RosterAgent, "id">): RosterAgent {
   return {
@@ -46,6 +60,86 @@ describe("canonicalAgentID", () => {
   test("returns undefined for an unknown agent", () => {
     expect(canonicalAgentID([agent({ id: "java-pro" })], "nope")).toBeUndefined();
     expect(canonicalAgentID([], "swarm-worker")).toBeUndefined();
+  });
+
+  test("resolves aliases by name and final path segment", () => {
+    const roster = [
+      agent({ id: "development/typescript-pro", name: "typescript-pro" }),
+      agent({ id: "swarm/swarm-worker", name: "swarm-worker" }),
+    ];
+    expect(canonicalAgentID(roster, "typescript-pro")).toBe("development/typescript-pro");
+    expect(canonicalAgentID(roster, "swarm-worker")).toBe("swarm/swarm-worker");
+  });
+});
+
+describe("capability contract", () => {
+  test("native, broker and refused map to an executable closing path", () => {
+    const native = agentCapabilities({ permissions: [{ action: "*", resource: "*", effect: "allow" }] });
+    expect(native.protocol_mode).toBe("native");
+    expect(native.closing_path).toBe("native_swarm_complete");
+
+    const broker = agentCapabilities({
+      permissions: [{ action: "*", resource: "*", effect: "deny" }],
+    });
+    expect(broker.protocol_mode).toBe("broker");
+    expect(broker.closing_path).toBe("broker_worker_result");
+
+    const refused = agentCapabilities({ mode: "primary" });
+    expect(refused.protocol_mode).toBe("refused");
+    expect(refused.closing_path).toBe("none");
+    expect(agentProtocolMode({ hidden: true })).toBe("refused");
+  });
+});
+
+describe("swarm_set_agent canonicalization", () => {
+  const PROJECT_PATH = asProjectPath("/tmp/swarmx-roster-canonical")!;
+  const PROJECT = "project-roster-canonical";
+  let swarmMail: Awaited<ReturnType<typeof createInMemorySwarmMailLibSQL>>;
+  let workUnit: WorkUnitRuntime;
+  let db: Awaited<ReturnType<typeof swarmMail.getDatabase>>;
+
+  beforeAll(async () => {
+    swarmMail = await createInMemorySwarmMailLibSQL("roster-canonical");
+    db = await swarmMail.getDatabase();
+    await hiveFor(db, PROJECT_PATH).runMigrations(PROJECT_PATH);
+    workUnit = await setupWorkUnitRuntime(db);
+  });
+
+  afterAll(async () => {
+    await swarmMail.close();
+  });
+
+  function runtimeWith(agents: RosterAgent[]): SwarmxRuntime {
+    return {
+      runTool: async () => {
+        throw new Error("must not spawn");
+      },
+      listAgents: async () => ({ data: agents }),
+      projectID: PROJECT,
+      projectPath: PROJECT_PATH,
+      workUnit,
+    };
+  }
+
+  test("unknown agent surfaces agent_unknown with roster candidates", async () => {
+    const runtime = runtimeWith([
+      agent({ id: "swarm/swarm-worker" }),
+      agent({ id: "java-pro" }),
+    ]);
+    await expect(
+      runSetAgent(
+        runtime,
+        { sessionID: "s-roster", agent: "build", messageID: "m", id: "c" },
+        { bead_id: "cell-x", agent: "does-not-exist" },
+      ),
+    ).rejects.toMatchObject({
+      code: "agent_unknown",
+      message: expect.stringContaining("java-pro"),
+    });
+    expect(unknownAgentCandidates([agent({ id: "swarm/swarm-worker" }), agent({ id: "java-pro" })])).toEqual([
+      "java-pro",
+      "swarm/swarm-worker",
+    ]);
   });
 });
 

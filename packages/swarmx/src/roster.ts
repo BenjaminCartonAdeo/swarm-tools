@@ -102,24 +102,64 @@ export function agentProtocolMode(
   return agentMissingWorkerTools(agent).length > 0 ? "broker" : "native";
 }
 
+/** How a dispatched agent can close its cell; `none` means it must never be dispatched. */
+export type WorkerClosingPath = "native_swarm_complete" | "broker_worker_result" | "none";
+
+/** Frozen capability snapshot of an agent, persisted as `capabilities_json`. */
+export interface AgentCapabilities {
+  readonly protocol_mode: AgentProtocolMode;
+  readonly required_worker_tools: readonly string[];
+  readonly missing_worker_tools: string[];
+  readonly closing_path: WorkerClosingPath;
+}
+
+/**
+ * Derives the executable closing path of an agent. Refused agents (hidden,
+ * primary, unknown) have no closing path and must not be dispatched.
+ */
+export function agentCapabilities(
+  agent: Pick<RosterAgent, "permissions"> & Partial<Pick<RosterAgent, "mode" | "hidden">>,
+): AgentCapabilities {
+  const protocol_mode = agentProtocolMode(agent);
+  const missing = agentMissingWorkerTools(agent);
+  return {
+    protocol_mode,
+    required_worker_tools: [...REQUIRED_WORKER_TOOLS],
+    missing_worker_tools: missing,
+    closing_path:
+      protocol_mode === "native"
+        ? "native_swarm_complete"
+        : protocol_mode === "broker"
+          ? "broker_worker_result"
+          : "none",
+  };
+}
+
+/** Sorted dispatchable roster ids offered when a requested agent is unknown. */
+export function unknownAgentCandidates(
+  roster: readonly RosterAgent[],
+): string[] {
+  return listRoster(roster)
+    .map((agent) => agent.id)
+    .sort();
+}
+
+/** Final path segment with case folded and separators normalized to dashes. */
+function identitySegment(value: string): string {
+  const segment = value.trim().toLowerCase().split("/").pop() ?? "";
+  return segment.replace(/[\s_]+/g, "-");
+}
+
 /** Finds a roster agent by canonical id, name or final path segment. */
 export function findRosterAgentByIdentity(
   roster: readonly RosterAgent[],
   agentID: string,
 ): RosterAgent | undefined {
-  const target = agentID.trim().toLowerCase();
+  const target = identitySegment(agentID);
   if (target.length === 0) return undefined;
-  const targetSegment = target.split("/").pop() ?? target;
-  return roster.find((agent) => {
-    const id = agent.id.toLowerCase();
-    const name = agent.name.toLowerCase();
-    return (
-      id === target ||
-      name === target ||
-      (id.split("/").pop() ?? id) === targetSegment ||
-      (name.split("/").pop() ?? name) === targetSegment
-    );
-  });
+  return roster.find(
+    (agent) => identitySegment(agent.id) === target || identitySegment(agent.name) === target,
+  );
 }
 
 /** Canonical roster id of an agent given by id, name or final path segment. */

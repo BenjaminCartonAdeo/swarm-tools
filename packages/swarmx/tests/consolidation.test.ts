@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createLibSQLAdapter } from "swarm-mail";
 import { ensureWorkUnitSchema } from "../src/workunit/schema";
 import { loadCellSpec, saveCellSpec } from "../src/workunit/specs";
-import { consolidationCellSpecInput } from "../src/tools/consolidation";
+import { consolidationCellSpecInput, consolidationSpecCellId } from "../src/tools/consolidation";
 
 describe("consolidation spec", () => {
   test("the consolidation cell spec is persisted and reloadable", async () => {
@@ -20,5 +20,9 @@ describe("consolidation spec", () => {
     } finally {
       await db.close?.();
     }
+  });
+
+  test("the stable frozen consolidation spec id is consolidation:<mission_id>", () => {
+    expect(consolidationSpecCellId("swarmx-abc")).toBe("consolidation:swarmx-abc");
   });
 });

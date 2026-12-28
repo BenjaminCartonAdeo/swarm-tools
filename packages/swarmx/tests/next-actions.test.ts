@@ -101,6 +101,54 @@ describe("nextActionsForUnit", () => {
     ]);
     expect(actions.map((action) => action.tool)).toContain("swarm_reconcile");
   });
+
+  test("every action carries a non-empty human next_action", () => {
+    for (const state of ALL_STATES) {
+      for (const action of nextActionsForUnit(unitAt(state), [])) {
+        expect(typeof action.next_action).toBe("string");
+        expect((action.next_action ?? "").trim().length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  test("FAILED(environment_blocked) is never offered a retry", () => {
+    const unit = {
+      ...unitAt("FAILED"),
+      attempt_no: 1,
+      error_json: JSON.stringify({ failure_class: "environment_blocked", reason: "artifactory 401" }),
+    };
+    const actions = nextActionsForUnit(unit, []);
+    expect(actions.map((action) => action.tool)).not.toContain("swarm_spawn_retry");
+    expect(actions.map((action) => action.tool)).toContain("swarm_reconcile");
+    expect(actions[0]?.next_action ?? "").toMatch(/human|prerequisite/i);
+  });
+
+  test("FAILED at the retry ceiling is not retried", () => {
+    const unit = {
+      ...unitAt("FAILED"),
+      attempt_no: 3,
+      error_json: JSON.stringify({ failure_class: "transient", reason: "429" }),
+    };
+    expect(nextActionsForUnit(unit, []).map((action) => action.tool)).not.toContain("swarm_spawn_retry");
+  });
+
+  test("CHANGES_REQUESTED with needs_changes and no issues does not fabricate an issue", () => {
+    const unit = {
+      ...unitAt("CHANGES_REQUESTED"),
+      review_verdict: "needs_changes",
+      review_feedback_json: JSON.stringify({ issues: [] }),
+    };
+    const actions = nextActionsForUnit(unit, []);
+    expect(actions.map((action) => action.tool)[0]).toBe("swarm_spawn_retry");
+    for (const action of actions) expect(action.why).not.toContain("First issue");
+  });
+
+  test("SUBMITTED at the retry ceiling offers swarm_cancel_completion", () => {
+    const unit = { ...unitAt("SUBMITTED"), attempt_no: 3 };
+    const actions = nextActionsForUnit(unit, []);
+    expect(actions[0]?.tool).toBe("swarm_review");
+    expect(actions.map((action) => action.tool)).toContain("swarm_cancel_completion");
+  });
 });
 
 describe("conflictAdvice", () => {

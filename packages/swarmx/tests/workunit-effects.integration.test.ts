@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { applyExternal, CRASH_EXIT_CODE, readLedger, type CrashBoundary } from "./fixtures/workunit-effect-crash-child.js";
 import { forceMissionClose, ForcedCloseNotAllowedError } from "../src/workunit/effects.js";
 import { createWorkUnitEffectPorts } from "../src/workunit/ports.js";
+import { createMissionCommands } from "../src/workunit/commands.js";
 import { LocalToolError } from "../src/types.js";
 import { asProjectPath } from "../src/project-path.js";
 
@@ -234,6 +235,34 @@ describe("work unit effect journal claims", () => {
       result: { stale: true },
     })).rejects.toBeInstanceOf(EffectClaimConflictError);
     expect((await readEffect(db)).state).toBe("in_flight");
+  });
+});
+
+describe("dispatch failure orphans live effects", () => {
+  test("failTransient orphans pending effects and records the failure class", async () => {
+    const db = await createLibSQLAdapter({ url: ":memory:" });
+    databases.push(db);
+    await ensureWorkUnitSchema(db);
+    await db.query(
+      "INSERT INTO swarmx_missions (id, project, session_id, mission_id, state, fence, created_at, updated_at) VALUES ('mission-1', 'project', 'session', 'mission', 'OPEN', 1, 0, 0)",
+    );
+    await db.query(
+      "INSERT INTO swarmx_work_units (id, project, mission_pk, call_id, cell_id, idem_key, attempt_no, state, fence, lease_expires_at, heartbeat_at, created_at, updated_at) VALUES ('unit-1', 'project', 'mission-1', 'call-1', 'cell-1', 'idem-1', 1, 'BOUND', 2, ?, 1, 0, 0)",
+      [Date.now() + 60_000],
+    );
+    await db.query(
+      "INSERT INTO swarmx_effects (effect_id, unit_id, kind, mandatory, unit_fence, state, attempt, updated_at) VALUES ('eff-pending', 'unit-1', 'consolidate', 1, 2, 'pending', 0, 0)",
+    );
+    const commands = createMissionCommands(db, { host: HOST });
+    const failed = await commands.failTransient(
+      { kind: "coordinator", sessionId: "session" },
+      { unitId: "unit-1", fence: 2, failureClass: "transient", reason: "provider error" },
+    );
+    expect(failed).toMatchObject({ state: "FAILED", lease_expires_at: null, heartbeat_at: null });
+    expect(await readEffect(db, "eff-pending")).toMatchObject({
+      state: "orphaned",
+      error_json: JSON.stringify({ code: "provider error" }),
+    });
   });
 });
 

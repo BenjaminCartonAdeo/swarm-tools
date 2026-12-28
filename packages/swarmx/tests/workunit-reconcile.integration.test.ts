@@ -169,6 +169,56 @@ describe("reconcile stuck publish effects", () => {
     await expect(reconcileWith(db, ports, { sessionId: "intruder" })).rejects.toBeInstanceOf(MissionActorError);
     expect(ports.calls).toHaveLength(0);
   });
+
+  test("FAILED(environment_blocked) is left FAILED and never offered a retry", async () => {
+    const db = await seedUnit([], { unitState: "PUBLISHING" });
+    await db.query(
+      "UPDATE swarmx_work_units SET state = 'FAILED', error_json = ? WHERE id = 'unit-1'",
+      [JSON.stringify({ failure_class: "environment_blocked", reason: "artifactory 401" })],
+    );
+    const ports = fakePorts({ cells: [{ status: "open" }] });
+
+    const reports = await reconcileWith(db, ports);
+
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({ stateBefore: "FAILED", stateAfter: "FAILED", outcome: "needs_human" });
+    expect(reports[0]?.nextActions.map((action) => action.tool)).not.toContain("swarm_spawn_retry");
+    expect(reports[0]?.nextActions.every((action) => (action.next_action ?? "").length > 0)).toBe(true);
+    expect(ports.calls).toHaveLength(0);
+  });
+
+  test("a PUBLISHING effect failed environment_blocked is never retried", async () => {
+    const db = await seedUnit([
+      { effectId: "eff-c", kind: "backend_complete", mandatory: true, request: COMPLETE_REQUEST, state: "unknown" },
+    ]);
+    await db.query(
+      "UPDATE swarmx_effects SET error_json = ? WHERE effect_id = 'eff-c'",
+      [JSON.stringify({ failure_class: "environment_blocked", reason: "mcp down" })],
+    );
+    const ports = fakePorts({ cells: [{ status: "open" }] });
+
+    const [report] = await reconcileWith(db, ports);
+
+    expect(report?.outcome).toBe("needs_human");
+    expect(report?.stateAfter).toBe("PUBLISHING");
+    expect(ports.calls).toHaveLength(0);
+  });
+
+  test("reconcileMission releases a project build gate held by a dead owner session", async () => {
+    const db = await seedUnit([], { unitState: "PUBLISHING" });
+    await db.query(
+      "INSERT INTO swarmx_locks (name, token, owner_session, fence, acquired_at) VALUES ('build:proj', 't', 'ses-dead-owner', 1, 0)",
+    );
+    const commands = createMissionCommands(db, { host: HOST, ports: () => fakePorts() });
+
+    await commands.reconcileMission(
+      { kind: "coordinator", sessionId: "session" },
+      { missionPk: "mission-1" },
+    );
+
+    const locks = await db.query("SELECT name FROM swarmx_locks WHERE name = 'build:proj'");
+    expect(locks.rows).toHaveLength(0);
+  });
 });
 
 const CALL_CONTEXT = {

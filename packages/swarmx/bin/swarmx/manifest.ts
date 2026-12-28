@@ -455,11 +455,17 @@ function runtimeDependencyRemediation(target: string): string {
   return `cd ${JSON.stringify(target)} && ${command}`;
 }
 
+function bunOnPath(): boolean {
+  const proc = spawnSync("bun", ["--version"], { encoding: "utf8" });
+  return proc.error === undefined && proc.status === 0;
+}
+
 /** Message describing the missing runtime dependency and its exact remediation. */
 function runtimeDependencyIssue(target: string): string {
+  const bunNote = bunOnPath() ? "" : " (bun is not on PATH; install bun first)";
   return (
-    "missing runtime dependency: @libsql/client cannot be resolved from plugins/swarmx.js; " +
-    `the plugin will not load. Fix: ${runtimeDependencyRemediation(target)}`
+    "missing runtime dependency: @libsql/client cannot be resolved from plugins/swarmx.js" +
+    `${bunNote}; the plugin will not load. Fix: ${runtimeDependencyRemediation(target)}`
   );
 }
 
@@ -506,6 +512,74 @@ function ensureRuntimeDependency(target: string, opts: InstallOptions): string |
   if (runtimeDependencyResolved(target)) return undefined;
   const issue = runtimeDependencyIssue(target);
   return failure === undefined ? issue : `${issue} (bun install failed: ${failure})`;
+}
+
+const KNOWN_DUPLICATE_PLUGINS: Readonly<Record<string, string>> = {
+  "ponytail.js": "ponytail",
+  "ponytail.ts": "ponytail",
+  "rtk.ts": "rtk",
+  "rtk.js": "rtk",
+};
+
+function readConfiguredPlugins(target: string): string[] {
+  const path = join(target, "opencode.json");
+  if (!existsSync(path)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as { plugins?: unknown; plugin?: unknown };
+    const list = Array.isArray(parsed.plugins) ? parsed.plugins : Array.isArray(parsed.plugin) ? parsed.plugin : [];
+    return list.filter((entry): entry is string => typeof entry === "string");
+  } catch {
+    return [];
+  }
+}
+
+function pluginStem(name: string): string {
+  return basename(name).replace(/\.(?:[cm]?[jt]s)$/, "").toLowerCase();
+}
+
+/**
+ * Reports duplicate/obsolete plugin files (ponytail.js/rtk.ts) and legacy
+ * config shapes. Read-only: doctor never deletes or rewrites them.
+ */
+function diagnoseDuplicatePlugins(target: string): string[] {
+  const issues: string[] = [];
+  const pluginsDir = join(target, "plugins");
+  if (existsSync(pluginsDir)) {
+    const configured = readConfiguredPlugins(target).map(pluginStem);
+    const entries = readdirSync(pluginsDir).filter((name) => /\.(?:[cm]?[jt]s)$/.test(name));
+    for (const name of entries) {
+      if (name === "swarmx.js") continue;
+      const known = KNOWN_DUPLICATE_PLUGINS[name];
+      const stem = pluginStem(name);
+      const matchesConfig = configured.includes(stem) || (known !== undefined && configured.includes(known));
+      const sameStem = entries.filter((entry) => pluginStem(entry) === stem).length > 1;
+      if (known !== undefined || matchesConfig || sameStem) {
+        issues.push(
+          `duplicate plugin: plugins/${name} duplicates a configured or alternate plugin file (doctor does not delete it)`,
+        );
+      }
+    }
+  }
+  const configPath = join(target, "opencode.json");
+  if (existsSync(configPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+      if (Array.isArray(parsed.permissions)) {
+        issues.push(
+          'obsolete config: opencode.json uses legacy "permissions" array; migrate to "permission" (doctor does not rewrite it)',
+        );
+      }
+      const legacyPlugins = parsed.plugins;
+      if (Array.isArray(legacyPlugins) && legacyPlugins.some((entry) => typeof entry === "string" && /\.(?:js|ts)$/.test(entry))) {
+        issues.push(
+          'obsolete config: opencode.json "plugins" lists local .js/.ts files; configure plugin packages instead (doctor does not rewrite it)',
+        );
+      }
+    } catch {
+      issues.push("obsolete config: opencode.json is not valid JSON");
+    }
+  }
+  return issues;
 }
 
 export async function doctor(opts: InstallOptions = {}): Promise<CommandResult & { issues: string[] }> {
@@ -564,6 +638,9 @@ export async function doctor(opts: InstallOptions = {}): Promise<CommandResult &
       }
     }
   }
+
+  // Signal duplicate/obsolete plugin files and legacy config without deleting anything.
+  issues.push(...diagnoseDuplicatePlugins(target));
 
   return {
     ok: issues.length === 0,

@@ -17,10 +17,15 @@ import { createHash } from "node:crypto";
 import { hiveFor } from "../hive-access.js";
 import type { ProjectPath } from "../project-path.js";
 import {
+  agentCapabilities,
   canonicalAgentID,
+  findRosterAgentByIdentity,
   loadProtocolRoster,
   protocolModeForAgent,
   resolveWorkerProtocol,
+  SWARM_WORKER_AGENT_ID,
+  type AgentCapabilities,
+  type AgentProtocolMode,
   type ProtocolRosterRuntime,
 } from "../roster.js";
 import { emitDecision } from "../session-events.js";
@@ -117,6 +122,11 @@ export async function createMissionFromDraft(
   const { db, commands } = native;
   const { draft } = input;
   const hash = missionDraftHash(draft);
+  const missionId = `swarmx-${hash}`;
+  if (!isCanonicalMissionId(missionId)) {
+    throw new MissionIdValidationError(missionId);
+  }
+  const missionPk = `mission:${input.project}:${input.sessionId}:${missionId}`;
   const hive = hiveFor(db, input.projectPath);
   await hive.runMigrations(input.projectPath);
 
@@ -164,28 +174,9 @@ export async function createMissionFromDraft(
     }
   }
 
-  // 4. Mission row. `createMission` refuses a second live mission, so a rerun
-  //    reuses the row found under the deterministic primary key.
-  const missionId = `swarmx-${hash}`;
-  if (!isCanonicalMissionId(missionId)) {
-    throw new MissionIdValidationError(missionId);
-  }
-  const missionPk = `mission:${input.project}:${input.sessionId}:${missionId}`;
-  const existingMission = await getMissionByPk(db, missionPk);
-  const mission = existingMission ?? (await createMission(db, {
-    project: input.project,
-    sessionId: input.sessionId,
-    missionId,
-    epicId: epic.id,
-    mode: draft.mode,
-    budgetPolicy: budgetPolicyOf(draft),
-  }));
-  await db.query("UPDATE swarmx_missions SET meta_json = ? WHERE id = ?", [metaJsonOf(draft), mission.id]);
-
-  // 5. Frozen cell specs, prompt included.
   const workerProtocol = resolveWorkerProtocol(runtime.workerProtocol);
   const roster = await loadProtocolRoster(runtime as ProtocolRosterRuntime);
-  for (const spec of draft.cells) {
+  const prepared = draft.cells.map((spec) => {
     const cellId = byKey.get(spec.key);
     if (cellId === undefined) throw new Error(`missing cell for key ${spec.key}`);
     const requested = input.agents[spec.key] ?? spec.agent ?? "";
@@ -195,20 +186,47 @@ export async function createMissionFromDraft(
     // default. With a roster, the mode is resolved once here and persisted with
     // the frozen prompt: a tool-denied agent gets the broker contract, and a
     // hidden/primary/unknown agent refuses the whole creation (no dispatch).
-    const protocolMode =
+    const protocolMode: AgentProtocolMode =
       roster === undefined || agent.trim().length === 0
         ? "native"
         : protocolModeForAgent(roster, agent);
     if (protocolMode === "refused") {
       throw new AgentNotDispatchableError(spec.key, agent);
     }
+    const entry = roster === undefined ? undefined : findRosterAgentByIdentity(roster, agent);
+    const capabilities: AgentCapabilities | null = entry === undefined ? null : agentCapabilities(entry);
+    return { spec, cellId, agent, protocolMode, capabilities };
+  });
+
+  const consolidationCellId = `consolidation:${missionId}`;
+  const consolidationAgentEntry =
+    roster === undefined ? undefined : findRosterAgentByIdentity(roster, SWARM_WORKER_AGENT_ID);
+  const consolidationAgent = consolidationAgentEntry?.id ?? SWARM_WORKER_AGENT_ID;
+  const consolidationProtocolMode: AgentProtocolMode =
+    consolidationAgentEntry === undefined ? "native" : agentCapabilities(consolidationAgentEntry).protocol_mode;
+  const consolidationCapabilities =
+    consolidationAgentEntry === undefined ? null : agentCapabilities(consolidationAgentEntry);
+  const consolidationSpec: CellSpec = {
+    key: "consolidation",
+    title: `Consolidate ${epic.id}`,
+    description: `Merge, summarize and verify the work of epic ${epic.id}.`,
+    files: [],
+    depends_on: [],
+    agent: consolidationAgent,
+    kind: "work",
+  };
+  const now = Date.now();
+
+  // 4. Frozen specs BEFORE the mission row: an OPEN mission can therefore never
+  //    exist without its full frozen spec set (cells + consolidation).
+  for (const { spec, cellId, agent, protocolMode, capabilities } of prepared) {
     await saveCellSpec(db, {
       cellId,
-      missionPk: mission.id,
+      missionPk,
       specKey: spec.key,
-      spec,
+      spec: { ...spec, agent },
       renderedPrompt: renderCellPrompt({
-        spec,
+        spec: { ...spec, agent },
         cellId,
         epicId: epic.id,
         workerProtocol,
@@ -217,20 +235,51 @@ export async function createMissionFromDraft(
         attempt: 1,
       }),
       protocolMode,
+      agentCanonique: roster === undefined ? null : agent,
+      capabilities,
       waived: [],
-      createdAt: Date.now(),
+      createdAt: now,
     });
   }
+  await saveCellSpec(db, {
+    cellId: consolidationCellId,
+    missionPk,
+    specKey: "consolidation",
+    spec: consolidationSpec,
+    renderedPrompt: renderCellPrompt({
+      spec: consolidationSpec,
+      cellId: consolidationCellId,
+      epicId: epic.id,
+      workerProtocol,
+      protocolMode: consolidationProtocolMode,
+      perCellIterations: draft.perCellIterations,
+      attempt: 1,
+    }),
+    protocolMode: consolidationProtocolMode,
+    agentCanonique: roster === undefined ? null : consolidationAgent,
+    capabilities: consolidationCapabilities,
+    waived: [],
+    createdAt: now,
+  });
+
+  // 5. Mission row. `createMission` refuses a second live mission, so a rerun
+  //    reuses the row found under the deterministic primary key.
+  const existingMission = await getMissionByPk(db, missionPk);
+  const mission = existingMission ?? (await createMission(db, {
+    project: input.project,
+    sessionId: input.sessionId,
+    missionId,
+    epicId: epic.id,
+    mode: draft.mode,
+    budgetPolicy: budgetPolicyOf(draft),
+    consolidation: { epicID: epic.id, cellID: consolidationCellId, status: "pending", createdAt: now },
+  }));
+  await db.query("UPDATE swarmx_missions SET meta_json = ? WHERE id = ?", [metaJsonOf(draft), mission.id]);
 
   // 6. Agent assignments (upsert on project + cell).
   const coordinator = { kind: "coordinator" as const, sessionId: input.sessionId };
   const created: CreatedMission["cells"] = [];
-  for (const spec of draft.cells) {
-    const cellId = byKey.get(spec.key);
-    if (cellId === undefined) throw new Error(`missing cell for key ${spec.key}`);
-    const requested = input.agents[spec.key] ?? spec.agent ?? "";
-    const canonicalID = roster === undefined ? undefined : canonicalAgentID(roster, requested);
-    const agent = canonicalID ?? requested;
+  for (const { spec, cellId, agent } of prepared) {
     if (agent.trim().length > 0) {
       await commands.assignCell(coordinator, { missionPk: mission.id, cellId, agent });
     }

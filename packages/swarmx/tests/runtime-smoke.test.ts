@@ -913,6 +913,19 @@ describe("mission gate → settle sequence", () => {
     }
   });
 
+  test("protected OpenCode config edits stay denied for revoked workers", async () => {
+    const rig = await createRig({ agents: GATE_AGENTS });
+    const { homedir } = await import("node:os");
+    const { join } = await import("node:path");
+    await expect(rig.ctx.permission.assert({
+      sessionID: "ses-unbound",
+      agent: "swarm/swarm-worker",
+      source: { type: "tool", messageID: "msg-config", id: "call-config-edit" },
+      action: "edit",
+      resources: [join(homedir(), ".config", "opencode", "opencode.json")],
+    })).rejects.toThrow("worker dispatch capability is revoked, unbound, or not owned by this session");
+  });
+
   test("swarmx rejects completion overrides from all callers", async () => {
     for (const [index, agent] of ["build", "swarm/swarm-coordinator"].entries()) {
       const rig = await createRig({ agents: GATE_AGENTS });

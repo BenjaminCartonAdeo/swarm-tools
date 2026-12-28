@@ -283,6 +283,39 @@ describe("swarmx doctor", () => {
     expect(issue).toBeDefined();
     expect(issue).toContain(`cd ${JSON.stringify(target)} && bun install --frozen-lockfile`);
   });
+
+  test("reports duplicate ponytail.js/rtk.ts plugin files and obsolete config without deleting them", async () => {
+    const target = tempTarget();
+    await install({ target, assetsDir: resolveAssetsDir() });
+    mkdirSync(join(target, "plugins"), { recursive: true });
+    writeFileSync(join(target, "plugins/ponytail.js"), "// ponytail\n");
+    writeFileSync(join(target, "plugins/rtk.ts"), "// rtk\n");
+    writeFileSync(
+      join(target, "opencode.json"),
+      JSON.stringify({ permissions: [{ action: "*", effect: "allow" }], plugins: ["@dietrichgebert/ponytail"] }),
+    );
+    const result = await doctor({ target, assetsDir: resolveAssetsDir() });
+    expect(result.ok).toBe(false);
+    expect(result.issues?.some((issue) => issue.includes("plugins/ponytail.js"))).toBe(true);
+    expect(result.issues?.some((issue) => issue.includes("plugins/rtk.ts"))).toBe(true);
+    expect(result.issues?.some((issue) => issue.includes("obsolete config"))).toBe(true);
+    expect(existsSync(join(target, "plugins/ponytail.js"))).toBe(true);
+    expect(existsSync(join(target, "plugins/rtk.ts"))).toBe(true);
+  });
+
+  test("flags bun missing from PATH with an actionable message", async () => {
+    const target = tempTarget(false);
+    const previousPath = process.env.PATH;
+    process.env.PATH = "";
+    try {
+      const result = await install({ target, assetsDir: resolveAssetsDir() });
+      expect(result.ok).toBe(false);
+      expect(result.issues?.[0]).toContain("bun");
+      expect(result.issues?.[0]).toContain("PATH");
+    } finally {
+      process.env.PATH = previousPath;
+    }
+  });
 });
 
 describe("swarmx uninstall", () => {

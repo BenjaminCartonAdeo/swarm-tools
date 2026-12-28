@@ -38,9 +38,12 @@ import {
 } from "./workspace";
 import { resolveWorkerProtocol } from "./roster";
 import { DEFAULT_WORKER_PROTOCOL } from "./worker-protocol-default";
-import { createDatabaseSessionEventAppend, createLedgerSessionEventSink, createSessionEventWriter } from "./session-events";
+import { createDatabaseSessionEventAppend, createLedgerSessionEventSink, createSessionEventWriter, emitDecision } from "./session-events";
+import { classifyFailure } from "./workunit/failure-class.js";
+import { findLiveUnitByWorkerSession } from "./workunit/store/unit.js";
+import { getMissionByPk } from "./workunit/store.js";
 import { TOKEN_PRESSURE_HOOK_NAME, createTokenWatchdog } from "./token-watchdog";
-import { extractCellMarker } from "./dispatch";
+import { environmentName, extractCellMarker } from "./dispatch";
 import {
   createMissionStateStore,
   createTombstoneGuardedStorage,
@@ -241,6 +244,54 @@ export function createSwarmxPlugin(overrides: SwarmxPluginOverrides = {}) {
       // Compaction hook: read-only projection of the mission, pushed as facts.
       await ctx.session.hook(COMPACTION_HOOK_NAME, async (event) => {
         await pushCompactionContribution(event, runtime, projectID);
+      });
+
+      // Idle hook: a worker session that goes idle with a failed outcome fails
+      // its bound unit immediately instead of waiting for the lease reaper.
+      await ctx.session.hook("experimental.idle", async (idleEvent) => {
+        if (workUnit === undefined) return;
+        const record = idleEvent as unknown as Record<string, unknown>;
+        const sessionID = typeof record.sessionID === "string" ? record.sessionID : undefined;
+        if (sessionID === undefined) return;
+        const idle = record.idle_outcome ?? record.idleOutcome;
+        const failed =
+          idle === "failed" ||
+          ((record.type === "idle_outcome" || record.kind === "idle_outcome") && record.outcome === "failed");
+        if (!failed) return;
+        try {
+          const unit = await findLiveUnitByWorkerSession(workUnit.db, sessionID);
+          if (unit === null || (unit.state !== "BOUND" && unit.state !== "RESERVED")) return;
+          const mission = await getMissionByPk(workUnit.db, unit.mission_pk);
+          if (mission === null) return;
+          const source = record.result ?? record;
+          const failureClass = classifyFailure(source);
+          const actor = { kind: "coordinator" as const, sessionId: mission.session_id };
+          if (failureClass === "environment_blocked") {
+            await workUnit.commands.failEnvironmentBlocked(actor, {
+              unitId: unit.id,
+              fence: unit.fence,
+              reason: "idle_outcome=failed",
+              environment: environmentName(source),
+            });
+          } else {
+            await workUnit.commands.failTransient(actor, {
+              unitId: unit.id,
+              fence: unit.fence,
+              failureClass,
+              reason: "idle_outcome=failed",
+            });
+          }
+          emitDecision(runtime.sessionEvents, {
+            sessionID: mission.session_id,
+            epicID: unit.cell_id ?? "",
+            decisionType: "idle_failed",
+            code: "idle_failed",
+            correlationId: unit.call_id,
+            payload: { unit_id: unit.id, failure_class: failureClass },
+          });
+        } catch (error) {
+          logSwallowed("swarmx:idle-outcome", error, { session: sessionID });
+        }
       });
     },
   });

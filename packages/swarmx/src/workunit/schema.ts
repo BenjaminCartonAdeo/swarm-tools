@@ -374,6 +374,7 @@ const schemaStatements = [
   `CREATE TABLE IF NOT EXISTS swarmx_cell_specs (
     cell_id TEXT PRIMARY KEY, mission_pk TEXT NOT NULL, spec_key TEXT NOT NULL,
     spec_json TEXT NOT NULL, rendered_prompt TEXT NOT NULL,
+    protocol_mode TEXT, agent_canonique TEXT, capabilities_json TEXT,
     waived_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS swarmx_mission_drafts (
@@ -453,6 +454,7 @@ type UpgradableColumn =
       ddl: "TEXT";
     }
   | { table: "swarmx_work_units"; column: "lease_expires_at" | "heartbeat_at" | "review_deadline_at"; ddl: "INTEGER" }
+  | { table: "swarmx_cell_specs"; column: "protocol_mode" | "agent_canonique" | "capabilities_json"; ddl: "TEXT" }
   | { table: "swarmx_legacy_assignments"; column: "mission_pk" | "agent" | "state"; ddl: "TEXT" }
   | { table: "swarmx_legacy_assignments"; column: "updated_at"; ddl: "INTEGER" };
 
@@ -475,6 +477,9 @@ const upgradableColumns: readonly UpgradableColumn[] = [
   { table: "swarmx_work_units", column: "review_deadline_at", ddl: "INTEGER" },
   { table: "swarmx_work_units", column: "completion_source", ddl: "TEXT" },
   { table: "swarmx_work_units", column: "protocol_mode", ddl: "TEXT" },
+  { table: "swarmx_cell_specs", column: "protocol_mode", ddl: "TEXT" },
+  { table: "swarmx_cell_specs", column: "agent_canonique", ddl: "TEXT" },
+  { table: "swarmx_cell_specs", column: "capabilities_json", ddl: "TEXT" },
   { table: "swarmx_legacy_assignments", column: "mission_pk", ddl: "TEXT" },
   { table: "swarmx_legacy_assignments", column: "agent", ddl: "TEXT" },
   { table: "swarmx_legacy_assignments", column: "state", ddl: "TEXT" },

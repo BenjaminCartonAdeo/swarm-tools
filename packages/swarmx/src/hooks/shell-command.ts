@@ -204,13 +204,43 @@ function closingBacktick(source: string, startIndex: number): number {
   return source.length - 1;
 }
 
+const MVN_PHASES = new Set(["test", "compile", "package", "verify", "install", "integration-test"]);
+const GRADLE_TASKS = new Set(["test", "build", "check"]);
+const SCRIPT_RUNNERS = new Set(["npm", "pnpm", "yarn", "bun"]);
+const SCRIPT_NAMES = new Set(["test", "build", "typecheck", "check"]);
+const GO_CARGO = new Set(["go", "cargo"]);
+
+function wordsStartBuildOrTest(words: readonly string[]): boolean {
+  let index = 0;
+  while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index] ?? "")) index += 1;
+  const executable = words[index];
+  if (executable === undefined) return false;
+  const name = (executable.split("/").at(-1) ?? "").toLowerCase();
+  if (SHELL_NAMES.has(name)) {
+    const payload = shellPayload(words, index);
+    return payload !== undefined && isBuildOrTestCommand(payload);
+  }
+  const rest = words.slice(index + 1).map((word) => word.toLowerCase());
+  if (name === "mvn" || name === "mvnw") {
+    return rest.some((word) => MVN_PHASES.has(word));
+  }
+  if (name === "gradle" || name === "gradlew") {
+    return rest.some((word) => GRADLE_TASKS.has(word));
+  }
+  if (SCRIPT_RUNNERS.has(name)) {
+    const subcommand = rest[0];
+    if (subcommand !== undefined && SCRIPT_NAMES.has(subcommand)) return true;
+    return subcommand === "run" && rest[1] !== undefined && SCRIPT_NAMES.has(rest[1]);
+  }
+  if (GO_CARGO.has(name)) {
+    return rest[0] !== undefined && SCRIPT_NAMES.has(rest[0]);
+  }
+  return false;
+}
+
 /** True for build/test invocations, which serialise on the project build lock. */
 export function isBuildOrTestCommand(command: string): boolean {
-  const normalized = command.toLowerCase();
-  return [
-    /\b(?:\.\/)?mvnw?\b.*\b(?:test|compile|package|verify|install)\b/,
-    /\b(?:\.\/)?gradlew?\b.*\b(?:test|build|check)\b/,
-    /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build|typecheck|check)\b/,
-    /\b(?:go|cargo)\s+(?:test|build|check)\b/,
-  ].some((pattern) => pattern.test(normalized));
+  const { commands, nested } = tokenizeShellCommands(command);
+  if (commands.some(wordsStartBuildOrTest)) return true;
+  return nested.some(isBuildOrTestCommand);
 }

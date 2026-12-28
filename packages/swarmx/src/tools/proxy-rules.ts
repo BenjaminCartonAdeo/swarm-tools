@@ -14,12 +14,15 @@ import { loadCellSpec, saveCellSpec } from "../workunit/specs";
 import type { CellSpec } from "../start/types.js";
 import { attachHistorySummary, injectHistoryContext, queryDecompositionHistory } from "../history";
 import {
+  agentProtocolMode,
+  canonicalAgentID,
   cellMarker,
   parseRetryRootCause,
   renderRetryRootCause,
   RetryCauseError,
   stripMarkers,
 } from "../roster";
+import { classifyFailure } from "../workunit/failure-class.js";
 import { emitViolation } from "../session-events";
 import {
   LocalToolError,
@@ -49,6 +52,9 @@ import {
 
 /** Root-cause argument names owned by the plugin; stripped before the backend call. */
 const RETRY_CAUSE_ARG_NAMES = ["failure_reason", "failed_command", "error_excerpt"] as const;
+
+/** Maximum transient retries per cell; contract/environment failures never retry. */
+export const MAX_TRANSIENT_RETRIES = 3;
 
 /**
  * Appends the root-cause section to the backend-generated retry prompt.
@@ -248,6 +254,40 @@ export async function runSpawnRetry(
   }
   const section = renderRetryRootCause(cause);
 
+  const failureText = [input.failure_reason, input.failed_command, input.error_excerpt]
+    .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    .join(" ");
+  const failureClass =
+    typeof input.failure_class === "string"
+      ? input.failure_class
+      : classifyFailure(failureText);
+  if (failureClass === "contract" || failureClass === "environment_blocked") {
+    throw new LocalToolError(
+      tool,
+      "conflict",
+      `retry refused: failure_class=${failureClass} is never retried; fix the contract or the environment prerequisite first`,
+      [
+        { tool: "swarm_mission_status", why: "Inspect the failed unit and its failure_class." },
+        { tool: "swarm_preflight", why: "Check environment prerequisites before retrying." },
+      ],
+    );
+  }
+  const retryCount =
+    typeof input.retry_count === "number" && Number.isFinite(input.retry_count)
+      ? input.retry_count
+      : Math.max(0, attempt - 1);
+  if (retryCount >= MAX_TRANSIENT_RETRIES) {
+    throw new LocalToolError(
+      tool,
+      "conflict",
+      `retry refused: retry_count=${retryCount} reached MAX_TRANSIENT_RETRIES (${MAX_TRANSIENT_RETRIES})`,
+      [
+        { tool: "swarm_mission_status", why: "Review the cell's attempts and failure causes." },
+        { tool: "swarm_reconcile", why: "Reconcile the mission after the retry ceiling is reached." },
+      ],
+    );
+  }
+
   const forwarded: Record<string, unknown> = { ...input };
   for (const field of RETRY_CAUSE_ARG_NAMES) delete forwarded[field];
 
@@ -364,17 +404,6 @@ async function isMissionCoordinator(
   return mission !== null && isLiveMission(mission);
 }
 
-function matchesAgentIdentity(requested: unknown, expected: string): boolean {
-  if (typeof requested !== "string") return false;
-  const normalize = (value: string) =>
-    value
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "");
-  return normalize(requested) === normalize(expected);
-}
-
 async function bindSwarmMailIdentity(
   runtime: SwarmxRuntime,
   context: ToolExecuteContextLike,
@@ -385,17 +414,19 @@ async function bindSwarmMailIdentity(
   if (callerID === undefined) {
     throw new LocalToolError("swarmmail_init", "runtime_unavailable", "the V2 caller identity is unavailable");
   }
-  const caller = (await loadRosterEntries("swarmmail_init", runtime, context)).find(
-    (agent) => agent.id === callerID,
-  );
+  const roster = await loadRosterEntries("swarmmail_init", runtime, context);
+  const canonicalCallerID = canonicalAgentID(roster, callerID);
+  const caller =
+    canonicalCallerID === undefined
+      ? undefined
+      : roster.find((agent) => agent.id === canonicalCallerID);
   if (caller === undefined) {
     throw new LocalToolError("swarmmail_init", "agent_unknown", "the V2 caller is not present in the agent roster");
   }
   const requestedName = input.agent_name;
   if (
     requestedName !== undefined &&
-    !matchesAgentIdentity(requestedName, caller.id) &&
-    !matchesAgentIdentity(requestedName, caller.name)
+    (typeof requestedName !== "string" || canonicalAgentID(roster, requestedName) !== caller.id)
   ) {
     throw new LocalToolError(
       "swarmmail_init",
@@ -535,6 +566,26 @@ async function runCompletionFlow(
   rejectCompletionOverrides(runtime, context, args);
   if (await isMissionCoordinator(runtime, context, "swarm_complete")) {
     throw new LocalToolError("swarm_complete", "conflict", "the coordinator closes reviewed cells through hive_close");
+  }
+  const callerID = context.agent;
+  if (callerID !== undefined) {
+    const roster = await loadRosterEntries("swarm_complete", runtime, context);
+    const canonicalID = canonicalAgentID(roster, callerID);
+    const caller =
+      canonicalID === undefined ? undefined : roster.find((agent) => agent.id === canonicalID);
+    if (caller !== undefined && agentProtocolMode(caller) === "broker") {
+      throw new LocalToolError(
+        "swarm_complete",
+        "conflict",
+        "this agent runs in broker mode and cannot call swarm_complete; finish with a final summary and let the coordinator record it through swarm_worker_result",
+        [
+          {
+            tool: "swarm_worker_result",
+            why: "The coordinator records a broker worker's returned result through swarm_worker_result.",
+          },
+        ],
+      );
+    }
   }
   let scope: Awaited<ReturnType<typeof requireAssignedWorkerScope>>;
   try {

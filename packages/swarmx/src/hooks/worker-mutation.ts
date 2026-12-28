@@ -94,6 +94,15 @@ export async function workerMutationDenial(
         ) {
           // Native pending completion: authoritative without any legacy store.
           return "pending_completion";
+        } else if (
+          (unit.state === "CHANGES_REQUESTED" ||
+            unit.state === "CANCELLED" ||
+            unit.state === "FAILED") &&
+          unit.worker_session === sessionID
+        ) {
+          // The completion is no longer pending: changes were requested or the
+          // unit ended, so the worker may mutate files again.
+          return undefined;
         } else {
           bindingStatus = unit.state === "REVOKED" ? "revoked" : "token_missing";
           followup = false;

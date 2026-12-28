@@ -18,7 +18,7 @@ import {
 } from "../src/start/mission-create";
 import { renderCellPrompt } from "../src/start/prompt";
 import { handleStartMission, type StartMissionInput } from "../src/start/mission-tool";
-import { runSetAgent } from "../src/tools/roster";
+import { runRoster, runSetAgent } from "../src/tools/roster";
 import { setupWorkUnitRuntime, type WorkUnitRuntime } from "../src/workunit/ports";
 import { loadCellSpec } from "../src/workunit/specs";
 import type { AgentPermissionRule, DispatchAgentInfo, SwarmxRuntime } from "../src/types";
@@ -320,6 +320,90 @@ describe("swarm_start_mission broker-mode acceptance", () => {
         attempt: 1,
       }),
     ).toThrow(RenderPromptError);
+  });
+
+  test("swarm_roster exposes the capability contract for each agent", async () => {
+    const result = await runRoster(
+      runtimeWith([allowedAgent, deniedAgent]),
+      { sessionID: "session-roster", agent: "build", messageID: "m", id: "c" },
+    );
+    const output = result.output as {
+      agents: {
+        id: string;
+        capabilities: {
+          protocol_mode: string;
+          closing_path: string;
+          required_worker_tools: string[];
+          missing_worker_tools: string[];
+        };
+      }[];
+    };
+    const byId = new Map(output.agents.map((entry) => [entry.id, entry.capabilities]));
+    expect(byId.get("sdp-java-developer")).toEqual({
+      protocol_mode: "broker",
+      required_worker_tools: [...REQUIRED_WORKER_TOOLS],
+      missing_worker_tools: [...REQUIRED_WORKER_TOOLS],
+      closing_path: "broker_worker_result",
+    });
+  });
+
+  test("swarm_set_agent re-freezes the spec when the assigned agent changes protocol mode", async () => {
+    const session = "session-refreeze";
+    const created = await handleStartMission(
+      runtimeWith([allowedAgent]),
+      { sessionID: session, agent: "build", messageID: "msg", id: "call" },
+      { ...missionInput("sdp-java-developer"), raw_args: "--auto --max-spawns 10" },
+      { preflightPorts: PORTS },
+    );
+    expect(created.status).toBe("created");
+    const cellId = created.cells?.[0]?.cell_id ?? "";
+    const before = await loadCellSpec(db, cellId);
+    expect(before?.protocolMode).toBe("native");
+    expect(before?.renderedPrompt).not.toContain(BROKER_COMPLETION_CONTRACT);
+
+    const result = await runSetAgent(
+      runtimeWith([deniedAgent]),
+      { sessionID: session, agent: "build", messageID: "m", id: "c" },
+      { bead_id: cellId, agent: "sdp-java-developer" },
+    );
+    const output = result.output as {
+      canonical_agent?: string;
+      capabilities?: { closing_path?: string };
+    };
+    expect(output.canonical_agent).toBe("sdp-java-developer");
+    expect(output.capabilities?.closing_path).toBe("broker_worker_result");
+
+    const after = await loadCellSpec(db, cellId);
+    expect(after?.protocolMode).toBe("broker");
+    expect(after?.agentCanonique).toBe("sdp-java-developer");
+    expect(after?.capabilities?.protocol_mode).toBe("broker");
+    expect(after?.renderedPrompt).toContain(BROKER_COMPLETION_CONTRACT);
+    expect(after?.renderedPrompt).not.toContain(WORKER_PROTOCOL_FALLBACK);
+  });
+
+  test("swarm_set_agent canonicalizes the swarm-worker alias", async () => {
+    const session = "session-alias";
+    const aliasedAgent: DispatchAgentInfo = {
+      id: "swarm/swarm-worker",
+      name: "swarm-worker",
+      mode: "subagent",
+      hidden: false,
+      permissions: ALLOWED_PERMISSIONS,
+    };
+    const created = await handleStartMission(
+      runtimeWith([aliasedAgent]),
+      { sessionID: session, agent: "build", messageID: "msg", id: "call" },
+      { ...missionInput("swarm/swarm-worker"), raw_args: "--auto --max-spawns 10" },
+      { preflightPorts: PORTS },
+    );
+    expect(created.status).toBe("created");
+    const cellId = created.cells?.[0]?.cell_id ?? "";
+    const result = await runSetAgent(
+      runtimeWith([aliasedAgent]),
+      { sessionID: session, agent: "build", messageID: "m", id: "c" },
+      { bead_id: cellId, agent: "swarm-worker" },
+    );
+    expect((result.output as { agent?: string }).agent).toBe("swarm/swarm-worker");
   });
 
   test("swarm_set_agent assigns a broker agent that lacks the required swarm tools", async () => {

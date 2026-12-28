@@ -171,12 +171,22 @@ describe("createMissionFromDraft", () => {
     expect(meta).toMatchObject({ jira_key: "SPOM-5988", per_cell_iterations: 2 });
 
     const specs = await listCellSpecs(db, mission!.id);
-    expect(specs).toHaveLength(3);
+    expect(specs).toHaveLength(4);
     for (const spec of specs) {
       expect(spec.spec.key).toBe(spec.specKey);
       expect(spec.renderedPrompt).toContain(spec.cellId);
       expect(spec.missionPk).toBe(mission!.id);
     }
+    const consolidation = specs.find((spec) => spec.specKey === "consolidation");
+    expect(consolidation).toMatchObject({
+      cellId: `consolidation:${created.missionId}`,
+      specKey: "consolidation",
+    });
+    const consolidationCount = await db.query(
+      "SELECT COUNT(cell_id) AS n FROM swarmx_cell_specs WHERE mission_pk = ? AND spec_key = 'consolidation'",
+      [mission!.id],
+    );
+    expect(Number((consolidationCount.rows[0] as { n: number }).n)).toBe(1);
 
     const assignments = await db.query(
       "SELECT cell_id, agent FROM swarmx_legacy_assignments WHERE mission_pk = ? ORDER BY cell_id",
@@ -229,7 +239,7 @@ describe("createMissionFromDraft", () => {
     const children = await hive.queryCells(PROJECT_PATH, { parent_id: first.epicId });
     expect(children).toHaveLength(3);
     const mission = await getMissionByPk(db, missionPkOf(first.missionId));
-    expect(await listCellSpecs(db, mission!.id)).toHaveLength(3);
+    expect(await listCellSpecs(db, mission!.id)).toHaveLength(4);
   });
 
   test("resumes after a failure while saving the second spec row, without duplicate cells", async () => {
@@ -267,7 +277,7 @@ describe("createMissionFromDraft", () => {
     const children = await hive.queryCells(PROJECT_PATH, { parent_id: created.epicId });
     expect(children).toHaveLength(3);
     const mission = await getMissionByPk(db, missionPkOf(created.missionId));
-    expect(await listCellSpecs(db, mission!.id)).toHaveLength(3);
+    expect(await listCellSpecs(db, mission!.id)).toHaveLength(4);
     const assignments = await db.query(
       "SELECT cell_id FROM swarmx_legacy_assignments WHERE mission_pk = ?",
       [mission!.id],

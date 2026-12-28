@@ -24,6 +24,8 @@ import {
 import { listUnits } from "../mission.js";
 import { nextActionsForUnit } from "../next-actions.js";
 import { listEffects } from "../effects/drain.js";
+import { classifyFailure } from "../failure-class.js";
+import { releaseOrphanedProjectLocks } from "../locks.js";
 import {
   TERMINAL_CELL_PROJECTION_STATES,
   type Mission,
@@ -90,6 +92,47 @@ function effectError(effect: WorkUnitEffect): unknown {
   } catch {
     return effect.error_json;
   }
+}
+
+/** Bounded retries for a step that hits a fence conflict or SQLite busy. */
+const CONFLICT_RETRY_LIMIT = 3;
+
+function isRetryableConflict(error: unknown): boolean {
+  if (error instanceof FenceConflictError) return true;
+  const text =
+    error instanceof Error ? `${error.name} ${error.message} ${String(Reflect.get(error, "code") ?? "")}` : String(error);
+  return /SQLITE_BUSY|database is locked/i.test(text);
+}
+
+/** Retries a conflict step a bounded number of times with linear backoff. */
+async function withConflictRetry<T>(step: () => Promise<T>): Promise<T> {
+  let last: unknown;
+  for (let attempt = 0; attempt < CONFLICT_RETRY_LIMIT; attempt += 1) {
+    try {
+      return await step();
+    } catch (error) {
+      if (!isRetryableConflict(error)) throw error;
+      last = error;
+      await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));
+    }
+  }
+  throw last;
+}
+
+/** True when stored error text is an `environment_blocked` failure (never revived). */
+function isEnvironmentBlockedError(raw: string | null): boolean {
+  if (raw === null || raw.trim().length === 0) return false;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === "object" && parsed !== null) {
+      const declared = Reflect.get(parsed, "failure_class");
+      if (declared === "environment_blocked") return true;
+      if (typeof declared === "string" && declared.length > 0) return false;
+    }
+  } catch {
+    // swarmx: intentional-swallow raw error text falls through to the shared classifier
+  }
+  return classifyFailure(raw) === "environment_blocked";
 }
 
 function compareUnitRecency(left: WorkUnit, right: WorkUnit): number {
@@ -249,7 +292,12 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
     const maxAttempts = options.maxAttempts ?? Number.POSITIVE_INFINITY;
     const before = await listEffects(db, unitId);
     // `claimEffect` increments `attempt`; checking before the drain is what stops at the cap.
-    const capped = before.some((effect) => effect.state !== "succeeded" && Number(effect.attempt) >= maxAttempts);
+    // An environment_blocked effect is never revived: retrying waits for the prerequisite.
+    const environmentBlocked = before.some(
+      (effect) => effect.state !== "succeeded" && isEnvironmentBlockedError(effect.error_json),
+    );
+    const capped =
+      environmentBlocked || before.some((effect) => effect.state !== "succeeded" && Number(effect.attempt) >= maxAttempts);
     if (!capped) await drain(unitId);
     const effects = capped ? before : await listEffects(db, unitId);
     if (!capped && effects.some((effect) => effect.state === "in_flight")) {
@@ -306,7 +354,7 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
         currentUnit = await startPublishing(db, { unitId: currentUnit.id, unitFence: Number(currentUnit.fence) });
         if (currentUnit.state !== "PUBLISHING") continue;
       }
-      const settled = await settleEffects(unit.id, { maxAttempts, waitForPeers: true });
+      const settled = await withConflictRetry(() => settleEffects(unit.id, { maxAttempts, waitForPeers: true }));
       const stateAfter = settled.unit.state;
       const effects: ReconcileEffectReport[] = settled.effects.map((effect) => ({
         kind: effect.kind,
@@ -326,7 +374,58 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
         stateAfter,
         effects,
         outcome,
-        nextActions: nextActionsForUnit({ id: unit.id, state: stateAfter, cell_id: unit.cell_id }, effects),
+        nextActions: nextActionsForUnit(
+          {
+            id: unit.id,
+            state: stateAfter,
+            cell_id: unit.cell_id,
+            attempt_no: Number(unit.attempt_no),
+            error_json: settled.unit.error_json,
+          },
+          effects,
+        ),
+      });
+    }
+    return reports;
+  }
+
+  /**
+   * Reports FAILED units whose failure is `environment_blocked`: they stay
+   * FAILED (never revived, never retried) and surface a human next action.
+   */
+  async function environmentBlockedFailures(
+    mission: Mission,
+    input: { cellId?: string },
+  ): Promise<ReconcileUnitReport[]> {
+    const reports: ReconcileUnitReport[] = [];
+    for (const unit of await listUnits(db, mission.id)) {
+      if (unit.state !== "FAILED") continue;
+      if (input.cellId !== undefined && unit.cell_id !== input.cellId) continue;
+      if (!isEnvironmentBlockedError(unit.error_json)) continue;
+      const effects = await listEffects(db, unit.id);
+      reports.push({
+        unitId: unit.id,
+        cellId: unit.cell_id,
+        stateBefore: "FAILED",
+        stateAfter: "FAILED",
+        effects: effects.map((effect) => ({
+          kind: effect.kind,
+          state: effect.state,
+          attempt: Number(effect.attempt),
+          ...(effect.error_json === null ? {} : { error: effectError(effect) }),
+        })),
+        outcome: "needs_human",
+        nextActions: nextActionsForUnit(
+          {
+            id: unit.id,
+            state: "FAILED",
+            cell_id: unit.cell_id,
+            attempt_no: Number(unit.attempt_no),
+            error_json: unit.error_json,
+            reason_code: unit.reason_code,
+          },
+          effects,
+        ),
       });
     }
     return reports;
@@ -349,8 +448,8 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
     for (const unit of await listUnits(db, missionPk)) {
       if (input.cellId !== undefined && unit.cell_id !== input.cellId) continue;
       if (unit.state === "IN_REVIEW") {
-        const bounded = await ensureReviewDeadline(db, unit);
-        const timedOut = await expireReview(db, { unitId: bounded.id, now });
+        const bounded = await withConflictRetry(() => ensureReviewDeadline(db, unit));
+        const timedOut = await withConflictRetry(() => expireReview(db, { unitId: bounded.id, now }));
         if (timedOut !== null) {
           reports.push({
             unitId: unit.id,
@@ -369,7 +468,7 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
         (waiver) => waiver.kind === (unit.reason_code ?? "review_blocked") || waiver.kind === "review_blocked",
       );
       if (!waived) continue;
-      const resumed = await resumeReview(db, { unitId: unit.id, expectedFence: unit.fence });
+      const resumed = await withConflictRetry(() => resumeReview(db, { unitId: unit.id, expectedFence: unit.fence }));
       reports.push({
         unitId: unit.id,
         cellId: unit.cell_id,
@@ -388,7 +487,9 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
     input: { missionPk: string; cellId?: string; maxAttempts?: number },
   ): Promise<ReconcileUnitReport[]> {
     const mission = await ownedMission(actor, input.missionPk);
-    return settleStuckUnits(mission, input);
+    const settled = await settleStuckUnits(mission, input);
+    // FAILED(environment_blocked) units stay FAILED and are never offered a retry.
+    return [...settled, ...(await environmentBlockedFailures(mission, { cellId: input.cellId }))];
   }
 
   /**
@@ -409,15 +510,23 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
     // re-projecting, so a destructive pass must be requested explicitly.
     const mode: ReconcileMode = input.mode ?? "report";
     const now = Date.now();
-    const leases = await reapExpiredLeases(db, { missionPk: owned.id });
+    const leases = await withConflictRetry(() => reapExpiredLeases(db, { missionPk: owned.id }));
     for (const lease of leases) {
       try {
-        await orphanUnitEffects(db, lease.unitId, "lease_expired");
+        await withConflictRetry(() => orphanUnitEffects(db, lease.unitId, "lease_expired"));
       } catch {
         // swarmx: intentional-swallow an effect table that cannot be reached; the unit is already FAILED
       }
     }
     const before = (await getMissionByPk(db, owned.id)) ?? owned;
+    // Release project gates whose owner session is dead; an abandoned mission
+    // releases every build/cleanup gate so no orphan lock survives it.
+    const abandoned = before.close_intent === "abandon" || before.state === "ABANDONED";
+    try {
+      await releaseOrphanedProjectLocks(db, { project: owned.project, force: abandoned });
+    } catch {
+      // swarmx: intentional-swallow gate release is best-effort; reconcile must still report
+    }
     const missionReport: ReconcileMissionReport = {
       missionId: before.mission_id,
       stateBefore: before.state,
@@ -428,14 +537,19 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
     if (before.state === "CLOSING") {
       missionReport.replayed = true;
       try {
-        const finished = await finishMissionClose(db, {
-          missionPk: before.id,
-          expectedFence: Number(before.fence),
-          ownerSessionId: actor.sessionId,
-          now,
-          drainEffects: drain,
-        });
+        const finished = await withConflictRetry(() =>
+          finishMissionClose(db, {
+            missionPk: before.id,
+            expectedFence: Number(before.fence),
+            ownerSessionId: actor.sessionId,
+            now,
+            drainEffects: drain,
+          }),
+        );
         missionReport.stateAfter = finished.state;
+        if (finished.state === "ABANDONED") {
+          await releaseOrphanedProjectLocks(db, { project: owned.project, force: true }).catch(() => []);
+        }
       } catch (error) {
         if (error instanceof MissionNotDrainedError) {
           missionReport.blocked = true;
@@ -449,7 +563,11 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
       }
     }
     const reviews = await boundReviews(before.id, { cellId: input.cellId, mode }, now);
-    const units = [...reviews, ...(await settleStuckUnits(before, input))];
+    const units = [
+      ...reviews,
+      ...(await settleStuckUnits(before, input)),
+      ...(await environmentBlockedFailures(before, { cellId: input.cellId })),
+    ];
     const after = (await getMissionByPk(db, owned.id)) ?? before;
     const closing = after.state === "CLOSING";
     let drift = await projectionDrift(db, owned.id, closing);

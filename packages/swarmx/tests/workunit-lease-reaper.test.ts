@@ -200,6 +200,78 @@ describe("lease reaper", () => {
     });
   });
 
+  test("failTransient clears the lease so the reaper never emits lease_expired later", async () => {
+    await withDb(async (db) => {
+      await seedMission(db);
+      await seedUnit(db, { leaseExpiresAt: Date.now() - 1_000, workerSession: "worker-session" });
+      await db.query(
+        `INSERT INTO swarmx_locks (name, token, owner_session, fence, acquired_at)
+         VALUES ('build:p', 'call-unit-1', 'session', 1, ?)`,
+        [Date.now()],
+      );
+      const commands = createMissionCommands(db, { host: HOST });
+      const before = Date.now();
+      const failed = await commands.failTransient(ACTOR, {
+        unitId: "unit-1",
+        fence: 2,
+        failureClass: "transient",
+        reason: "provider.go-active 429",
+      });
+      expect(failed).toMatchObject({
+        state: "FAILED",
+        fence: 3,
+        reason_code: "dispatch_failed",
+        lease_expires_at: null,
+        heartbeat_at: null,
+      });
+      expect(JSON.parse(failed.error_json ?? "{}")).toMatchObject({
+        failure_class: "transient",
+        reason: "provider.go-active 429",
+      });
+      expect(failed.updated_at as number).toBeGreaterThanOrEqual(before);
+
+      // Twenty hours later, the reaper still has nothing to expire.
+      expect(await reapExpiredLeases(db, { missionPk: MISSION_PK, now: Date.now() + 20 * 3600_000 })).toEqual([]);
+      const events = await db.query<{ code: string }>(
+        "SELECT code FROM swarmx_events WHERE unit_id = 'unit-1' ORDER BY at",
+      );
+      expect(events.rows.map((row) => row.code)).toEqual(["dispatch_failed"]);
+      const locks = await db.query("SELECT name FROM swarmx_locks WHERE token = 'call-unit-1'");
+      expect(locks.rows).toHaveLength(0);
+    });
+  });
+
+  test("failEnvironmentBlocked records zero retry and enforces the CAS fence", async () => {
+    await withDb(async (db) => {
+      await seedMission(db);
+      await seedUnit(db, { leaseExpiresAt: Date.now() + 60_000, workerSession: "worker-session" });
+      const commands = createMissionCommands(db, { host: HOST });
+      await expect(
+        commands.failEnvironmentBlocked(ACTOR, {
+          unitId: "unit-1",
+          fence: 1,
+          reason: "Artifactory 401",
+          environment: "artifactory",
+        }),
+      ).rejects.toThrow();
+      const failed = await commands.failEnvironmentBlocked(ACTOR, {
+        unitId: "unit-1",
+        fence: 2,
+        reason: "Artifactory 401",
+        environment: "artifactory",
+      });
+      expect(failed).toMatchObject({ state: "FAILED", fence: 3, reason_code: "dispatch_failed", lease_expires_at: null });
+      expect(JSON.parse(failed.error_json ?? "{}")).toMatchObject({
+        failure_class: "environment_blocked",
+        environment: "artifactory",
+        retry: 0,
+      });
+      const units = await db.query<{ count: number }>("SELECT COUNT(id) AS count FROM swarmx_work_units");
+      expect(Number(units.rows[0]?.count)).toBe(1);
+      expect(await reapExpiredLeases(db, { missionPk: MISSION_PK, now: Date.now() + 20 * 3600_000 })).toEqual([]);
+    });
+  });
+
   test("a tool call from a worker session renews the lease before dispatch", async () => {
     await withDb(async (db) => {
       await seedMission(db);

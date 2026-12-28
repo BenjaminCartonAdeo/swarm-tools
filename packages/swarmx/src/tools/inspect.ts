@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 
+import { redact } from "../cli/redact";
 import { isSwarmWorkerAgentID } from "../roster";
 import { selectMissionSummary, selectReadyCells } from "../state";
 import {
@@ -212,8 +213,8 @@ export async function runProbe(
     stderr: "pipe",
     timeout: 30_000,
   });
-  const stdout = result.stdout.toString().trim();
-  const stderr = result.stderr.toString().trim();
+  const stdout = redact(result.stdout.toString().trim());
+  const stderr = redact(result.stderr.toString().trim());
   const ok = result.exitCode === 0;
   return {
     output: { ok, exit_code: result.exitCode, stdout, stderr },
@@ -471,9 +472,14 @@ export async function runDoctor(
     ...report.unknown.map((component) => `UNKNOWN ${component}: version could not be determined`),
     ...report.nextSteps.map((step) => `NEXT: ${step}`),
   ];
+  const redactedReport: DoctorReport = {
+    ...report,
+    drift: report.drift.map((entry) => ({ ...entry, hint: redact(entry.hint) })),
+    nextSteps: report.nextSteps.map(redact),
+  };
   return {
-    output: { ...report, versions, root },
-    content: lines.join("\n"),
+    output: { ...redactedReport, versions, root },
+    content: redact(lines.join("\n")),
   };
 }
 

@@ -148,7 +148,7 @@ describe("swarm_finish on an unsuccessful mission", () => {
     expect((await missionRow(rig.db, mission.id)).state).toBe("CLOSED_INCOMPLETE");
   });
 
-  test("a partially completed mission is refused with both actions named", async () => {
+  test("a partially completed mission closes CLOSED_INCOMPLETE without consolidation", async () => {
     const rig = await createRig();
     const epicID = await seedEpic(rig);
     const mission = await seedMission(rig, epicID);
@@ -159,14 +159,9 @@ describe("swarm_finish on an unsuccessful mission", () => {
       await seedUnit(rig, { id: `unit-${title}`, missionPk: mission.id, cellID: cell, state: "CHANGES_REQUESTED" });
     }
 
-    const error = await rig.tool.execute({}, context()).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(Error);
-    const message = (error as Error).message;
-    expect(message).toContain("consolidation required");
-    expect(message).toContain("complete the remaining cells");
-    expect(message).toContain('Repair the consolidation dispatch first (freeze its spec / fix its agent)');
-    expect(message).toContain('swarm_finish({ abandon: true, reason_code: "blocked", reason:');
-    expect((await missionRow(rig.db, mission.id)).state).toBe("OPEN");
+    const result = await rig.tool.execute({}, context());
+    expect(result.output).toMatchObject({ finished: true, state: "CLOSED_INCOMPLETE", outcome: "incomplete" });
+    expect((await missionRow(rig.db, mission.id)).state).toBe("CLOSED_INCOMPLETE");
   });
 
   test("a closed cell whose reason negates completion does not count as done", async () => {
@@ -281,6 +276,50 @@ describe("swarm_finish on an unsuccessful mission", () => {
 
     const row = await missionRow(rig.db, mission.id);
     expect(JSON.parse(String(row.meta_json))).toEqual({ flags: ["no_consolidate"] });
+  });
+
+  test("finish creates the frozen consolidation cell when all work cells are done", async () => {
+    const rig = await createRig();
+    const epicID = await seedEpic(rig);
+    const mission = await createMission(rig.db, {
+      project: PROJECT,
+      sessionId: SESSION,
+      missionId: "m2",
+      allowNonCanonicalId: true,
+      epicId: epicID,
+      mode: "dev",
+      budgetPolicy: { total: 20, perCellIterations: 2, workerShare: null, version: 1 },
+    });
+    await rig.db.query("UPDATE swarmx_missions SET consolidation_json = NULL WHERE id = ?", [mission.id]);
+    for (const title of ["a", "b"]) {
+      const cell = await seedHiveCell(rig, { title, parentID: epicID, closeReason: "done" });
+      await seedUnit(rig, { id: `unit-${title}`, missionPk: mission.id, cellID: cell, state: "DONE" });
+    }
+
+    const error = await rig.tool.execute({}, context()).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("consolidation required");
+    const row = await rig.db.query("SELECT consolidation_json FROM swarmx_missions WHERE id = ?", [mission.id]);
+    expect(JSON.parse(String((row.rows[0] as { consolidation_json: string }).consolidation_json))).toMatchObject({
+      status: "ready",
+      epicID,
+    });
+  });
+
+  test("a delivered mission is never closed CANCELLED by an abandon", async () => {
+    const rig = await createRig();
+    const epicID = await seedEpic(rig);
+    const mission = await seedMission(rig, epicID);
+    for (const title of ["a", "b"]) {
+      const cell = await seedHiveCell(rig, { title, parentID: epicID, closeReason: "done" });
+      await seedUnit(rig, { id: `unit-${title}`, missionPk: mission.id, cellID: cell, state: "DONE" });
+    }
+
+    const error = await rig.tool.execute({ abandon: true, reason_code: "user" }, context()).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("consolidation");
+    const row = await missionRow(rig.db, mission.id);
+    expect(row.state).toBe("OPEN");
   });
 
   test("finish with a reason persists it under meta_json.finish, not cancel", async () => {

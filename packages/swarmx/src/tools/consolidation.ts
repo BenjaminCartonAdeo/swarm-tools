@@ -1,16 +1,21 @@
 /**
- * Consolidation cell helpers shared by `swarm_review_feedback` and the
- * `swarm_review` approval path.
- *
- * Behaviour is unchanged from the pre-split `catalog.ts` (Task 6, pass C2).
+ * Consolidation cell helpers shared by the review approval path and the
+ * native finish path.
  */
 import {
   canonicalAgentID,
+  findRosterAgentByIdentity,
+  agentCapabilities,
   loadProtocolRoster,
   protocolModeForAgent,
   renderSubtaskPrompt,
   SWARM_WORKER_AGENT_ID,
+  type AgentCapabilities,
+  type AgentProtocolMode,
 } from "../roster";
+import { hiveFor } from "../hive-access";
+import { asProjectPath } from "../project-path";
+import { cellMarker } from "../start/prompt";
 import { isConsolidationCellFinished } from "../state";
 import {
   LocalToolError,
@@ -19,7 +24,7 @@ import {
   type ToolExecuteContextLike,
 } from "../types";
 import { getMission } from "../workunit/mission";
-import { saveCellSpec, type CellSpecInput } from "../workunit/specs";
+import { loadCellSpec, saveCellSpec, type CellSpecInput, type CellSpecRow } from "../workunit/specs";
 import type { EpicChildCell } from "./errors";
 import { parseBackendObject } from "./errors";
 import { listEpicChildCells, parseNativeConsolidation } from "./mission";
@@ -32,6 +37,10 @@ function consolidationFiles(files: readonly string[]): string[] {
   return unique.length === 0 ? ["(no specific files — use judgment)"] : unique;
 }
 
+/** Stable spec identity of an epic's consolidation spec, frozen at mission creation. */
+export function consolidationSpecCellId(missionId: string): string {
+  return `consolidation:${missionId}`;
+}
 
 /**
  * Arguments of the `hive_create` call that persists the consolidation cell.
@@ -63,7 +72,9 @@ export function consolidationCellSpecInput(input: {
   readonly files: readonly string[];
   readonly agent: string;
   readonly prompt: string;
-  readonly protocolMode: ReturnType<typeof protocolModeForAgent>;
+  readonly protocolMode: AgentProtocolMode;
+  readonly agentCanonique?: string | null;
+  readonly capabilities?: AgentCapabilities | null;
   readonly createdAt: number;
 }): CellSpecInput {
   return {
@@ -81,13 +92,33 @@ export function consolidationCellSpecInput(input: {
     },
     renderedPrompt: input.prompt,
     protocolMode: input.protocolMode,
+    agentCanonique: input.agentCanonique ?? null,
+    capabilities: input.capabilities ?? null,
     waived: [],
     createdAt: input.createdAt,
   };
 }
 
+function promptForCell(frozen: CellSpecRow, frozenCellID: string, cellID: string, epicID: string): string {
+  const frozenMarker = cellMarker(frozenCellID, epicID);
+  if (frozen.renderedPrompt.includes(frozenMarker)) {
+    return frozen.renderedPrompt.replace(frozenMarker, cellMarker(cellID, epicID));
+  }
+  return frozen.renderedPrompt.includes(frozenCellID)
+    ? frozen.renderedPrompt.split(frozenCellID).join(cellID)
+    : renderSubtaskPrompt({
+        cellID,
+        epicID,
+        agent: frozen.spec.agent ?? "",
+        title: frozen.spec.title,
+        description: frozen.spec.description,
+        files: consolidationFiles(frozen.spec.files),
+      });
+}
+
 /**
- * Creates, assigns and starts the consolidation cell, then renders its prompt.
+ * Creates, assigns and starts the consolidation cell, then renders or reuses
+ * its frozen prompt.
  *
  * The plugin cannot spawn: it prepares the cell so the coordinator only has to
  * dispatch the returned prompt once.
@@ -102,64 +133,98 @@ async function prepareConsolidationCell(
     readonly files: readonly string[];
     readonly missionPk: string;
     readonly missionID: string;
+    readonly tool: string;
     readonly db: Parameters<typeof saveCellSpec>[0];
   },
   cells: readonly EpicChildCell[],
 ): Promise<{ readonly cellID: string; readonly prompt: string }> {
-  const title = `Consolidate ${scope.epicID}`;
-  const description = [
-    `Merge, summarize and verify the work of epic ${scope.epicID}.`,
-    "",
-    "Approved cells:",
-    ...cells.map(
-      (cell) =>
-        `- ${cell.id}${cell.title === undefined ? "" : `: ${cell.title}`} (${cell.status})`,
-    ),
-    "",
-    "Re-run the affected tests and report the final verification.",
-  ].join("\n");
-  const files = consolidationFiles(scope.files);
+  const frozenCellID = consolidationSpecCellId(scope.missionID);
+  const frozen = await loadCellSpec(scope.db, frozenCellID);
+  const title = frozen?.spec.title ?? `Consolidate ${scope.epicID}`;
+  const description =
+    frozen?.spec.description ??
+    [
+      `Merge, summarize and verify the work of epic ${scope.epicID}.`,
+      "",
+      "Approved cells:",
+      ...cells.map(
+        (cell) =>
+          `- ${cell.id}${cell.title === undefined ? "" : `: ${cell.title}`} (${cell.status})`,
+      ),
+      "",
+      "Re-run the affected tests and report the final verification.",
+    ].join("\n");
+  const files = frozen === null ? consolidationFiles(scope.files) : consolidationFiles(frozen.spec.files);
 
-  const created = await runToolForSession(
-    runtime,
-    "hive_create",
-    consolidationCreateArgs({
-      title,
-      description,
-      epicID: scope.epicID,
-      operationID: `swarmx:${scope.missionID}:consolidation`,
-    }),
-    scope.sessionID,
-    60_000,
-  );
-  const cellID = parseBackendObject(created).id;
-  if (typeof cellID !== "string" || cellID.length === 0) {
+  const args = consolidationCreateArgs({
+    title,
+    description,
+    epicID: scope.epicID,
+    operationID: `swarmx:${scope.missionID}:consolidation`,
+  });
+  let cellID: string | undefined;
+  const projectPath = runtime.projectPath === undefined ? undefined : asProjectPath(runtime.projectPath);
+  if (projectPath !== undefined) {
+    try {
+      const adapter = hiveFor(scope.db, projectPath);
+      const cell = await adapter.createCell(projectPath, {
+        title,
+        description,
+        type: "task",
+        priority: 2,
+        parent_id: scope.epicID,
+        operation_id: `swarmx:${scope.missionID}:consolidation`,
+      });
+      cellID = cell.id;
+    } catch {
+      // swarmx: intentional-swallow unit-test rigs without the Hive schema keep the runTool fallback.
+    }
+  }
+  if (cellID === undefined) {
+    const created = await runToolForSession(runtime, "hive_create", args, scope.sessionID, 60_000);
+    const id = parseBackendObject(created).id;
+    if (typeof id === "string" && id.length > 0) cellID = id;
+  }
+  if (cellID === undefined) {
     throw new LocalToolError(
-      "swarm_review_feedback",
+      scope.tool,
       "runtime_unavailable",
       "hive_create returned no consolidation cell id",
     );
   }
-  const roster = await loadProtocolRoster(runtime);
-  const agent = canonicalAgentID(roster ?? [], SWARM_WORKER_AGENT_ID) ?? SWARM_WORKER_AGENT_ID;
-  const protocolMode = roster === undefined ? "native" : protocolModeForAgent(roster, agent);
+
+  let agent: string;
+  let protocolMode: AgentProtocolMode;
+  let capabilities: AgentCapabilities | null;
+  if (frozen !== null) {
+    agent = frozen.spec.agent ?? SWARM_WORKER_AGENT_ID;
+    protocolMode = frozen.protocolMode === "refused" ? "native" : frozen.protocolMode;
+    capabilities = frozen.capabilities;
+  } else {
+    const roster = await loadProtocolRoster(runtime);
+    agent = canonicalAgentID(roster ?? [], SWARM_WORKER_AGENT_ID) ?? SWARM_WORKER_AGENT_ID;
+    protocolMode = roster === undefined ? "native" : protocolModeForAgent(roster, agent);
+    const entry = roster === undefined ? undefined : findRosterAgentByIdentity(roster, agent);
+    capabilities = entry === undefined ? null : agentCapabilities(entry);
+  }
   if (protocolMode === "refused") {
-    // The deterministic operation_id lets a retry reuse a cell hive_create may already have created.
     throw new LocalToolError(
-      "swarm_review_feedback",
+      scope.tool,
       "runtime_unavailable",
       `agent ${agent} cannot receive the consolidation cell`,
     );
   }
-  const prompt = renderSubtaskPrompt({
-    cellID,
-    epicID: scope.epicID,
-    agent,
-    title,
-    description,
-    files,
-    ...(runtime.workerProtocol === undefined ? {} : { protocol: runtime.workerProtocol }),
-  });
+  const prompt = frozen === null
+    ? renderSubtaskPrompt({
+        cellID,
+        epicID: scope.epicID,
+        agent,
+        title,
+        description,
+        files,
+        ...(runtime.workerProtocol === undefined ? {} : { protocol: runtime.workerProtocol }),
+      })
+    : promptForCell(frozen, frozenCellID, cellID, scope.epicID);
   await saveCellSpec(scope.db, consolidationCellSpecInput({
     cellID,
     missionPk: scope.missionPk,
@@ -169,8 +234,18 @@ async function prepareConsolidationCell(
     agent,
     prompt,
     protocolMode,
-    createdAt: Date.now(),
+    agentCanonique: frozen?.agentCanonique ?? null,
+    capabilities,
+    createdAt: frozen?.createdAt ?? Date.now(),
   }));
+  // Keep exactly one frozen consolidation spec per mission: the stable
+  // `consolidation:<mission_id>` row is replaced by the materialized cell row.
+  if (frozen !== null && frozen.cellId !== cellID) {
+    await scope.db.query("DELETE FROM swarmx_cell_specs WHERE cell_id = ? AND mission_pk = ?", [
+      frozen.cellId,
+      scope.missionPk,
+    ]);
+  }
   await assign(cellID);
   try {
     await runToolForSession(runtime, "hive_start", { id: cellID }, scope.sessionID, 60_000);
@@ -185,9 +260,16 @@ async function prepareConsolidationCell(
 export async function nativeConsolidation(
   runtime: SwarmxRuntime,
   scope: WorkUnitMissionScope,
-  input: { readonly taskID: string; readonly epicID: string; readonly files: readonly string[]; readonly agentID: string },
+  input: {
+    readonly taskID: string;
+    readonly epicID: string;
+    readonly files: readonly string[];
+    readonly agentID: string;
+    readonly tool?: string;
+  },
 ): Promise<ConsolidationState | undefined> {
   const actor = { kind: "coordinator" as const, sessionId: scope.sessionID };
+  const tool = input.tool ?? "swarm_finish";
   const mission = await getMission(scope.runtime.db, scope.projectID, scope.sessionID);
   if (mission === null || mission.state !== "OPEN") return undefined;
   const current = parseNativeConsolidation(mission.consolidation_json);
@@ -212,6 +294,7 @@ export async function nativeConsolidation(
       files: input.files,
       missionPk: mission.id,
       missionID: mission.mission_id,
+      tool,
       db: scope.runtime.db,
     },
     cells,

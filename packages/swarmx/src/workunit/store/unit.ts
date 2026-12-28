@@ -157,6 +157,90 @@ export async function renewWorkerLease(
   }
 }
 
+/**
+ * Returns the single live unit bound to a worker session, if any.
+ *
+ * Used by the idle hook: a worker session that goes idle with a failed outcome
+ * must fail its unit immediately instead of waiting for the lease reaper.
+ */
+export async function findLiveUnitByWorkerSession(
+  db: DatabaseAdapter,
+  workerSessionId: string,
+): Promise<WorkUnit | null> {
+  const result = await db.query(
+    `SELECT * FROM swarmx_work_units
+      WHERE worker_session = ? AND state IN ('RESERVED', 'BOUND')
+      ORDER BY created_at, id LIMIT 1`,
+    [workerSessionId],
+  );
+  const row: unknown = result.rows[0];
+  return isRecord(row) ? (row as unknown as WorkUnit) : null;
+}
+
+/**
+ * Fenced live-unit failure (`RESERVED|BOUND -> FAILED`) with dispatch reason code.
+ *
+ * Clears the lease/heartbeat columns in the same CAS update so the reaper can
+ * never emit a late `lease_expired` for a failure already settled as
+ * `dispatch_failed`. The transition event is derived from the post-fence id.
+ */
+export async function failActiveWorkUnit(
+  db: DatabaseAdapter,
+  input: {
+    unitId: string;
+    fence: number;
+    failureClass: string;
+    reason: string;
+    errorJson: string;
+    environment?: string;
+    now?: number;
+  },
+): Promise<WorkUnit> {
+  const current = await getWorkUnit(db, input.unitId);
+  if (current === null || current.fence !== input.fence || (current.state !== "RESERVED" && current.state !== "BOUND")) {
+    throw new FenceConflictError(input.unitId, current?.state ?? "RESERVED", input.fence, current?.fence);
+  }
+  const now = input.now ?? Date.now();
+  const updated = await db.query(
+    `UPDATE swarmx_work_units
+        SET state = 'FAILED', fence = fence + 1, updated_at = ?, reason_code = 'dispatch_failed',
+            reason = ?, error_json = ?, lease_expires_at = NULL, heartbeat_at = NULL
+      WHERE id = ? AND fence = ? AND state = ?
+      RETURNING *`,
+    [now, input.reason, input.errorJson, input.unitId, input.fence, current.state],
+  );
+  const row: unknown = updated.rows[0];
+  if (!isRecord(row)) {
+    throw new FenceConflictError(input.unitId, current.state, input.fence);
+  }
+  const unit = row as unknown as WorkUnit;
+  await db.query(
+    `INSERT INTO swarmx_events
+       (event_id, mission_pk, unit_id, cell_id, type, code, actor, payload_json, at, correlation_id)
+     VALUES (?, ?, ?, ?, 'work_unit_transition', 'dispatch_failed', 'system', ?, ?, ?)
+     ON CONFLICT(event_id) DO NOTHING`,
+    [
+      `wu:${unit.id}:${unit.fence}`,
+      unit.mission_pk,
+      unit.id,
+      unit.cell_id,
+      JSON.stringify({
+        from: current.state,
+        to: "FAILED",
+        fence: unit.fence,
+        patch: "dispatch_failed",
+        failure_class: input.failureClass,
+        reason: input.reason,
+        ...(input.environment === undefined ? {} : { environment: input.environment }),
+        error: input.errorJson,
+      }),
+      now,
+      unit.call_id,
+    ],
+  );
+  return unit;
+}
+
 /** One unit expired by {@link reapExpiredLeases}. */
 export interface ReapedLease {
   unitId: string;

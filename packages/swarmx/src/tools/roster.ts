@@ -1,10 +1,17 @@
 import {
+  agentCapabilities,
+  agentProtocolMode,
+  BROKER_COMPLETION_CONTRACT,
   canonicalAgentID,
   listRoster,
   resolveAgent,
+  resolveWorkerProtocol,
   SWARM_WORKER_AGENT_ID,
+  unknownAgentCandidates,
+  type AgentProtocolMode,
   type RosterAgent,
 } from "../roster";
+import { loadCellSpec, refreezeCellSpec } from "../workunit/specs";
 import {
   LocalToolError,
   type SwarmxRuntime,
@@ -37,19 +44,24 @@ async function assignWorkUnitCell(
   }
   await scope.runtime.commands.assignCell(actor, { missionPk: scope.mission.id, cellId: cellID, agent });
 }
-function canonicalAgent(agent: RosterAgent): RosterAgent {
+function canonicalAgent(agent: RosterAgent): RosterAgent & { capabilities: ReturnType<typeof agentCapabilities> } {
   return {
     id: agent.id,
     name: agent.name,
     ...(agent.description === undefined ? {} : { description: agent.description }),
     mode: agent.mode,
     hidden: agent.hidden,
+    capabilities: agentCapabilities(agent),
   };
 }
 
-function rosterContent(roster: readonly RosterAgent[]): string {
+function rosterContent(
+  roster: readonly (RosterAgent & { capabilities: ReturnType<typeof agentCapabilities> })[],
+): string {
   const lines = roster.map(
-    (agent) => `* ${agent.id} (${agent.mode})${agent.description === undefined ? "" : ` — ${agent.description}`}`,
+    (agent) =>
+      `* ${agent.id} (${agent.mode}, ${agent.capabilities.protocol_mode} via ${agent.capabilities.closing_path})` +
+      `${agent.description === undefined ? "" : ` — ${agent.description}`}`,
   );
   return [`${roster.length} dispatchable agents`, ...lines].join("\n");
 }
@@ -61,6 +73,21 @@ export async function runRoster(runtime: SwarmxRuntime, context: ToolExecuteCont
     output: { total: all.length, count: dispatchable.length, agents: dispatchable },
     content: rosterContent(dispatchable),
   };
+}
+
+/** Rewrites the identity and protocol block of a frozen prompt for a new agent. */
+export function refrozenAgentPrompt(
+  prompt: string,
+  agent: string,
+  mode: AgentProtocolMode,
+  workerProtocol: string | undefined,
+): string {
+  const withAgent = prompt.replace(/^Agent: .*$/m, `Agent: ${agent}`);
+  if (mode === "refused") return withAgent;
+  const protocol = mode === "broker" ? BROKER_COMPLETION_CONTRACT : resolveWorkerProtocol(workerProtocol);
+  const pattern = /(\nProtocol:\n)[\s\S]*?(\n\nLong commands:)/;
+  if (pattern.test(withAgent)) return withAgent.replace(pattern, `$1${protocol}$2`);
+  return `${withAgent}\n\nProtocol:\n${protocol}`;
 }
 
 
@@ -102,11 +129,19 @@ export async function runResolveAgent(
               needs_arbitration: false,
               candidates: [tierAgent.id],
             };
+    const resolvedCapabilities =
+      resolved.agent === null
+        ? undefined
+        : (() => {
+            const entry = roster.find((candidate) => candidate.id === resolved.agent);
+            return entry === undefined ? undefined : agentCapabilities(entry);
+          })();
     return {
       ...(cell.beadID === undefined ? {} : { bead_id: cell.beadID }),
       title: cell.title,
       ...(cell.tier === undefined ? {} : { tier: cell.tier }),
       ...resolved,
+      ...(resolvedCapabilities === undefined ? {} : { capabilities: resolvedCapabilities }),
     };
   });
 
@@ -157,10 +192,12 @@ export async function runSetAgent(
   const agentID = canonicalAgentID(roster, requested);
   const entry = agentID === undefined ? undefined : roster.find((agent) => agent.id === agentID);
   if (entry === undefined) {
+    const candidates = unknownAgentCandidates(roster);
     throw new LocalToolError(
       "swarm_set_agent",
       "agent_unknown",
-      `agent "${requested}" is not in the roster; run swarm_roster for the exact ids`,
+      `agent "${requested}" is not in the roster; candidates: ${candidates.length > 0 ? candidates.join(", ") : "none"}`,
+      [{ tool: "swarm_roster", why: "Read the exact canonical agent ids from the roster." }],
     );
   }
   if (entry.hidden || entry.mode === "primary") {
@@ -170,11 +207,43 @@ export async function runSetAgent(
       `agent "${entry.id}" is ${entry.hidden ? "hidden" : "primary"} and cannot receive subtasks`,
     );
   }
+  const capabilities = agentCapabilities(entry);
+  if (capabilities.closing_path === "none") {
+    throw new LocalToolError(
+      "swarm_set_agent",
+      "agent_not_dispatchable",
+      `agent "${entry.id}" has no executable closing path and cannot receive subtasks`,
+    );
+  }
   // Broker mode accepts agents that lack swarm tools: the coordinator records
   // their returned result through swarm_worker_result and reviews the diff.
+  // Re-freeze the cell spec in one write so the persisted agent, protocol mode,
+  // capabilities and prompt identity agree with the new assignment.
+  const scope = await requireWorkUnitMissionScope("swarm_set_agent", runtime, context);
+  const existingSpec = await loadCellSpec(scope.runtime.db, beadID);
+  if (existingSpec !== null) {
+    await refreezeCellSpec(scope.runtime.db, {
+      cellId: beadID,
+      agentCanonique: entry.id,
+      capabilities,
+      renderedPrompt: refrozenAgentPrompt(
+        existingSpec.renderedPrompt,
+        entry.id,
+        agentProtocolMode(entry),
+        runtime.workerProtocol,
+      ),
+    });
+  }
   await assignWorkUnitCell("swarm_set_agent", runtime, context, beadID, entry.id);
   return {
-    output: { bead_id: beadID, agent: entry.id, rationale, persisted: true },
-    content: `Assignment stored for ${beadID}: agent=${entry.id}`,
+    output: {
+      bead_id: beadID,
+      agent: entry.id,
+      canonical_agent: entry.id,
+      capabilities,
+      rationale,
+      persisted: true,
+    },
+    content: `Assignment stored for ${beadID}: agent=${entry.id} (${capabilities.protocol_mode} via ${capabilities.closing_path})`,
   };
 }
