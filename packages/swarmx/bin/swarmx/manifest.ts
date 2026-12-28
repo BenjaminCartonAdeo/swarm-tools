@@ -9,6 +9,8 @@
  */
 
 import {
+  accessSync,
+  constants,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -21,7 +23,7 @@ import {
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // ---------------------------------------------------------------------------
@@ -456,8 +458,20 @@ function runtimeDependencyRemediation(target: string): string {
 }
 
 function bunOnPath(): boolean {
-  const proc = spawnSync("bun", ["--version"], { encoding: "utf8" });
-  return proc.error === undefined && proc.status === 0;
+  // Resolve through PATH ourselves: Bun's spawnSync still finds its own binary
+  // when PATH is empty, which hides a missing `bun` on CI runners.
+  const entries = (process.env.PATH ?? "").split(delimiter).filter((entry) => entry.length > 0);
+  return entries.some((entry) => {
+    for (const name of ["bun", "bun.exe"]) {
+      try {
+        accessSync(join(entry, name), constants.X_OK);
+        return true;
+      } catch {
+        // swarmx: intentional-swallow absence or non-executable entry means keep probing.
+      }
+    }
+    return false;
+  });
 }
 
 /** Message describing the missing runtime dependency and its exact remediation. */
